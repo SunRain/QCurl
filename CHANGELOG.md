@@ -1,9 +1,39 @@
 # QCurl Changelog
 
-记录当前 `2.2.0` 新线首版候选及历史版本。2.1 / 2.0 / 1.0 条目保留当时合同，不把历史 tag、参考或局部测试结果当作当前发布资格；旧审查证据从[维护者历史索引](docs/dev/archive/README.md)查阅。
+记录当前 `2.2.1` patch 候选及历史版本。2.1 / 2.0 / 1.0 条目保留当时合同，不把历史 tag、参考或局部测试结果当作当前发布资格；旧审查证据从[维护者历史索引](docs/dev/archive/README.md)查阅。
 
 <a id="current-release"></a>
-## [2.2.0] - Unreleased
+## [2.2.1] - Unreleased
+
+2.2.1 是 2.2 兼容线首个 patch 候选，只承载诊断档位与日志关联改动。`v2.2.0` 只有 tag、本地构建与消费验证，没有正式发布资产，因此本条目吸收 `v2.2.0` tag 之后的诊断默认输出调整；一旦 2.2.0 或 2.2.1 正式分发，同类默认输出改变须进入下一 minor。**本条目不是 tag、Release 或正式验收通过证明。**
+
+### 版本与交付
+
+- `PROJECT_VERSION=2.2.1`；两个运行库使用 `SOVERSION 2.2` / `VERSION 2.2.1`，实体为 `libQCurl.so.2.2.1` 和 `libQCurlOtherExtras.so.2.2.1`，SONAME 不变，不提供 `.so.2.1` / `.so.2` 兼容链接。
+- 安装包继续使用 `SameMinorVersion`，consumer 仍可请求最低 `2.2.0`；使用 `RedactedUrl` 的下游应提高到 `2.2.1`。Arch 完整开发包为 `qcurl 2.2.1-1`。
+- 唯一当前 authority 为 [2.2.1 发布合同](docs/dev/release/2.2.1-release-contract.md)，候选使用 `--abi-mode current`，first/latest 指向已核对的 `v2.2.0` 首版参考；`snapshot` 只属于 2.2.0 首版。
+
+### 新增能力：私密 URL 诊断档位
+
+- Core 公共枚举 `QCNetworkDiagnosticQueryPolicy` 增加 opt-in `RedactedUrl`：初始与重定向 URL 统一显示 `[REDACTED URL]`，trace 文本/头与内建 middleware 错误自由文本只输出固定标记；保留类型、可靠关联 ID、HTTP 状态和传输统计。
+- 不改变传输字节、cache key、`operator==`、raw accessor 和错误回调收到的原始文本；默认档位仍是 `Redacted`，`Full` 语义不变。
+- 完成日志改用活动 transfer record 的数值 token 关联，不再输出 QObject，避免应用设置的 `objectName()` 经调试输出泄漏。
+- 内建 middleware 错误日志始终输出 `NetworkError` 数值分类与 HTTP 状态，即使失败未进入网络 attempt；错误回调前快照日志字段，回调销毁 manager/reply 仍能收到原始错误文本。
+
+### 行为与源码边界
+
+- 既有日志文本变化：middleware 错误行改为 `error=<int> status=<int> <脱敏文本>`，完成日志改为 `Transfer token: …`；依赖旧格式的日志解析须同步调整。
+- 新增枚举取值使无 `default` 的穷举 `switch` 在 `-Werror=switch` 下升级后编译失败，需要时补 `default` 分支。
+- 不承诺降级组合：新客户端配合旧 `2.2.0` 库时 `RedactedUrl` 退化为 `Redacted`，私密地址仍可能进入日志。
+
+### 发布证据边界
+
+- 各提交只记录本机 Debug/shared 构建与定向用例；本条目不是发布资格证明。
+- `v2.2.0` 首版参考须先由该 tag 的 release-shared 捕获并核对，否则 2.2.1 的 `current` 比较因参考缺失而阻断 final。
+- 正式资格仍要求 clean C1 的 fresh 五树 full/final、独立 verifier、最低依赖实测和真实资产回验；本条目不记录 PASS。
+
+<a id="2.2.0-release"></a>
+## [2.2.0]
 
 2.2.0 将 `v2.1.1` tag 之后的请求策略、传输生命周期和接收空闲超时作为新兼容线交付。**跨 2.1 → 2.2 不保证源码、ABI、安装消费或公开行为兼容，下游须核对迁移并重建。** 本条目不是 tag、Release 或正式验收通过证明。
 
@@ -11,7 +41,7 @@
 
 - `PROJECT_VERSION=2.2.0`；两个运行库使用 `SOVERSION 2.2` / `VERSION 2.2.0`，实体为 `libQCurl.so.2.2.0` 和 `libQCurlOtherExtras.so.2.2.0`，不提供 `.so.2.1` / `.so.2` 兼容链接。
 - 安装包继续使用 `SameMinorVersion`，consumer 请求最低 `2.2.0`；Arch 完整开发包为 `qcurl 2.2.0-1`。四逻辑组件、三物理库及 Qt 6.10.3 / libcurl 8.14.1 下限保持不变。
-- 唯一当前 authority 为 [2.2.0 发布合同](docs/dev/release/2.2.0-release-contract.md)。首版使用 `snapshot` 捕获参考及独立 round-trip，不以 2.1 first/latest 作为本线历史输入。
+- 唯一 authority 是本线正式合同 [2.2.1 发布合同](docs/dev/release/2.2.1-release-contract.md)。首版使用 `snapshot` 捕获参考及独立 round-trip，不以 2.1 first/latest 作为本线历史输入。
 
 ### 新增能力：接收空闲超时
 

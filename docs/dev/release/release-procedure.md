@@ -1,10 +1,10 @@
 # 发布操作
 
-维护者用本页准备候选、执行五树资格、打包并在授权后发布。唯一当前 release identity authority 为 [2.2.0 正式合同](2.2.0-release-contract.md)；长期承诺在[版本与兼容政策](versioning-and-compatibility.md)。本页是操作说明，不以文档校验、历史报告或局部 PASS 代替真实候选证据。命令从仓库根目录执行。
+维护者用本页准备候选、执行五树资格、打包并在授权后发布。唯一当前 release identity authority 为 [2.2.1 正式合同](2.2.1-release-contract.md)；长期承诺在[版本与兼容政策](versioning-and-compatibility.md)。本页是操作说明，不以文档校验、历史报告或局部 PASS 代替真实候选证据。命令从仓库根目录执行。
 
 ## 1. 前置条件与授权
 
-- 当前候选 2.2.0 是新兼容线首版，使用 `snapshot` 捕获两库参考并执行独立 round-trip，不传历史 first/latest。后续 2.2 patch 使用 `current` 比较本线正式参考。跨 minor 不保证兼容，不能保留“所有 2.x 兼容”或“所有更新必须重编译”的当前表述。
+- 当前候选 2.2.1 是同线首个 patch，使用 `current` 与指向已核对 v2.2.0 首版参考的 first/latest；`snapshot` 捕获只属于 2.2.0 首版候选。跨 minor 不保证兼容，不能保留“所有 2.x 兼容”或“所有更新必须重编译”的当前表述。
 - 完成源码、文档、失败控制与 remediation 后，经授权形成 clean C1，冻结 CHANGELOG 对应条目、依赖和构建输入。最终资格要求 superproject 与递归子模块干净；dirty 结果不能改名为 final。
 - 准备 Linux x86_64、GCC/libstdc++ C++17、Clang、CMake/Ninja、Python/pytest、Doxygen、libabigail、真实最低 Qt 6.10.3 / libcurl 8.14.1 独立前缀，以及[本地测试服务](../build-and-test.md#2-qttest-与本地服务)。HTTP/3/testenv 依赖见[一致性专题](../../../tests/libcurl_consistency/README.md)。
 - 二进制 tuple 与完整默认功能遵循正式合同；不裁剪 WebSocket。Core、Other Extras 和 TestSupport 使用同一候选，static/Clang/sanitizer 的验证不代表任意二进制互换。
@@ -33,7 +33,7 @@ TSan 在 2.2 为独立非阻断诊断，不要求第六树或插桩 Qt。未运�
 set -euo pipefail
 : "${QT_MIN_PREFIX:?设置真实 Qt 6.10.3 安装前缀}"
 : "${CURL_MIN_PREFIX:?设置真实 libcurl 8.14.1 安装前缀}"
-B=build-v2.2.0-final
+B=build-v2.2.1-final
 test ! -e "$B"
 common=(
   -G Ninja -DCMAKE_INSTALL_LIBDIR=lib
@@ -89,12 +89,16 @@ done
 
 `remediation` 是本地修复验证；`final` 必须显式指定且绑定 clean C1。首版 `M.m.0` 的 full/final 必须使用 `snapshot`；后续 patch 必须使用 `current`。`none` 只允许非 full/final 的局部诊断；没有 promotion 发布阶段。
 
-本次 2.2.0 首版候选命令。snapshot 从当前 release-shared 捕获参考并独立验证，不输入 2.1 历史参考：
+本次 2.2.1 patch 候选命令。v2.2.0 首版参考由该 tag commit 的 release-shared 捕获并核对，本次 first/latest 都指向这份参考；gate 会核对身份后去重：
 
 ```bash
+: "${REF_FIRST:?v2.2.0 已核对首版参考目录}"
+: "${REF_LATEST:?候选之前最近已核对正式 patch 参考目录}"
 gate=(python3 scripts/run_release_gate.py
-  --tier full --stage final --abi-mode snapshot
-  --authority docs/dev/release/2.2.0-release-contract.md
+  --tier full --stage final --abi-mode current
+  --abi-reference-first "$REF_FIRST"
+  --abi-reference-latest "$REF_LATEST"
+  --authority docs/dev/release/2.2.1-release-contract.md
   --release-shared-build-dir "$B/release-shared"
   --release-static-build-dir "$B/release-static"
   --test-shared-gcc-build-dir "$B/test-shared-gcc"
@@ -108,9 +112,9 @@ python3 scripts/run_release_gate.py --scan-metadata
 git diff --check
 ```
 
-remediation 使用不同的新 `B`，并把 stage 改为 remediation；不能复用 final 输出。full 必须且只能提供一份上述 authority；缺失、重复、额外或旧 2.1/2.0 authority 均失败。`--dry-run` 只核对步骤选择，不证明实际 authority、参考、consumer 或 final 执行成功。
+remediation 使用不同的新 `B`，并把 stage 改为 remediation；不能复用 final 输出。full 必须且只能提供一份上述 authority；缺失、重复、额外或旧 2.2.0/2.1/2.0 authority 均失败。`--dry-run` 只核对步骤选择，不证明实际 authority、参考、consumer 或 final 执行成功。
 
-后续 2.2 patch 必须改用 `--abi-mode current --abi-reference-first "$REF_FIRST" --abi-reference-latest "$REF_LATEST"`，不能用 snapshot 绕过历史比较。first 指向正式 v2.2.0，latest 指向候选之前最近正式 2.2 patch；必须核对真实同线 tag 和资产，不能任意挑较老 patch，两者相同则核对身份后去重。缺参考、错线/tuple、候选冒充历史或 patch 选择 snapshot 均阻断。首版 round-trip 不构成一次真实 patch 升级兼容证明。
+2.2.0 首版使用 `--abi-mode snapshot` 捕获首版参考；patch 候选必须使用 `current`，不能用 snapshot 绕过与 v2.2.0 的比较。first/latest 必须由真实同线 tag 和资产核对，不能任意挑一个较老 patch；两者相同则核对身份后去重。缺参考、错线/tuple、候选冒充历史或 patch 选择 snapshot 均阻断。fresh full/final 与独立 verify 完成前，不能声称这条 patch 兼容链已经实测。
 
 ### 结果复核
 
@@ -134,9 +138,9 @@ python3 scripts/release_package_evidence.py \
 
 shared 使用对应 producer、linkage 和报告名；full 自动执行，不必重复手工跑。consumer 使用 producer profile 的编译器、flags、Qt/CURL 前缀，运行环境按该 producer 单独绑定并核对实际 QCurl/Qt/libcurl 加载路径，不能回退到源码 include 或 host 安装。不要向整个 full gate 导出最低版 libcurl 的 `LD_LIBRARY_PATH`，以免覆盖 ON 树的 bundled provider。Core-only stage 只检验非默认头不可见，不能代替完整包；static consumer 还须覆盖 enum-only 元类型显式初始化。
 
-首版由 `compatibility_reference_capture` 从 release-shared 捕获 `evidence/compatibility/reference/`，包含 `reference.json`、`validation.json`、两库 snapshot、完整 Public 头/真实库、TestSupport、tuple/profile、四组件源码和仅构建一次的可执行文件、原始日志。随后独立必需 gate `compatibility_reference_roundtrip` 输出 `evidence/compatibility/roundtrip/report.json` 及两库 ABI 子报告，分类为 `REFERENCE_VALIDATED`、`patchCompatibility=false`。这只证明参考可用，不能称为 patch 兼容 PASS。
+`v2.2.0` 首版参考由该 tag commit 的 release-shared 捕获，包含 `reference.json`、`validation.json`、两库 snapshot、完整 Public 头/真实库、TestSupport、tuple/profile、四组件源码和仅构建一次的可执行文件、原始日志。首版同时执行独立必需 gate `compatibility_reference_roundtrip`，输出 `evidence/compatibility/roundtrip/report.json` 及两库 ABI 子报告，分类为 `REFERENCE_VALIDATED`、`patchCompatibility=false`；该 round-trip 只证明首版参考可用，不能称为 patch 兼容 PASS。
 
-后续 patch 的 `compatibility_first_check` / `compatibility_latest_check` 在 `check-first` / `check-latest` 目录生成 report 与 ABI 子报告，旧二进制运行阶段不 configure/build；独立 source 步骤在 `source-first` / `source-latest` 重建旧源码。两类历史步骤均传 `--require-history`，不能拿同候选自测替代升级。两库完整/残余 ABI 比较明确使用旧/新真实 ELF，不是 XML 自动 fallback；两侧 snapshot 继续作为必需归档与语义校验。旧源码、ABI、旧二进制 loader 路径和公开行为各自取证；动态符号 allowlist 不能替代兼容分析。独立诊断命令、真实 ELF 的必要性与返回码边界见[ABI 参考操作](stable-abi-contract-and-baseline.md)。
+本次 patch 不重捕首版，而是把 `compatibility_first_check` / `compatibility_latest_check` 的输入指向已核对的 v2.2.0 参考，输出 `check-first` / `check-latest` 目录的 report 与 ABI 子报告；旧二进制运行阶段不 configure/build。独立 source 步骤在 `source-first` / `source-latest` 重建旧源码。两类历史步骤均传 `--require-history`，不能拿同候选自测替代升级。两库完整/残余 ABI 比较明确使用旧/新真实 ELF，不是 XML 自动 fallback；两侧 snapshot 继续作为必需归档与语义校验。旧源码、ABI、旧二进制 loader 路径和公开行为各自取证；动态符号 allowlist 不能替代兼容分析。独立诊断命令、真实 ELF 的必要性与返回码边界见[ABI 参考操作](stable-abi-contract-and-baseline.md)。
 
 WebSocket force-disable 只作负向变体，单组件或裁剪包 PASS 不等于完整包就绪。
 
@@ -154,7 +158,7 @@ DEB/RPM 选择相应 generator 并准备工具。Arch 使用[本地完整包入�
 
 ```bash
 cd "$B/release-shared/packages"
-sha256sum QCurl-2.2.0-Linux.tar.gz > SHA256SUMS
+sha256sum QCurl-2.2.1-Linux.tar.gz > SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 

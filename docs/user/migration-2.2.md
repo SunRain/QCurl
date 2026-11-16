@@ -1,8 +1,8 @@
 # 从 2.1 迁移到 2.2
 
-2.2.0 是新兼容线首版，收拢 `v2.1.1` tag 之后的开发成果。**跨 minor 不保证源码、ABI、安装消费或公开行为兼容**；升级须核对下列行为并重新编译、链接全部下游。2.2 后续 patch 才承担本线已发布 Public 组件（含 Preview、TestSupport）的兼容承诺，见[版本政策](../dev/release/versioning-and-compatibility.md)。
+2.2.0 是新兼容线首版，收拢 `v2.1.1` tag 之后的开发成果；2.2.1 是同线首个 patch，只增加诊断档位与日志关联，不改变请求策略。**跨 minor 不保证源码、ABI、安装消费或公开行为兼容**；升级须核对下列行为并重新编译、链接全部下游。2.2 后续 patch 才承担本线已发布 Public 组件（含 Preview、TestSupport）的兼容承诺，见[版本政策](../dev/release/versioning-and-compatibility.md)。
 
-本文描述源码与包的迁移，不表示 2.2.0 已发布或取得 full/final 资格。从 2.0 或更早版本升级，先完成[2.0 → 2.1 迁移](migration-2.1.md)。
+本文描述源码与包的迁移，不表示 2.2.0 或 2.2.1 已发布或取得 full/final 资格。从 2.0 或更早版本升级，先完成[2.0 → 2.1 迁移](migration-2.1.md)。
 
 ## 1. 更新消费版本并重建
 
@@ -13,13 +13,13 @@ target_link_libraries(app PRIVATE QCurl::QCurl)
 
 需要扩展时继续显式添加 `COMPONENTS BlockingExtras OtherExtras TestSupport` 并链接相应 target；默认 Core 不自动导入这些组件。组件边界、Qt 6.10.3 / libcurl 8.14.1 下限没有变化，完整示例见 [Quickstart](quickstart.md)。
 
-CMake 保持 `SameMinorVersion`：2.2.0 包接受最低 2.2.0，拒绝 2.1.x 和更高版本请求。pkg-config 必须显式限定上下界：
+CMake 保持 `SameMinorVersion`：2.2 包接受最低 2.2.0，拒绝 2.1.x 和更高版本请求。若使用 2.2.1 新增的 `RedactedUrl`，把最低请求提高到 `2.2.1`。pkg-config 必须显式限定上下界：
 
 ```bash
 pkg-config --exists 'qcurl >= 2.2.0' 'qcurl < 2.3.0'
 ```
 
-Linux 两运行库 SONAME 从 `.so.2.1` 改为 `.so.2.2`，首版实体为 `libQCurl.so.2.2.0`、`libQCurlOtherExtras.so.2.2.0`。不提供旧 SONAME 兼容链接；不能让 2.1 旧程序通过手工链接加载 2.2 库。Core、Other Extras 和 TestSupport 按同一候选整体重建和部署；Blocking Extras 实现仍随 Core 交付。
+Linux 两运行库 SONAME 从 `.so.2.1` 改为 `.so.2.2`，实体文件随 patch 变化（2.2.0 为 `libQCurl.so.2.2.0`，本次 2.2.1 候选为 `libQCurl.so.2.2.1`；Other Extras 同理）。不提供旧 SONAME 兼容链接；不能让 2.1 旧程序通过手工链接加载 2.2 库。Core、Other Extras 和 TestSupport 按同一候选整体重建和部署；Blocking Extras 实现仍随 Core 交付。
 
 ## 2. 核对请求策略的行为变化
 
@@ -60,4 +60,18 @@ Blocking Extras 对生效正值返回 `UnsupportedCapability` 且不发送；空
 
 下游应运行真实安装包 consumer，并复核代理/认证、HTTP 协商、CA 来源、配置失败和超时处理。已编译的 2.1 程序或历史参考不能证明 2.2 的运行行为。
 
-2.2.0 发布走新线 `snapshot` 与独立 round-trip，不要求与 2.1 ABI 兼容。成功的 `REFERENCE_VALIDATED` / `patchCompatibility=false` 只证明首版参考可供后续比较；正式资格还须满足[2.2.0 发布合同](../dev/release/2.2.0-release-contract.md)的 clean C1、fresh 五树 full/final、独立校验和真实资产回验。
+2.2.0 发布走新线 `snapshot` 与独立 round-trip，不要求与 2.1 ABI 兼容。成功的 `REFERENCE_VALIDATED` / `patchCompatibility=false` 只证明首版参考可供后续比较；2.2.1 改用 `current` 比较该参考。正式资格还须满足[2.2.1 发布合同](../dev/release/2.2.1-release-contract.md)的 clean C1、fresh 五树 full/final、独立校验和真实资产回验。
+
+## 5. 2.2.1 诊断改动
+
+`QCNetworkDiagnosticQueryPolicy` 新增 `RedactedUrl`，适用于 URL 主机或路径本身含私密标识的对象传输：
+
+```cpp
+request.setDiagnosticQueryPolicy(QCurl::QCNetworkDiagnosticQueryPolicy::RedactedUrl);
+```
+
+该档位把初始和重定向 URL 替换为 `[REDACTED URL]`，trace 文本／请求头／响应头与内建 middleware 错误自由文本只输出固定标记；保留类型、关联 ID、HTTP 状态与传输统计。实际请求、cache key、`operator==`、raw accessor 和错误回调收到的原始文本不变，默认档位仍是 `Redacted`。
+
+本 patch 还改变两处既有日志文本：内建 middleware 错误行改为 `error=<int> status=<int> <脱敏文本>`；完成日志改为 `Transfer token: <数值> …`，不再输出 QObject。依赖旧日志文本解析的调用方须同步调整。新增枚举取值使无 `default` 的穷举 `switch` 在 `-Werror=switch` 下于升级后编译失败，需要时补上 `default` 分支。
+
+不承诺降级组合：新客户端配合旧 `2.2.0` 库时 `RedactedUrl` 会退化为 `Redacted`，私密地址仍可能进入日志；需要该保护时整体升级到 2.2.1。
