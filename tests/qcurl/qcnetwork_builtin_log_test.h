@@ -13,6 +13,12 @@ public:
 private Q_SLOTS:
     void libIdsTraceKeepsSafeHeaders_data();
     void libIdsTraceKeepsSafeHeaders();
+    void privateUrlDiagnostics_data();
+    void privateUrlDiagnostics();
+    void privateErrorsKeepStructuredDiagnostics_data();
+    void privateErrorsKeepStructuredDiagnostics();
+    void errorCallbackCanDestroyManager_data();
+    void errorCallbackCanDestroyManager();
     void builtinLogs_data();
     void builtinLogs();
     void redactsOpaqueQueries();

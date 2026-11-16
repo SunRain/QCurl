@@ -15,6 +15,22 @@
 #include <functional>
 
 namespace QCurl {
+namespace {
+
+QString diagnosticError(QCNetworkReply *reply)
+{
+    const QString text = reply->diagnosticQueryPolicy()
+                                 == QCNetworkDiagnosticQueryPolicy::RedactedUrl
+                             ? QStringLiteral("[REDACTED: private transfer error]")
+                             : QCNetworkLogRedaction::redactSensitiveQueryParams(
+                                   reply->errorString());
+    return QStringLiteral("error=%1 status=%2 %3")
+        .arg(static_cast<int>(reply->error()))
+        .arg(reply->httpStatusCode())
+        .arg(text);
+}
+
+} // namespace
 
 /// 记录借用本中间件的 manager；析构时逐个解除注册关系。
 class QCNetworkMiddlewarePrivate
@@ -71,8 +87,7 @@ void QCLoggingMiddleware::onResponseReceived(QCNetworkReply *reply)
     } else {
         qWarning() << "[QCurl Middleware] Response error:"
                    << QCNetworkLogRedaction::redactUrl(reply->url(), reply->diagnosticQueryPolicy())
-                   << "Error:"
-                   << QCNetworkLogRedaction::redactSensitiveQueryParams(reply->errorString());
+                   << "Error:" << diagnosticError(reply);
     }
 }
 
@@ -92,14 +107,15 @@ void QCErrorHandlingMiddleware::onResponseReceived(QCNetworkReply *reply)
     }
 
     if (reply->error() != NetworkError::NoError) {
-        QString errorMsg = reply->errorString();
+        const QString errorMsg = reply->errorString();
+        // 用户回调可能销毁 manager/reply，提前快照错误分类、HTTP 状态和脱敏文本。
+        const QString diagnosticMsg = diagnosticError(reply);
 
         if (m_errorCallback) {
             m_errorCallback(errorMsg);
         }
 
-        qWarning() << "[QCurl] Error:"
-                   << QCNetworkLogRedaction::redactSensitiveQueryParams(errorMsg);
+        qWarning() << "[QCurl] Error:" << diagnosticMsg;
     }
 }
 

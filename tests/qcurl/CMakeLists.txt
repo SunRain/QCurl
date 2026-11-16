@@ -339,6 +339,7 @@ add_qcurl_test_with_preflight(tst_QCNetworkBuiltinLogRedaction
     REQUIRE_LOCAL_PORT
     SOURCES qcnetwork_builtin_log_test.h tst_QCNetworkBuiltinLogRedaction.cpp
         qcnetwork_builtin_credentials_tests.cpp qcnetwork_builtin_trace_tests.cpp
+        qcnetwork_builtin_private_url_tests.cpp
         qcnetwork_no_proxy_guard.h qcurl_http_script_server.h)
 set_tests_properties(tst_QCNetworkBuiltinLogRedaction PROPERTIES LABELS "env;local_port")
 include("${CMAKE_CURRENT_LIST_DIR}/QCurlTraceTests.cmake")

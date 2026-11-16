@@ -205,13 +205,21 @@ backing 的持有链，easy cleanup 早于 TLS 存储释放。配置仅发生在
 
 public accessor 保留调用方主动读取 raw header、raw body 摘要和 error string 的能力，不因脱敏而删除或弱化。自动 diagnostics、logger 和内建 middleware 使用同一脱敏边界；默认不写出 query、Authorization、Cookie、signed ticket 或 verbose trace 中的原始敏感数据。宿主持久化证据与自定义 facade 应遵循各自的敏感数据治理，不属于内建日志自动保证。
 
-请求级 `QCNetworkDiagnosticQueryPolicy` 仅提供 `Redacted`（默认）与 `Full`。Redacted
+请求级 `QCNetworkDiagnosticQueryPolicy` 提供 `Redacted`（默认）、`Full` 与 `RedactedUrl`。Redacted
 隐藏整个 query（包括无等号的不透明授权、普通参数名和值），显示为 `?[REDACTED]`，不
 按参数名黑名单猜测安全性。显式 Full 仅允许调用方初始 URL 的 query 在 request、
 middleware、开始日志与每个 QCurl 网络 attempt 的首个可识别 HEADER_OUT 目标记录可见。
 成功/错误 middleware 的初始 URL 字段跟随策略；错误自由文本不随 Full 放开。
 
-两档都移除 URL userinfo/fragment，隐藏敏感头、TEXT/HEADER_IN、Location、redirect
+`RedactedUrl` 适用于路径或主机本身包含私密标识的对象传输；初始／重定向 URL 均替换为
+固定 `[REDACTED URL]`，trace TEXT／HEADER 和内建 middleware 错误自由文本也只输出
+固定标记。保留类型、可靠关联 ID、HTTP 状态和传输统计；不改变网络字节或 raw accessor。
+完成日志从活动 transfer record 的不可变配置读取策略，使用该 record 的数值 token 关联，
+不读取 observer 内容或输出 QObject（其调试输出会包含应用设置的 `objectName()`）。
+内建 middleware 错误日志保留 `NetworkError` 数值分类与 HTTP 状态，即使失败没有进入网络
+attempt；错误回调前快照全部日志字段，回调可销毁 manager/reply，仍收到原始错误文本。
+
+所有档位都移除 URL userinfo/fragment，隐藏敏感头、TEXT/HEADER_IN、Location、redirect
 完成日志及后续目标 query。fragment-only 的默认日志移除 fragment，是对原输出的安全
 收敛。trace 按逻辑行跨 callback 处理，不把分块边界当行边界；每行最多缓存 4,096
 原始字节（含 CR，不含结束 LF），全部 caller/internal 通道合计最多 12,288 原始字节。

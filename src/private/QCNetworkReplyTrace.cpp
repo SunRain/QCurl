@@ -94,6 +94,11 @@ QString ReplyTraceState::formatCompleteLine(curl_infotype type, LineState &chann
     if (line.endsWith('\r')) {
         line.chop(1);
     }
+    // 地址可出现在 TEXT、任意响应头和内部 handle；私密 URL 模式只保留类型与关联
+    // ID。
+    if (m_policy == QCNetworkDiagnosticQueryPolicy::RedactedUrl) {
+        return line.isEmpty() ? QString() : QStringLiteral("[REDACTED: private transfer]");
+    }
     if (resemblesTraceIds(line)) {
         channel.protectContinuation = true;
         channel.credentialRecord    = type == CURLINFO_TEXT;

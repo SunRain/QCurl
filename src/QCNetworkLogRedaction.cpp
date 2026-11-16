@@ -290,6 +290,9 @@ RedactedTraceLine redactSensitiveTraceLine(QByteArrayView line)
 
 QString redactUrl(const QUrl &url, QCNetworkDiagnosticQueryPolicy policy)
 {
+    if (policy == QCNetworkDiagnosticQueryPolicy::RedactedUrl) {
+        return QStringLiteral("[REDACTED URL]");
+    }
     if (policy == QCNetworkDiagnosticQueryPolicy::Full) {
         return url.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment | QUrl::FullyEncoded);
     }

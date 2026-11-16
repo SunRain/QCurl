@@ -65,8 +65,10 @@ struct RedactedTraceLine
 /**
  * @brief 脱敏 URL
  * @param url 原始 URL
- * @param policy 请求级 query 策略；默认隐藏，Full 仅用于调用方初始 URL。
- * @return 移除 userinfo/fragment 的编码 URL；Redacted 的 query 显示为 ?[REDACTED]。
+ * @param policy 请求级诊断策略；默认隐藏 query，Full 仅用于调用方初始 URL，
+ * RedactedUrl 隐藏完整 URL。
+ * @return RedactedUrl 返回固定 [REDACTED URL]；其他档位返回移除 userinfo/fragment 的编码 URL，
+ * Redacted 的 query 显示为 ?[REDACTED]。
  */
 [[nodiscard]] QString redactUrl(
     const QUrl &url,

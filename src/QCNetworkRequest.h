@@ -238,7 +238,8 @@ public:
     [[nodiscard]] QCNetworkCachePolicy cachePolicy() const;
 
     /**
-     * @brief 设置初始请求 query 的诊断可见性；默认 Redacted，不改变传输或缓存身份。
+     * @brief 设置初始 query 或完整 URL 的诊断可见性；默认 Redacted，不改变传输或缓存身份。
+     * RedactedUrl 隐藏私密地址的主机／路径，以及可能回显地址的 trace／错误自由文本。
      * @return 当前请求，供链式配置使用。
      */
     QCNetworkRequest &setDiagnosticQueryPolicy(QCNetworkDiagnosticQueryPolicy policy);

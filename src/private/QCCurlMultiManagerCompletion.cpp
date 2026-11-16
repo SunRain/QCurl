@@ -16,15 +16,19 @@ namespace QCurl {
 
 namespace {
 
-void logFinishedReply(CURL *easy, QCNetworkReply *reply, CURLcode result, long responseCode)
+void logFinishedTransfer(CURL *easy,
+                         quintptr token,
+                         CURLcode result,
+                         long responseCode,
+                         QCNetworkDiagnosticQueryPolicy policy)
 {
     char *redirectUrl = nullptr;
     curl_easy_getinfo(easy, CURLINFO_REDIRECT_URL, &redirectUrl);
     qDebug() << "QCCurlMultiManager::checkMultiInfo: Request finished"
-             << "Reply:" << reply << "CURLcode:" << result << "HTTP code:" << responseCode
+             << "Transfer token:" << token << "CURLcode:" << result << "HTTP code:" << responseCode
              << "Redirect:"
              << (redirectUrl
-                     ? QCNetworkLogRedaction::redactUrl(QUrl(QString::fromUtf8(redirectUrl)))
+                     ? QCNetworkLogRedaction::redactUrl(QUrl(QString::fromUtf8(redirectUrl)), policy)
                      : QStringLiteral("none"));
 }
 
@@ -68,7 +72,15 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::takeFini
     long responseCode                  = 0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &responseCode);
 
-    logFinishedReply(easy, safeReply.data(), message->data.result, responseCode);
+    // 读取活动 record 持有的不可变请求配置，不跨线程解引用 observer 获取策略。
+    const auto &state = record->transferState();
+    const auto policy = state
+                                && state->configuration.plan()
+                                           .normalized.request.diagnosticQueryPolicy()
+                                       == QCNetworkDiagnosticQueryPolicy::RedactedUrl
+                            ? QCNetworkDiagnosticQueryPolicy::RedactedUrl
+                            : QCNetworkDiagnosticQueryPolicy::Redacted;
+    logFinishedTransfer(easy, record->token(), message->data.result, responseCode, policy);
 
     auto transfer = detachTransferRecordLocked(record,
                                                message->data.result,

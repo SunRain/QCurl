@@ -147,8 +147,21 @@ manager.setLogger(logger);
 request.setDiagnosticQueryPolicy(QCurl::QCNetworkDiagnosticQueryPolicy::Full);
 ```
 
+若 URL 主机或路径本身包含私密对象标识，使用 `RedactedUrl`：
+
+```cpp
+request.setDiagnosticQueryPolicy(QCurl::QCNetworkDiagnosticQueryPolicy::RedactedUrl);
+```
+
+该档位将初始和重定向 URL 替换为 `[REDACTED URL]`，trace 文本／请求头／响应头与内建
+middleware 错误自由文本只输出固定标记；保留 trace 类型、可靠关联 ID 和 HTTP 状态等
+结构化信息。完成日志使用活动 transfer record 的数值 token，不输出可能含私密
+`objectName()` 的 QObject。内建 middleware 错误日志始终保留数值错误分类与 HTTP 状态，
+未进入网络 attempt 的失败也不例外；错误回调仍收到原始文本。
+实际请求与 `reply->url()` 等 raw accessor 保持原值，自定义日志仍需自行处理。
+
 Full **仅解开调用方初始请求 query**，不解开 userinfo、fragment、敏感头、服务器
-Location/重定向目标或自由文本错误。两档都移除 fragment；fragment-only 日志相对旧输出
+Location/重定向目标或自由文本错误。所有档位都移除 fragment；fragment-only 日志相对旧输出
 更严格。成功/错误 middleware 的初始 URL 字段和 Basic-over-HTTP 警告跟随 request 档位，
 错误文本仍脱敏；trace 只允许每 QCurl attempt 的首个安全识别目标记录 Full，CONNECT
 不抢占机会，认证重发/重定向保持隐藏。没有该协议/backend 的真实 trace 证据时不能
@@ -180,7 +193,7 @@ trace 按 libcurl 实际规范化目标显示初始 query，
 匹配失败仍隐藏 query，也不改变实际发送 URL 或为后续目标开放 Full。
 
 `setDebugTraceEnabled()` 控制是否开启 trace，`setLogger()` 决定输出目标，request 的
-`setDiagnosticQueryPolicy()` 决定初始 query 怎么呈现，三者互不隐含。reply 保留创建时的
+`setDiagnosticQueryPolicy()` 决定 query 或完整 URL 怎么呈现，三者互不隐含。reply 保留创建时的
 策略快照；后改原 request 不影响它。该配置不改变传输、cache key、equality 或 raw accessor；
 应用主动打印 raw 数据仍需自行治理，Full 不应设为全局默认。
 
