@@ -6,6 +6,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+if __package__:
+    from .tool_env import c_locale_env
+else:
+    from tool_env import c_locale_env
+
 
 class AbiGateError(RuntimeError):
     """ABI gate 无法生成 release-grade 证据时抛出的错误。"""
@@ -43,10 +48,19 @@ def run(
     *,
     output_file: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """运行 ABI producer 命令，并对非零返回码 fail closed。"""
+    """运行 ABI producer 命令，并对非零返回码 fail closed。
+
+    固定 C locale：调用方按英文标签解析 `readelf -d` 的 SONAME 输出，
+    binutils 在中文 locale 下会翻译表头。
+    """
 
     try:
-        proc = subprocess.run(command, text=True, capture_output=True)
+        proc = subprocess.run(
+            command,
+            text=True,
+            capture_output=True,
+            env=c_locale_env(),
+        )
     except OSError as exc:
         raise AbiGateError(f"cannot execute ABI tool: {command[0]}: {exc}") from exc
     if output_file is not None:

@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import inspect
 import json
+import subprocess
+from argparse import Namespace
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
-from scripts import qcurl_abi_gate
-from scripts import release_evidence_model
-from scripts import release_identity
-from scripts import release_tree_model
-from scripts import run_release_gate
+from scripts import (
+    qcurl_abi_gate,
+    release_evidence_model,
+    release_identity,
+    release_tree_model,
+    run_release_gate,
+)
 from scripts.uce_gate.candidate import capture_candidate_fingerprint
 
 
@@ -120,9 +124,11 @@ def test_release_gate_default_skips_abi_compatibility_gate(
 def _init_identity_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    run_release = lambda *args: __import__("subprocess").run(
-        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
-    )
+
+    def run_release(*args: str) -> None:
+        subprocess.run(
+            ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+        )
     run_release("init", "-q")
     (repo / "tracked.txt").write_text("one\n", encoding="utf-8")
     (repo / ".gitignore").write_text("build/\nartifacts/\n", encoding="utf-8")
@@ -686,7 +692,7 @@ def test_release_gate_writes_and_revalidates_machine_pass_manifest(
     )
 
 
-def _three_tree_gate_args(tmp_path: Path) -> tuple[Path, Path, Path, object]:
+def _three_tree_gate_args(tmp_path: Path) -> tuple[Path, Path, Path, Namespace]:
     (tmp_path / "CMakeLists.txt").write_text("project(QCurl VERSION 2.1.0 LANGUAGES CXX)\n", encoding="utf-8")
     release_shared = tmp_path / "release-shared"
     release_static = tmp_path / "release-static"
@@ -830,7 +836,7 @@ def test_examples_benchmarks_gate_uses_direct_commands(tmp_path: Path) -> None:
     ]
 
 
-def _five_tree_gate_args(tmp_path: Path) -> tuple[object, dict[str, Path]]:
+def _five_tree_gate_args(tmp_path: Path) -> tuple[Namespace, dict[str, Path]]:
     (tmp_path / "CMakeLists.txt").write_text("project(QCurl VERSION 2.1.0 LANGUAGES CXX)\n", encoding="utf-8")
     trees = {
         "release-shared": tmp_path / "release-shared",
@@ -1319,8 +1325,13 @@ def _full_manifest_fixture(tmp_path: Path, *, repo: Path | None = None, historic
         "test-shared-clang": repo / "build" / "test-shared-clang",
         "asan-ubsan-lsan": repo / "build" / "asan-ubsan-lsan",
     }
+    from tests.release_compatibility_fixture import (
+        bind_fixture_identity,
+        prepare_historical_fixture,
+        prepare_roundtrip_fixture,
+        prepare_snapshot_fixture,
+    )
     from tests.test_release_identity import _git
-    from tests.release_compatibility_fixture import prepare_snapshot_fixture, bind_fixture_identity, prepare_roundtrip_fixture, prepare_historical_fixture
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "release authority fixture")
     for tree_id, path in trees.items():

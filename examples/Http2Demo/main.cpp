@@ -10,6 +10,7 @@
  * 
  */
 
+#include "QCGlobal.h"
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkHttpVersion.h"
 #include "QCNetworkReply.h"
@@ -210,7 +211,7 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     app.setApplicationName("Http2Demo");
-    app.setApplicationVersion("2.2.1");
+    app.setApplicationVersion(QCurl::versionString());
 
     QCommandLineParser parser;
     parser.setApplicationDescription("QCurl HTTP/2 演示程序");
@@ -228,7 +229,7 @@ int main(int argc, char *argv[])
     int demoNum      = args.isEmpty() ? 0 : args.first().toInt();
 
     if (demoNum == 0) {
-        std::cout << "QCurl HTTP/2 演示程序 v2.2.1" << std::endl;
+        std::cout << "QCurl HTTP/2 演示程序 v" << QCurl::versionString() << std::endl;
         std::cout << "=============================" << std::endl;
         std::cout << "\n可用演示：" << std::endl;
         std::cout << "  1 - 单个请求对比 (HTTP/1.1 vs HTTP/2)" << std::endl;

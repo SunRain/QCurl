@@ -9,13 +9,15 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
+    from . import release_identity
     from .check_release_contract import parse_project_version
     from .release_gate_model import GateTier
-    from . import release_identity
+    from .tool_env import c_locale_env
 else:
+    import release_identity
     from check_release_contract import parse_project_version
     from release_gate_model import GateTier
-    import release_identity
+    from tool_env import c_locale_env
 
 
 def candidate_version(args: argparse.Namespace) -> tuple[int, int, int]:
@@ -59,7 +61,12 @@ def validate_abi_arguments(args: argparse.Namespace, repo: Path) -> None:
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
-        ["git", *args], cwd=repo, text=True, capture_output=True, check=False
+        ["git", *args],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+        check=False,
+        env=c_locale_env(),
     )
     if result.returncode:
         raise ValueError(f"cannot verify release tag: {result.stderr.strip()}")

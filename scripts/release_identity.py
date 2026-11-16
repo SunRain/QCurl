@@ -16,6 +16,11 @@ import subprocess
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+if __package__:
+    from .tool_env import c_locale_env
+else:
+    from tool_env import c_locale_env
+
 SCHEMA = "qa-manifest@v1"
 MANIFEST_PAYLOAD_DIGEST_FIELD = "manifestPayloadSha256"
 
@@ -40,6 +45,7 @@ def _run(
             text=True,
             errors="surrogateescape",
             timeout=timeout,
+            env=c_locale_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"<unavailable:{type(exc).__name__}>"
@@ -122,7 +128,12 @@ def _nul_lines(value: str) -> list[str]:
 def _git_bytes(repo: Path, args: Sequence[str]) -> bytes:
     try:
         completed = subprocess.run(
-            list(args), cwd=repo, check=False, capture_output=True, timeout=20.0
+            list(args),
+            cwd=repo,
+            check=False,
+            capture_output=True,
+            timeout=20.0,
+            env=c_locale_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"<unavailable:{type(exc).__name__}>".encode()
@@ -171,6 +182,7 @@ def _submodule_git(repo: Path, args: Sequence[str]) -> str:
             text=True,
             errors="surrogateescape",
             timeout=10.0,
+            env=c_locale_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         detail = getattr(exc, "stderr", None) or str(exc)

@@ -10,6 +10,7 @@
  * 
  */
 
+#include "QCGlobal.h"
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkProxyConfig.h"
 #include "QCNetworkReply.h"
@@ -233,7 +234,7 @@ private:
 void showMenu()
 {
     std::cout << "\n========================================" << std::endl;
-    std::cout << "QCurl 代理配置演示程序 v2.2.1" << std::endl;
+    std::cout << "QCurl 代理配置演示程序 v" << QCurl::versionString() << std::endl;
     std::cout << "========================================" << std::endl;
     std::cout << "\n请选择演示：" << std::endl;
     std::cout << "  1 - 无代理（直连）" << std::endl;
@@ -252,7 +253,7 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     app.setApplicationName("ProxyDemo");
-    app.setApplicationVersion("2.2.1");
+    app.setApplicationVersion(QCurl::versionString());
 
     ProxyDemo demo;
 

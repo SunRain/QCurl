@@ -11,54 +11,65 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 if __package__:
     from . import release_identity
-    from .release_gate_model import GateStep, GateTier
-    from .release_gate_steps import build_steps as _build_steps
     from .release_gate_execution import artifact_path as _artifact_path
     from .release_gate_execution import execute_gate as _execute_gate_impl
     from .release_gate_execution import identity_build_dirs as _identity_build_dirs_impl
-    from .release_gate_execution import manifest_authority_paths as _manifest_authority_paths
+    from .release_gate_execution import (
+        manifest_authority_paths as _manifest_authority_paths,
+    )
     from .release_gate_execution import required_artifacts as _required_artifacts
+    from .release_gate_execution import (
+        source_identity_stable as _source_identity_stable,
+    )
     from .release_gate_execution import verify_manifest as _verify_manifest_impl
     from .release_gate_execution import write_gate_manifest as _write_gate_manifest
     from .release_gate_execution import write_snapshot_only as _write_snapshot_only_impl
-    from .release_gate_execution import source_identity_stable as _source_identity_stable
-    from .release_gate_paths import resolve_paths as _resolve_paths
+    from .release_gate_model import GateStep, GateTier
     from .release_gate_parser import add_abi_arguments as _add_abi_arguments
     from .release_gate_parser import add_manifest_arguments as _add_manifest_arguments
+    from .release_gate_paths import resolve_paths as _resolve_paths
+    from .release_gate_steps import build_steps as _build_steps
     from .release_metadata_gate import scan_metadata as _scan_metadata
-    from .release_tree_model import compiler_family
-    from .release_tree_model import required_tree_ids
-    from .release_tree_model import sanitizer_matches
-    from .release_tree_model import tree_path
-    from .release_tree_model import tree_registry
+    from .release_tree_model import (
+        compiler_family,
+        required_tree_ids,
+        sanitizer_matches,
+        tree_path,
+        tree_registry,
+    )
 else:
     import release_identity
-    from release_gate_model import GateStep, GateTier
-    from release_gate_steps import build_steps as _build_steps
     from release_gate_execution import artifact_path as _artifact_path
     from release_gate_execution import execute_gate as _execute_gate_impl
     from release_gate_execution import identity_build_dirs as _identity_build_dirs_impl
-    from release_gate_execution import manifest_authority_paths as _manifest_authority_paths
+    from release_gate_execution import (
+        manifest_authority_paths as _manifest_authority_paths,
+    )
     from release_gate_execution import required_artifacts as _required_artifacts
+    from release_gate_execution import source_identity_stable as _source_identity_stable
     from release_gate_execution import verify_manifest as _verify_manifest_impl
     from release_gate_execution import write_gate_manifest as _write_gate_manifest
     from release_gate_execution import write_snapshot_only as _write_snapshot_only_impl
-    from release_gate_execution import source_identity_stable as _source_identity_stable
-    from release_gate_paths import resolve_paths as _resolve_paths
+    from release_gate_model import GateStep, GateTier
     from release_gate_parser import add_abi_arguments as _add_abi_arguments
     from release_gate_parser import add_manifest_arguments as _add_manifest_arguments
+    from release_gate_paths import resolve_paths as _resolve_paths
+    from release_gate_steps import build_steps as _build_steps
     from release_metadata_gate import scan_metadata as _scan_metadata
-    from release_tree_model import compiler_family
-    from release_tree_model import required_tree_ids
-    from release_tree_model import sanitizer_matches
-    from release_tree_model import tree_path
-    from release_tree_model import tree_registry
+    from release_tree_model import (
+        compiler_family,
+        required_tree_ids,
+        sanitizer_matches,
+        tree_path,
+        tree_registry,
+    )
 
 
 def _repo_root() -> Path:
@@ -74,7 +85,7 @@ def _identity_build_dirs(args: argparse.Namespace) -> list[Path]:
     return [tree_path(args, tree_id) for tree_id in tree_registry(args)]
 
 
-def _tree_registry(args: argparse.Namespace) -> dict[str, dict[str, object]]:
+def _tree_registry(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
     """返回当前参数对应的五树 registry。"""
 
     return tree_registry(args)

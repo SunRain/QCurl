@@ -12,8 +12,10 @@ from typing import Any
 
 if __package__:
     from .release_identity import file_sha256
+    from .tool_env import c_locale_env
 else:
     from release_identity import file_sha256
+    from tool_env import c_locale_env
 
 LIBRARIES = {
     "Core": ("core", "libQCurl"),
@@ -80,9 +82,17 @@ def run_logged(
 
 
 def checked_output(command: list[str]) -> str:
-    """Read a required inspection tool's output without hiding its failure."""
+    """Read a required inspection tool's output without hiding its failure.
+
+    binutils 按 host locale 翻译表头（例如 zh_CN 下 `readelf -h` 输出 `系统架构:`
+    而非 `Machine:`），而调用方按英文标签解析 ELF 与 SONAME。这里固定 C locale，
+    避免兼容性判定依赖维护者机器的语言设置。
+    """
+    env = c_locale_env()
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=30, env=env
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CompatibilityError(f"inspection failed: {command}: {exc}") from exc
     if result.returncode:

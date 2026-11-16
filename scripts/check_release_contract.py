@@ -12,6 +12,7 @@ Checks:
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import re
 import subprocess
@@ -27,7 +28,8 @@ def parse_project_version(source_root: pathlib.Path) -> tuple[int, int, int]:
     match = re.search(r"project\s*\(\s*QCurl\s+VERSION\s+(\d+)\.(\d+)\.(\d+)", content)
     if not match:
         raise ValueError("无法从 CMakeLists.txt 解析 PROJECT_VERSION")
-    return tuple(int(part) for part in match.groups())
+    major, minor, patch = (int(part) for part in match.groups())
+    return major, minor, patch
 
 
 def validate_version_policy(source_root: pathlib.Path) -> list[str]:
@@ -72,6 +74,7 @@ def run_git(args: list[str], source_root: pathlib.Path) -> str:
         check=True,
         capture_output=True,
         text=True,
+        env={**os.environ, "LC_ALL": "C"},
     )
     return result.stdout.strip()
 

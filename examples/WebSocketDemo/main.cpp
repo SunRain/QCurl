@@ -199,7 +199,7 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     app.setApplicationName("WebSocketDemo");
-    app.setApplicationVersion("2.3.0");
+    app.setApplicationVersion(QCurl::versionString());
 
     // 创建并启动 WebSocket 演示
     WebSocketDemo demo;

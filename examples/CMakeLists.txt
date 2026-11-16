@@ -11,7 +11,7 @@ add_subdirectory(StressTest)
 
 # HTTP/2 示例程序（条件编译）
 if(QCURL_HTTP2_SUPPORT)
-    add_subdirectory(Http2Demo)  # v2.2.1: HTTP/2 演示
+    add_subdirectory(Http2Demo)  # HTTP/2 演示
     message(STATUS "✅ HTTP/2 示例程序已启用（Http2Demo）")
 endif()
 

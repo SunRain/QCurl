@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from tests.compatibility.fixture import make_reference_fixture
 from scripts import qcurl_compatibility_check as checks
 from scripts import qcurl_compatibility_consumers as consumers
 from scripts.qcurl_compatibility import (
@@ -23,6 +24,7 @@ from scripts.qcurl_compatibility_common import (
 )
 from scripts.qcurl_compatibility_reference import INPUT_DIRECTORIES
 from scripts.release_identity import file_sha256
+from tests.compatibility.fixture import make_reference_fixture
 
 
 @pytest.fixture
@@ -142,7 +144,7 @@ def test_check_runs_saved_elfs_without_any_build_command(
     commands = []
 
     def forbid_build(
-        command: list[str], *args: object, **kwargs: object
+        command: list[str], *args: Any, **kwargs: Any
     ) -> subprocess.CompletedProcess[str]:
         commands.append(command)
         assert Path(command[0]).name not in {
@@ -416,3 +418,53 @@ def test_reference_validation_schema_cannot_be_forged_with_a_new_digest(
     write_json(root / "reference.json", payload)
     with pytest.raises(CompatibilityError, match="self-test evidence is incomplete"):
         validate_reference(root)
+
+
+def _write_readelf_stub(directory: Path, *, machine: str) -> None:
+    """模拟 GNU binutils：只有 LC_ALL=C 时才输出英文表头。"""
+
+    directory.mkdir(parents=True, exist_ok=True)
+    stub = directory / "readelf"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "${LC_ALL:-}" = "C" ]; then\n'
+        '    printf "Class:                             ELF64\\n"\n'
+        f'    printf "Machine:                           {machine}\\n"\n'
+        "else\n"
+        '    printf "类别:                              ELF64\\n"\n'
+        f'    printf "系统架构:                          {machine}\\n"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("machine", "matched_error"),
+    [
+        ("Advanced Micro Devices X86-64", None),
+        ("AArch64", "different architecture tuple"),
+    ],
+)
+def test_elf_tuple_guard_pins_tool_locale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: str,
+    matched_error: str | None,
+) -> None:
+    """ABI tuple 判定不能依赖宿主 locale 的 binutils 翻译。"""
+
+    from scripts.qcurl_compatibility_common import _require_supported_elf
+
+    _write_readelf_stub(tmp_path / "bin", machine=machine)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("LANG", "zh_CN.UTF-8")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    library = tmp_path / "libQCurl.so.2.2.1"
+    library.write_text("stub\n", encoding="utf-8")
+
+    if matched_error is None:
+        _require_supported_elf({"Core": library})
+    else:
+        with pytest.raises(CompatibilityError, match=matched_error):
+            _require_supported_elf({"Core": library})
