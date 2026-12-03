@@ -16,6 +16,7 @@
 #include "QCNetworkRequest.h"
 #include "QCNetworkSslConfig.h"
 #include "QCNetworkTimeoutConfig.h"
+#include "private/QCNetworkRequestPolicy_p.h"
 #include "qcnetwork_connect_test_proxy.h"
 #include "qcurl_http_script_server.h"
 #include "test_source_paths.h"
@@ -111,6 +112,7 @@ void TestQCNetworkProxy::testProxyTypeValidation()
         proxyConfig.setType(type);
         proxyConfig.setHostName("proxy.test.com");
         proxyConfig.setPort(1080);
+        QVERIFY(proxyConfig.isValid());
 
         QCNetworkRequest request(QUrl("http://httpbin.org/get"));
         request.setProxyConfig(proxyConfig);
@@ -120,6 +122,30 @@ void TestQCNetworkProxy::testProxyTypeValidation()
             QCOMPARE(request.proxyConfig()->type(), type);
         }
     }
+
+    QCNetworkProxyConfig config;
+    config.setType(QCNetworkProxyConfig::ProxyType::Https);
+    config.setPort(443);
+    const QList<QPair<QString, QByteArray>> hosts{
+        {QStringLiteral("proxy.example."), "proxy.example."},
+        {QStringLiteral("bücher.example"), "xn--bcher-kva.example"},
+        {QStringLiteral("127.0.0.1"), "127.0.0.1"},
+        {QStringLiteral("[::1]"), "[::1]"},
+        {QStringLiteral("::1"), "[::1]"},
+        {QStringLiteral("fe80::1%lo"), "[fe80::1%lo]"},
+    };
+    for (const auto &[host, expected] : hosts) {
+        config.setHostName(host);
+        QCNetworkRequest request(QUrl(QStringLiteral("http://localhost/")));
+        request.setProxyConfig(config);
+        const auto compiled = Internal::compileRequestPolicy(request);
+        QVERIFY2(compiled.policy && compiled.policy->proxy, qPrintable(compiled.failure));
+        QCOMPARE(compiled.policy->proxy->host, expected);
+        QCOMPARE(compiled.policy->proxy->port, 443L);
+        QCOMPARE(compiled.policy->proxy->type, long(CURLPROXY_HTTPS));
+    }
+    config.setPort(0);
+    QVERIFY(!config.isValid());
 
     qDebug() << "Supported proxy types verified";
 }
@@ -211,13 +237,18 @@ void TestQCNetworkProxy::testProxyEnvironmentDisabledByDefault()
             }
         }
     });
-    for (int mode = 0; mode < 3; ++mode) {
+    enum class Mode { Implicit, None, EmptyHost, UrlHost };
+    for (const auto mode : {Mode::Implicit, Mode::None, Mode::EmptyHost, Mode::UrlHost}) {
         QCNetworkRequest request(server.url());
-        if (mode != 0) {
+        if (mode != Mode::Implicit) {
             QCNetworkProxyConfig config;
-            config.setType(mode == 1 ? QCNetworkProxyConfig::ProxyType::None
-                                     : QCNetworkProxyConfig::ProxyType::Http);
-            config.setPort(8080);
+            config.setType(mode == Mode::None ? QCNetworkProxyConfig::ProxyType::None
+                                              : QCNetworkProxyConfig::ProxyType::Http);
+            if (mode != Mode::EmptyHost) {
+                config.setHostName(unwantedProxy.url().toString());
+            }
+            config.setPort(quint16(unwantedProxy.url().port()));
+            QCOMPARE(config.isValid(), mode == Mode::None);
             request.setProxyConfig(config);
         }
         request.setTimeout(std::chrono::seconds(3));
@@ -227,7 +258,7 @@ void TestQCNetworkProxy::testProxyEnvironmentDisabledByDefault()
                                    [request]() { return QCBlockingNetworkClient().get(request); });
         QTRY_VERIFY(blocking.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
         const auto result = blocking.get();
-        if (mode == 2) {
+        if (mode == Mode::EmptyHost || mode == Mode::UrlHost) {
             QCOMPARE(reply->error(), NetworkError::InvalidRequest);
             QCOMPARE(result.error(), NetworkError::InvalidRequest);
             QVERIFY(reply->errorString().contains(QStringLiteral("代理")));
@@ -240,6 +271,7 @@ void TestQCNetworkProxy::testProxyEnvironmentDisabledByDefault()
         reply->deleteLater();
     }
     QCOMPARE(server.requests().size(), 4);
+    QCOMPARE(server.connectionCount(), 4);
     QCOMPARE(unwantedProxy.requests().size(), 0);
     QCOMPARE(unwantedProxy.connectionCount(), 0);
 }

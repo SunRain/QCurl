@@ -112,6 +112,7 @@ public:
     [[nodiscard]] ProxyType type() const;
     void setType(ProxyType value);
 
+    /// 有效 DNS 名返回 ASCII 兼容编码（ACE），有效 IPv6 地址返回方括号形式。
     [[nodiscard]] QString hostName() const;
     void setHostName(const QString &hostName);
 
@@ -136,8 +137,10 @@ public:
      * @brief 检查配置是否有效
      *
      * 验证规则：
-     * - type == None 时始终有效
-     * - type != None 时要求 hostName 非空且 port > 0
+     * - type == None 时始终有效，执行请求时直连并忽略其他代理字段。
+     * - 其他类型要求 port > 0，hostName 是 DNS 名、IPv4 或 IPv6 地址。
+     *   IPv6 可带或不带方括号。主机字段不接受 URL、端口、用户信息、路径、查询或片段。
+     * - 代理协议由 type 决定，端口与认证信息分别来自 port、userName 和 password 字段。
      *
      * @return bool true 表示配置有效
      */

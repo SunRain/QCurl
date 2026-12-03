@@ -1,8 +1,42 @@
 #include "QCNetworkProxyConfig.h"
 
+#include <QRegularExpression>
 #include <QSharedData>
+#include <QUrl>
 
 namespace QCurl {
+namespace {
+
+QString normalizedProxyHost(const QString &host)
+{
+    if (!host.contains(u':')) {
+        const auto ace = QUrl::toAce(host);
+        // DNS 全名的文本长度上限不计末尾可选的根标签点。
+        if (ace.size() > (ace.endsWith('.') ? 254 : 253)) {
+            return {};
+        }
+        return QString::fromLatin1(ace);
+    }
+
+    const QString literal = host.startsWith(u'[') && host.endsWith(u']')
+                                ? host.sliced(1, host.size() - 2)
+                                : host;
+    // 单独解析 IPv6 地址；可选的 scope id 只接受未保留字符。
+    static const QRegularExpression ipv6Literal(
+        QStringLiteral("\\A([0-9A-Fa-f:.]+)(%[A-Za-z0-9._~-]+)?\\z"));
+    const auto match = ipv6Literal.match(literal);
+    if (!match.hasMatch()) {
+        return {};
+    }
+    QUrl address;
+    address.setHost(match.captured(1), QUrl::StrictMode);
+    if (!address.isValid()) {
+        return {};
+    }
+    return u'[' + address.host() + match.captured(2) + u']';
+}
+
+} // namespace
 
 /// @brief 保存代理 TLS 策略的隐式共享配置。
 class QCNetworkProxyTlsConfigData : public QSharedData
@@ -24,7 +58,8 @@ class QCNetworkProxyConfigData : public QSharedData
 public:
     QCNetworkProxyConfig::ProxyType type = QCNetworkProxyConfig::ProxyType::None;
     QString hostName;
-    quint16 port = 0;
+    bool hasValidHost = false;
+    quint16 port      = 0;
     QString userName;
     QString password;
     std::optional<QCNetworkProxyConfig::ProxyTlsConfig> tlsConfig = std::nullopt;
@@ -32,8 +67,7 @@ public:
 
 QCNetworkProxyConfig::ProxyTlsConfig::ProxyTlsConfig()
     : d(new QCNetworkProxyTlsConfigData)
-{
-}
+{}
 
 QCNetworkProxyConfig::ProxyTlsConfig::ProxyTlsConfig(const ProxyTlsConfig &other) = default;
 
@@ -122,8 +156,7 @@ void QCNetworkProxyConfig::ProxyTlsConfig::setUnsupportedSecurityPolicy(
 
 QCNetworkProxyConfig::QCNetworkProxyConfig()
     : d(new QCNetworkProxyConfigData)
-{
-}
+{}
 
 QCNetworkProxyConfig::QCNetworkProxyConfig(const QCNetworkProxyConfig &other) = default;
 
@@ -152,7 +185,9 @@ QString QCNetworkProxyConfig::hostName() const
 
 void QCNetworkProxyConfig::setHostName(const QString &hostName)
 {
-    d->hostName = hostName;
+    const auto normalized = normalizedProxyHost(hostName);
+    d->hasValidHost       = !normalized.isEmpty();
+    d->hostName           = d->hasValidHost ? normalized : hostName;
 }
 
 quint16 QCNetworkProxyConfig::port() const
@@ -202,12 +237,7 @@ void QCNetworkProxyConfig::clearTlsConfig()
 
 bool QCNetworkProxyConfig::isValid() const noexcept
 {
-    if (d->type == ProxyType::None) {
-        return true;
-    }
-
-    // 需要代理时，检查主机名和端口
-    return !d->hostName.isEmpty() && d->port > 0;
+    return d->type == ProxyType::None || (d->hasValidHost && d->port > 0);
 }
 
 } // namespace QCurl

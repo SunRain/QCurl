@@ -89,6 +89,8 @@ private Q_SLOTS:
     void appliesTransferRequestHeaders();
     void legalRawHeaderValues_data();
     void legalRawHeaderValues();
+    void rejectsStructuredProxyHost_data();
+    void rejectsStructuredProxyHost();
     void preservesExplicitHeadersOverRequestConfig();
     void rejectsUnsupportedAllowedProtocolsByDefault();
     void rejectsNonHttpCoreUrls();
@@ -192,7 +194,40 @@ void tst_QCBlockingRequestConfig::legalRawHeaderValues()
     }
 }
 
+void tst_QCBlockingRequestConfig::rejectsStructuredProxyHost_data()
+{
+    QTest::addColumn<QString>("host");
+    QTest::newRow("scheme") << QStringLiteral("http://127.0.0.1");
+    QTest::newRow("userinfo") << QStringLiteral("user@127.0.0.1");
+    QTest::newRow("port") << QStringLiteral("127.0.0.1:8080");
+    QTest::newRow("path") << QStringLiteral("127.0.0.1/resource");
+    QTest::newRow("query") << QStringLiteral("127.0.0.1?query");
+    QTest::newRow("fragment") << QStringLiteral("127.0.0.1#fragment");
+    QTest::newRow("ipv6-with-port") << QStringLiteral("[::1]:8080");
+}
 
+void tst_QCBlockingRequestConfig::rejectsStructuredProxyHost()
+{
+    QFETCH(QString, host);
+    HttpScriptServer server({HttpScriptServer::response(200, "ok")});
+    QVERIFY(server.start());
+    QCNetworkProxyConfig proxy;
+    proxy.setType(QCNetworkProxyConfig::ProxyType::Http);
+    proxy.setHostName(host);
+    proxy.setPort(quint16(server.url().port()));
+    QVERIFY(!proxy.isValid());
+    auto request = makeRequest(server.url());
+    request.setProxyConfig(proxy);
+    request.setTimeout(std::chrono::seconds(3));
+    auto pending = std::async(std::launch::async,
+                              [request] { return QCBlockingNetworkClient().get(request); });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QCOMPARE(result.error(), NetworkError::InvalidRequest);
+    QVERIFY2(result.errorMessage().contains(QStringLiteral("代理")),
+             qPrintable(result.errorMessage()));
+    QCOMPARE(server.connectionCount(), 0);
+}
 
 void tst_QCBlockingRequestConfig::preservesExplicitHeadersOverRequestConfig()
 {
