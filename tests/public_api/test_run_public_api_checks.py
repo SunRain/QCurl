@@ -1027,9 +1027,9 @@ def test_release_metadata_scan_ignores_generated_build_trees(tmp_path, capsys) -
     (tmp_path / "docs/dev/architecture").mkdir(parents=True, exist_ok=True)
     (tmp_path / "docs/dev/architecture/overview.md").write_text("QCurl 1.0.0\n", encoding="utf-8")
     (tmp_path / "CMakeLists.txt").write_text("project(QCurl VERSION 2.1.0)\n", encoding="utf-8")
-    for build_dir_name in ("build-clang", "build-asan-ubsan"):
+    for build_dir_name in ("build-clang", "build-asan-ubsan", "tmp/review/custom/CMakeFiles/Export"):
         build_dir = tmp_path / build_dir_name
-        build_dir.mkdir()
+        build_dir.mkdir(parents=True)
         (build_dir / "generated.txt").write_text(
             "third-party package version 3.0.0\n",
             encoding="utf-8",

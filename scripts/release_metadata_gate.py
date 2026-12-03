@@ -16,6 +16,7 @@ def _is_release_identity_scan_target(path: Path) -> bool:
         "curl",
         "node_modules",
         "__pycache__",
+        "CMakeFiles",
     }
     if any(
         part in excluded_parts or part == "build" or part.startswith("build-")
