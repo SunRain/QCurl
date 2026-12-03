@@ -1,5 +1,7 @@
+#include "QCCurlHandleManager.h"
 #include "QCWebSocketTestServer.h"
 #include "QCWebSocket_p.h"
+#include "QCurlRuntime.h"
 #include "test_wait_utils.h"
 #include "test_websocket_evidence_utils.h"
 
@@ -11,6 +13,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -31,8 +34,15 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <functional>
+#include <future>
 #include <limits>
 #include <memory>
+
+#ifdef Q_OS_UNIX
+#include <poll.h>
+#include <sys/ioctl.h>
+#endif
 
 using namespace QCurl;
 
@@ -70,6 +80,7 @@ private Q_SLOTS:
     void testReuseSocketWithSslConfig();
     void testAutoPongConfigIgnoredWhileConnected();
     void testOptionLimitsRejectInvalidValues();
+    void testCloseTimeoutFitsTimer();
     void testConnectInvalidUrl();
     void testAutoReconnect();
     void testCommandAdmissionRejectsInvalidStateWithoutMutation();
@@ -106,6 +117,8 @@ private Q_SLOTS:
     void testReceiveBufferLimitClosesWith1009();
     void testCloseHandshakeTimeout();
     void testReconnectAfterRemoteClose();
+    void testReconnectPolicyBounds_data();
+    void testReconnectPolicyBounds();
     void testServerClosedWithCustomCloseCode();
     void testServerClosedWithReservedCloseCode();
     void testRejectReservedCloseCodeOnSend();
@@ -205,6 +218,12 @@ void TestQCWebSocket::cleanupTestCase()
 // 连接测试
 // ============================================================================
 
+
+
+
+
+
+
 void TestQCWebSocket::testConnect()
 {
     QCWebSocket socket{QUrl(m_testServerUrl), QCWebSocketOptions{}};
@@ -237,7 +256,8 @@ void TestQCWebSocket::testConnect()
     qDebug() << "Basic connection contract verified";
 }
 
-/// @brief 验证析构只执行内部 teardown，不发射业务信号或启动重连。
+/// @brief 验证 Runtime 关闭先撤销持久借用，再销毁原生 handle。
+
 void TestQCWebSocket::testDestructorTeardownIsSilent()
 {
     QObject observer;
@@ -661,6 +681,33 @@ void TestQCWebSocket::testOptionLimitsRejectInvalidValues()
     QVERIFY(!options.setCloseHandshakeTimeout(std::chrono::milliseconds{0}, &error));
     QVERIFY(!error.isEmpty());
     QCOMPARE(options.closeHandshakeTimeout(), closeTimeout);
+}
+
+void TestQCWebSocket::testCloseTimeoutFitsTimer()
+{
+    const auto maximum = std::chrono::milliseconds{std::numeric_limits<int>::max()};
+    QCWebSocketOptions options;
+    QVERIFY(options.setCloseHandshakeTimeout(maximum));
+    for (const auto invalid : {maximum + std::chrono::milliseconds{1},
+                               std::chrono::milliseconds{0}}) {
+        QString error;
+        QVERIFY(!options.setCloseHandshakeTimeout(invalid, &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(options.closeHandshakeTimeout(), maximum);
+    }
+    const QUrl url(m_testEvidenceServerUrl + QStringLiteral("/ignore-close"));
+    QCWebSocket socket{url, options};
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(TestWaitUtils::waitForSpyCount(connected, 1, 5000));
+    QVERIFY(socket.close().isAccepted());
+    const auto timers = socket.findChildren<QTimer *>();
+    const auto closeTimer = std::find_if(timers.cbegin(), timers.cend(), [](const QTimer *timer) {
+        return timer->isSingleShot() && timer->isActive();
+    });
+    QVERIFY(closeTimer != timers.cend());
+    QCOMPARE((*closeTimer)->interval(), std::numeric_limits<int>::max());
+    socket.abort(); // Do not wait for a multi-day deadline.
 }
 
 void TestQCWebSocket::testConnectInvalidUrl()
@@ -1432,6 +1479,8 @@ void TestQCWebSocket::testInvalidUtf8ClosesWith1007()
     QCOMPARE(socket.state(), QCWebSocket::State::Closed);
 }
 
+
+
 void TestQCWebSocket::testFrameLimitClosesWith1009()
 {
     QUrl url(m_testEvidenceServerUrl + QStringLiteral("/payload"));
@@ -1586,6 +1635,53 @@ void TestQCWebSocket::testReconnectAfterRemoteClose()
     QCOMPARE(textSpy.first().at(0).toString(), message);
 
     static_cast<void>(socket.close());
+}
+
+
+
+void TestQCWebSocket::testReconnectPolicyBounds_data()
+{
+    QTest::addColumn<long long>("invalidDelay");
+    QTest::addColumn<double>("invalidMultiplier");
+    QTest::newRow("negative-and-nan") << -1LL << std::numeric_limits<double>::quiet_NaN();
+    QTest::newRow("too-large-and-infinite")
+        << (1LL + std::numeric_limits<int>::max()) << std::numeric_limits<double>::infinity();
+    QTest::newRow("negative-multiplier") << -1LL << -0.5;
+}
+
+void TestQCWebSocket::testReconnectPolicyBounds()
+{
+    QFETCH(long long, invalidDelay);
+    QFETCH(double, invalidMultiplier);
+    using namespace std::chrono_literals;
+    const auto maxTimerDelay = std::chrono::milliseconds{std::numeric_limits<int>::max()};
+    auto policy              = QCWebSocketReconnectPolicy::standardReconnect();
+    using UpdateResult       = QCWebSocketReconnectPolicy::UpdateResult;
+    QCOMPARE(policy.setMaxRetries(-1), UpdateResult::InvalidArgument);
+    QCOMPARE(policy.setInitialDelay(std::chrono::milliseconds{invalidDelay}),
+             UpdateResult::InvalidArgument);
+    QCOMPARE(policy.setMaxDelay(std::chrono::milliseconds{invalidDelay}),
+             UpdateResult::InvalidArgument);
+    QCOMPARE(policy.setBackoffMultiplier(invalidMultiplier), UpdateResult::InvalidArgument);
+    QCOMPARE(policy.maxRetries(), 3);
+    QCOMPARE(policy.initialDelay(), 1000ms);
+    QCOMPARE(policy.maxDelay(), 30000ms);
+    QCOMPARE(policy.backoffMultiplier(), 2.0);
+    QVERIFY(!policy.shouldRetry(QCWebSocket::CloseCode::GoingAway, 0));
+    QVERIFY(!policy.shouldRetry(QCWebSocket::CloseCode::GoingAway, -1));
+    QCOMPARE(policy.delayForAttempt(0), 0ms);
+    QCOMPARE(policy.delayForAttempt(1), 1000ms);
+    QCOMPARE(policy.delayForAttempt(3), 4000ms);
+    QCOMPARE(policy.delayForAttempt(std::numeric_limits<int>::max()), 30000ms);
+    QCOMPARE(QCWebSocketReconnectPolicy::aggressiveReconnect().delayForAttempt(3), 1125ms);
+    QCOMPARE(policy.setMaxDelay(maxTimerDelay), UpdateResult::Applied);
+    QCOMPARE(policy.setInitialDelay(maxTimerDelay), UpdateResult::Applied);
+    QCOMPARE(policy.setBackoffMultiplier(0.0), UpdateResult::Applied);
+    QCOMPARE(policy.delayForAttempt(1), maxTimerDelay);
+    QCOMPARE(policy.delayForAttempt(2), 0ms);
+    QCOMPARE(policy.setInitialDelay(0ms), UpdateResult::Applied);
+    QCOMPARE(policy.setBackoffMultiplier(2.0), UpdateResult::Applied);
+    QCOMPARE(policy.delayForAttempt(std::numeric_limits<int>::max()), 0ms);
 }
 
 // ============================================================================
@@ -1797,6 +1893,9 @@ void TestQCWebSocket::testServerClosedWithCustomCloseCode()
     QVERIFY2(!frames.isEmpty(), "未在 evidence 工件中找到 custom close 帧记录。");
     QCOMPARE(frames.last().value(QStringLiteral("close_code")).toInt(-1), 3001);
 }
+
+
+
 
 void TestQCWebSocket::testServerClosedWithReservedCloseCode()
 {

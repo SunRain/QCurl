@@ -8,6 +8,8 @@
 
 #include <QSharedData>
 
+#include <limits>
+
 namespace QCurl {
 
 namespace {
@@ -37,7 +39,7 @@ public:
     std::chrono::milliseconds connectTimeout = kDefaultConnectTimeout;
     QCNetworkSslConfig sslConfig;
     QCWebSocketReconnectPolicy reconnectPolicy;
-    bool autoPongEnabled = true;
+    bool autoPongEnabled                            = true;
     qint64 maxFrameBytes                            = kDefaultMaxFrameBytes;
     qint64 maxMessageBytes                          = kDefaultMaxMessageBytes;
     qint64 maxPendingSendBytes                      = kDefaultMaxPendingSendBytes;
@@ -191,9 +193,8 @@ bool QCWebSocketOptions::setCloseHandshakeTimeout(std::chrono::milliseconds time
         return failOption(error, QStringLiteral("closeHandshakeTimeout 必须大于 0ms"));
     }
 
-    long timeoutMs = 0;
-    if (!Internal::CurlOptions::tryCurlMilliseconds(timeout, &timeoutMs)) {
-        return failOption(error, QStringLiteral("closeHandshakeTimeout 超出可表达范围"));
+    if (timeout.count() > std::numeric_limits<int>::max()) {
+        return failOption(error, QStringLiteral("closeHandshakeTimeout 超出 QTimer 毫秒范围"));
     }
 
     d->closeHandshakeTimeout = timeout;

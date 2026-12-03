@@ -344,6 +344,7 @@ WebSocket 的 public 配置入口集中在以下头文件注释：
 
 - `QCWebSocket` 构造时必须传入 `QCWebSocketOptions`；连接超时、TLS、重连、自动 Pong、关闭超时和缓冲上限都通过 options 配置
 - `QCWebSocket::open()` 在 `Closed` 状态下允许再次调用；只有 `Connecting / Connected / Closing` 状态会拒绝并发 `open()`
+- 重连数值 setter 返回 `UpdateResult`。次数必须非负，延迟可取 0 到 `INT_MAX` 毫秒，退避乘数必须有限且非负。`InvalidArgument` 表示保留原值
 - `close(reason)` 的 `reason` 最大 123 字节
 - `ping(...)` / `pong(...)` 的 payload 最大 125 字节
 - `setOptions(...)` 必须在下一次 `open()` 前调用；`Closed` 状态可为重连前重新配置，`Connecting / Connected / Closing` 阶段会拒绝修改并保留旧值

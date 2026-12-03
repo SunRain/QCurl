@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace QCurl {
 
@@ -20,6 +21,7 @@ constexpr double kDefaultBackoffMultiplier    = 2.0;
 constexpr double kAggressiveBackoffMultiplier = 1.5;
 constexpr std::chrono::milliseconds kDefaultMaxDelay{30000};
 constexpr std::chrono::milliseconds kAggressiveMaxDelay{60000};
+constexpr std::chrono::milliseconds kMaxTimerDelay{std::numeric_limits<int>::max()};
 
 const QCWebSocketReconnectPolicy::CloseCodeSet kDefaultRetriableCloseCodes{
     QCWebSocket::CloseCode::GoingAway,
@@ -63,9 +65,13 @@ int QCWebSocketReconnectPolicy::maxRetries() const noexcept
     return d->maxRetries;
 }
 
-void QCWebSocketReconnectPolicy::setMaxRetries(int maxRetries) noexcept
+QCWebSocketReconnectPolicy::UpdateResult QCWebSocketReconnectPolicy::setMaxRetries(int maxRetries)
 {
+    if (maxRetries < 0) {
+        return UpdateResult::InvalidArgument;
+    }
     d->maxRetries = maxRetries;
+    return UpdateResult::Applied;
 }
 
 std::chrono::milliseconds QCWebSocketReconnectPolicy::initialDelay() const noexcept
@@ -73,9 +79,14 @@ std::chrono::milliseconds QCWebSocketReconnectPolicy::initialDelay() const noexc
     return d->initialDelay;
 }
 
-void QCWebSocketReconnectPolicy::setInitialDelay(std::chrono::milliseconds delay) noexcept
+QCWebSocketReconnectPolicy::UpdateResult QCWebSocketReconnectPolicy::setInitialDelay(
+    std::chrono::milliseconds delay)
 {
+    if (delay.count() < 0 || delay > kMaxTimerDelay) {
+        return UpdateResult::InvalidArgument;
+    }
     d->initialDelay = delay;
+    return UpdateResult::Applied;
 }
 
 double QCWebSocketReconnectPolicy::backoffMultiplier() const noexcept
@@ -83,9 +94,14 @@ double QCWebSocketReconnectPolicy::backoffMultiplier() const noexcept
     return d->backoffMultiplier;
 }
 
-void QCWebSocketReconnectPolicy::setBackoffMultiplier(double multiplier) noexcept
+QCWebSocketReconnectPolicy::UpdateResult QCWebSocketReconnectPolicy::setBackoffMultiplier(
+    double multiplier)
 {
+    if (!std::isfinite(multiplier) || multiplier < 0) {
+        return UpdateResult::InvalidArgument;
+    }
     d->backoffMultiplier = multiplier;
+    return UpdateResult::Applied;
 }
 
 std::chrono::milliseconds QCWebSocketReconnectPolicy::maxDelay() const noexcept
@@ -93,9 +109,14 @@ std::chrono::milliseconds QCWebSocketReconnectPolicy::maxDelay() const noexcept
     return d->maxDelay;
 }
 
-void QCWebSocketReconnectPolicy::setMaxDelay(std::chrono::milliseconds delay) noexcept
+QCWebSocketReconnectPolicy::UpdateResult QCWebSocketReconnectPolicy::setMaxDelay(
+    std::chrono::milliseconds delay)
 {
+    if (delay.count() < 0 || delay > kMaxTimerDelay) {
+        return UpdateResult::InvalidArgument;
+    }
     d->maxDelay = delay;
+    return UpdateResult::Applied;
 }
 
 QCWebSocketReconnectPolicy::CloseCodeSet QCWebSocketReconnectPolicy::retriableCloseCodes() const
@@ -111,7 +132,7 @@ void QCWebSocketReconnectPolicy::setRetriableCloseCodes(const CloseCodeSet &clos
 bool QCWebSocketReconnectPolicy::shouldRetry(QCWebSocket::CloseCode closeCode,
                                              int attemptCount) const
 {
-    if (d->maxRetries <= 0 || attemptCount > d->maxRetries) {
+    if (attemptCount <= 0 || attemptCount > d->maxRetries) {
         return false;
     }
 
@@ -120,46 +141,36 @@ bool QCWebSocketReconnectPolicy::shouldRetry(QCWebSocket::CloseCode closeCode,
 
 std::chrono::milliseconds QCWebSocketReconnectPolicy::delayForAttempt(int attemptCount) const
 {
-    if (attemptCount <= 0) {
-        return std::chrono::milliseconds(0);
+    if (attemptCount <= 0 || d->initialDelay.count() == 0 || d->maxDelay.count() == 0) {
+        return std::chrono::milliseconds::zero();
     }
-
-    double exponent        = static_cast<double>(attemptCount - 1);
-    double multiplier      = std::pow(d->backoffMultiplier, exponent);
-    double calculatedDelay = d->initialDelay.count() * multiplier;
-
-    auto delayMs = static_cast<qint64>(
-        std::min(calculatedDelay, static_cast<double>(d->maxDelay.count())));
-
-    return std::chrono::milliseconds(delayMs);
+    if (attemptCount == 1) {
+        return std::min(d->initialDelay, d->maxDelay);
+    }
+    const double delay = d->initialDelay.count() * std::pow(d->backoffMultiplier, attemptCount - 1);
+    const double bounded = std::min(delay, static_cast<double>(d->maxDelay.count()));
+    return std::chrono::milliseconds(static_cast<int>(bounded));
 }
 
 QCWebSocketReconnectPolicy QCWebSocketReconnectPolicy::noReconnect()
 {
-    QCWebSocketReconnectPolicy policy;
-    policy.setMaxRetries(kNoRetries);
-    return policy;
+    return {};
 }
 
 QCWebSocketReconnectPolicy QCWebSocketReconnectPolicy::standardReconnect()
 {
     QCWebSocketReconnectPolicy policy;
-    policy.setMaxRetries(kStandardMaxRetries);
-    policy.setInitialDelay(kDefaultInitialDelay);
-    policy.setBackoffMultiplier(kDefaultBackoffMultiplier);
-    policy.setMaxDelay(kDefaultMaxDelay);
-    policy.setRetriableCloseCodes(kDefaultRetriableCloseCodes);
+    policy.d->maxRetries = kStandardMaxRetries;
     return policy;
 }
 
 QCWebSocketReconnectPolicy QCWebSocketReconnectPolicy::aggressiveReconnect()
 {
     QCWebSocketReconnectPolicy policy;
-    policy.setMaxRetries(kAggressiveMaxRetries);
-    policy.setInitialDelay(kAggressiveInitialDelay);
-    policy.setBackoffMultiplier(kAggressiveBackoffMultiplier);
-    policy.setMaxDelay(kAggressiveMaxDelay);
-    policy.setRetriableCloseCodes(kDefaultRetriableCloseCodes);
+    policy.d->maxRetries        = kAggressiveMaxRetries;
+    policy.d->initialDelay      = kAggressiveInitialDelay;
+    policy.d->backoffMultiplier = kAggressiveBackoffMultiplier;
+    policy.d->maxDelay          = kAggressiveMaxDelay;
     return policy;
 }
 

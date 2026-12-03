@@ -45,9 +45,12 @@ class QCWebSocketReconnectPolicyData;
  *
  * // 自定义重连策略
  * QCWebSocketReconnectPolicy policy;
- * policy.setMaxRetries(5);
- * policy.setInitialDelay(std::chrono::milliseconds(2000));
- * policy.setBackoffMultiplier(1.5);
+ * using UpdateResult = QCWebSocketReconnectPolicy::UpdateResult;
+ * if (policy.setMaxRetries(5) != UpdateResult::Applied
+ *     || policy.setInitialDelay(std::chrono::milliseconds(2000)) != UpdateResult::Applied
+ *     || policy.setBackoffMultiplier(1.5) != UpdateResult::Applied) {
+ *     return;
+ * }
  * policy.setRetriableCloseCodes({QCWebSocket::CloseCode::GoingAway,
                                 QCWebSocket::CloseCode::AbnormalClosure,
                                 QCWebSocket::CloseCode::InternalError});
@@ -58,6 +61,11 @@ class QCWebSocketReconnectPolicyData;
 class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketReconnectPolicy
 {
 public:
+    /// `InvalidArgument` 表示拒绝更新，原策略保持不变。
+    enum class UpdateResult {
+        Applied,
+        InvalidArgument,
+    };
     /**
      * @brief 默认构造函数（不重连）
      *
@@ -78,19 +86,23 @@ public:
 
     /// 返回最大重连次数；0 表示不重连。
     [[nodiscard]] int maxRetries() const noexcept;
-    void setMaxRetries(int maxRetries) noexcept;
+    /// 设置最大重连次数。负值返回 `InvalidArgument`。
+    [[nodiscard]] UpdateResult setMaxRetries(int maxRetries);
 
     /// 返回第一次重连尝试的延迟。
     [[nodiscard]] std::chrono::milliseconds initialDelay() const noexcept;
-    void setInitialDelay(std::chrono::milliseconds delay) noexcept;
+    /// 设置首次延迟。超出 [0, INT_MAX] 毫秒返回 `InvalidArgument`。
+    [[nodiscard]] UpdateResult setInitialDelay(std::chrono::milliseconds delay);
 
     /// 返回指数退避乘数。
     [[nodiscard]] double backoffMultiplier() const noexcept;
-    void setBackoffMultiplier(double multiplier) noexcept;
+    /// 设置退避乘数。负值或非有限值返回 `InvalidArgument`。
+    [[nodiscard]] UpdateResult setBackoffMultiplier(double multiplier);
 
     /// 返回重连延迟上限。
     [[nodiscard]] std::chrono::milliseconds maxDelay() const noexcept;
-    void setMaxDelay(std::chrono::milliseconds delay) noexcept;
+    /// 设置延迟上限。超出 [0, INT_MAX] 毫秒返回 `InvalidArgument`。
+    [[nodiscard]] UpdateResult setMaxDelay(std::chrono::milliseconds delay);
 
     /// 返回允许触发重连的 WebSocket CloseCode 集合。
     using CloseCodeSet = QSet<QCWebSocket::CloseCode>;
@@ -110,7 +122,7 @@ public:
      * @return true 如果应该重连，false 否则
      *
      * 判断条件：
-     * 1. attemptCount <= maxRetries
+     * 1. 1 <= attemptCount <= maxRetries
      * 2. closeCode 在 retriableCloseCodes 集合中
      */
     [[nodiscard]] bool shouldRetry(QCWebSocket::CloseCode closeCode, int attemptCount) const;
@@ -122,7 +134,7 @@ public:
      * delay = min(initialDelay * (backoffMultiplier ^ (attemptCount - 1)), maxDelay)
      *
      * @param attemptCount 重连尝试次数（从 1 开始）
-     * @return 延迟时间（毫秒）
+     * @return 延迟时间（毫秒）。非正的 attemptCount 返回 0；乘数为 0 时只保留首次延迟。
      *
      * @par 示例（standardReconnect）
      * - attemptCount = 1: 1000 * (2^0) = 1000ms (1 秒)

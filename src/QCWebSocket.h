@@ -70,6 +70,7 @@ public:
     [[nodiscard]] bool setMaxReceiveBufferBytes(qint64 bytes, QString *error = nullptr);
 
     [[nodiscard]] std::chrono::milliseconds closeHandshakeTimeout() const noexcept;
+    /// 支持 1 至 INT_MAX 毫秒；超出范围时保留上一次有效设置。
     [[nodiscard]] bool setCloseHandshakeTimeout(std::chrono::milliseconds timeout,
                                                 QString *error = nullptr);
 
