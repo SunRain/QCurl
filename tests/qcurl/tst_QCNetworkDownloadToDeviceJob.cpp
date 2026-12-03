@@ -64,6 +64,57 @@ public:
     int replyCreatedCount = 0;
 };
 
+class BufferedReplyMiddleware final : public QCNetworkMiddleware
+{
+public:
+    explicit BufferedReplyMiddleware(bool finishBeforeAttach)
+        : m_finishBeforeAttach(finishBeforeAttach)
+    {}
+
+    void onReplyCreated(QCNetworkReply *reply) override
+    {
+        if (m_finishBeforeAttach) {
+            QSignalSpy finished(reply, &QCNetworkReply::finished);
+            reply->execute();
+            QVERIFY(reply->isFinished() || finished.wait(1000));
+            return;
+        }
+
+        // Leave the body buffered for the finished signal on the already-attached job.
+        QObject::connect(reply, &QCNetworkReply::stateChanged, reply, [reply](ReplyState state) {
+            if (state == ReplyState::Running) {
+                QObject::disconnect(reply, &QCNetworkReply::readyRead, nullptr, nullptr);
+            }
+        });
+    }
+
+    void onResponseReceived(QCNetworkReply *reply) override { QCOMPARE(reply->bytesAvailable(), 3); }
+
+private:
+    bool m_finishBeforeAttach;
+};
+
+class LimitedWriteBuffer final : public QBuffer
+{
+public:
+    explicit LimitedWriteBuffer(qint64 writeLimit)
+        : m_writeLimit(writeLimit)
+    {}
+
+protected:
+    qint64 writeData(const char *data, qint64 size) override
+    {
+        if (m_writeLimit <= 0) {
+            setErrorString(QStringLiteral("device refused buffered body"));
+            return m_writeLimit;
+        }
+        return QBuffer::writeData(data, qMin(size, m_writeLimit));
+    }
+
+private:
+    qint64 m_writeLimit;
+};
+
 QUrl testUrl(const QString &path)
 {
     return QUrl(QStringLiteral("http://download-job.test/%1").arg(path));
@@ -142,6 +193,8 @@ private Q_SLOTS:
     void noEventDispatcherFailsSynchronously();
     void schedulerDoesNotQueueInvalidInput();
     void mockFastPathDoesNotOverrideInvalidInput();
+    void bufferedReplyCompletion_data();
+    void bufferedReplyCompletion();
     void alreadyFinishedReplyFromMiddlewareStillFinishesJobOnce();
     void destroyedReplyBeforeJobFinishedFailsJobOnce();
     void destroyedReplyAfterJobFinishedDoesNotEmitSecondTerminalSignal();
@@ -458,6 +511,66 @@ void tst_QCNetworkDownloadToDeviceJob::mockFastPathDoesNotOverrideInvalidInput()
     QCOMPARE(job.error(), NetworkError::InvalidRequest);
     QCOMPARE(job.reply(), nullptr);
     harness.verifyNoSideEffectsSeen();
+}
+
+void tst_QCNetworkDownloadToDeviceJob::bufferedReplyCompletion_data()
+{
+    QTest::addColumn<bool>("finishBeforeAttach");
+    QTest::addColumn<int>("writeLimit");
+    QTest::addColumn<int>("status");
+    QTest::addColumn<NetworkError>("expectedError");
+
+    for (bool early : {false, true}) {
+        const char *entry = early ? "finished-before-attach" : "finished-signal";
+        QTest::addRow("%s-short-write", entry) << early << 1 << 200 << NetworkError::NoError;
+        QTest::addRow("%s-zero-write", entry) << early << 0 << 200 << NetworkError::InvalidRequest;
+        QTest::addRow("%s-write-error", entry) << early << -1 << 200 << NetworkError::InvalidRequest;
+        QTest::addRow("%s-reply-error", entry) << early << -1 << 404 << NetworkError::HttpNotFound;
+    }
+}
+
+void tst_QCNetworkDownloadToDeviceJob::bufferedReplyCompletion()
+{
+    QFETCH(bool, finishBeforeAttach);
+    QFETCH(int, writeLimit);
+    QFETCH(int, status);
+    QFETCH(NetworkError, expectedError);
+
+    BufferedReplyMiddleware middleware(finishBeforeAttach);
+    SideEffectHarness harness;
+    harness.manager.addMiddleware(&middleware);
+    const QUrl url           = testUrl(QStringLiteral("buffered"));
+    const QByteArray payload = QByteArrayLiteral("abc");
+    harness.mock.mockResponse(HttpMethod::Get, url, payload, status);
+
+    LimitedWriteBuffer device(writeLimit);
+    QVERIFY(device.open(QIODevice::WriteOnly));
+    QCNetworkDownloadToDeviceJob job(&harness.manager, url, &device);
+    QSignalSpy failedSpy(&job, &QCNetworkTransferJob::failed);
+    QSignalSpy finishedSpy(&job, &QCNetworkTransferJob::finished);
+    const auto expectedBody = expectedError == NetworkError::NoError ? payload : QByteArray();
+    connect(&job, &QCNetworkTransferJob::finished, this, [&]() {
+        QCOMPARE(device.data(), expectedBody);
+        QCOMPARE(failedSpy.count(), expectedError == NetworkError::NoError ? 0 : 1);
+    });
+
+    job.start();
+    QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 1000);
+    processQueuedEvents();
+    QCOMPARE(finishedSpy.count(), 1);
+    QCOMPARE(job.error(), expectedError);
+    QCOMPARE(device.data(), expectedBody);
+    QVERIFY(job.reply());
+    if (expectedError == NetworkError::HttpNotFound) {
+        QCOMPARE(job.errorString(), job.reply()->errorString());
+        QCOMPARE(job.reply()->bytesAvailable(), payload.size());
+    } else {
+        QCOMPARE(job.reply()->error(), NetworkError::NoError);
+        if (expectedError == NetworkError::InvalidRequest) {
+            QVERIFY(job.errorString().contains(QStringLiteral("device refused buffered body")));
+        }
+    }
+    job.reply()->deleteLater();
 }
 
 void tst_QCNetworkDownloadToDeviceJob::alreadyFinishedReplyFromMiddlewareStillFinishesJobOnce()

@@ -326,6 +326,7 @@ add_qcurl_test_with_preflight(
     REQUIRE_LOCAL_PORT
     SOURCES
     tst_QCNetworkFileResumableOffline.cpp
+    qcurl_http_script_server.h
 ) # QCNetworkResumableDownloadJob 离线门禁：416 成功语义 + start 校验/覆盖重下
 target_compile_definitions(tst_QCNetworkFileResumableOffline PRIVATE QCURL_ENABLE_TEST_HOOKS)
 add_qcurl_test_with_preflight(tst_QCNetworkDownloadIntegrity

@@ -20,10 +20,15 @@ class QCNetworkResumableDownloadJobPrivate;
 /**
  * @brief 以 HTTP byte-range 语义下载文件并支持断点续传。
  *
- * 调用 start() 后，当 `overwrite` 为 false 且目标文件已存在时，任务会发送 `Range: bytes=N-`。只有服务端
- * 返回 identity 表示且 Content-Range 起点、终点、总长与本次实际字节数都完整匹配时才成功。
+ * 调用 start() 后，当 `overwrite` 为 false 且目标文件已有 N > 0 字节时，任务会发送
+ * `Range: bytes=N-`；空文件不自动添加 Range。206 只有在服务端返回 identity 表示且
+ * Content-Range 起点、终点、总长与本次实际字节数都完整匹配时才成功。
  * 响应头中可判定的矛盾在写入前拒绝；服务端忽略 Range 返回 200 时安全覆盖，匹配本地长度
  * 的 416 表示已经完成。206 压缩表示不与解码后的文件偏移混用，直接拒绝。
+ * 范围与长度检查不能确认本地前缀属于哪个远端版本。没有 validator 时，任务仍按上述
+ * 条件续传。要约束版本，调用方可在完整请求中将保存此前缀时取得的强 ETag 原样传入
+ * If-Range（包括引号）。源站在版本变化时返回完整 200，任务安全覆盖旧文件。
+ * 缺少可靠 validator 又要求版本一致时，可用 overwrite=true 和未设 Range 的请求从头下载。
  * 重试前仅恢复该任务独占 writer 的输出：追加截回原长度，覆盖丢弃临时文件，新文件清空；
  * 恢复失败即终止，不改变请求方法、幂等键或重试次数限制。
  *
@@ -43,7 +48,7 @@ public:
     /**
      * @brief 基于完整请求创建断点续传下载任务。
      * @param manager 用于创建 GET reply 的网络访问管理器。
-     * @param request 下载请求配置。
+     * @param request 下载请求配置；可携带与本地前缀对应的强 ETag 作为 If-Range。
      * @param savePath 目标文件路径。
      * @param overwrite 是否忽略已有字节并覆盖目标文件。
      * @param parent 任务的可选 QObject parent。
@@ -55,7 +60,7 @@ public:
                                            QObject *parent = nullptr);
 
     /**
-     * @brief 基于 URL 创建断点续传下载任务。
+     * @brief 基于 URL 创建断点续传下载任务；此入口不自动提供版本 validator。
      * @param manager 用于创建 GET reply 的网络访问管理器。
      * @param url 下载 URL。
      * @param savePath 目标文件路径。

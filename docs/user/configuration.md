@@ -247,10 +247,10 @@ Core 与 Blocking Extras 的 `sendCustomRequest()` 都原样发送合法 HTTP me
 `QCNetworkRetryMethodPolicy::AllowExplicitIdempotencyKey`，并在 immutable request snapshot 中提供稳定的
 `Idempotency-Key`。网络错误和 HTTP 状态错误共用该门禁。负数、`NaN`、无穷值以及会溢出的 setter 输入会被拒绝并保留旧值，退避使用有界 equal-jitter。
 
-响应体一旦被 `readAll()` 或通用设备下载任务消费，失败后不再透明重试；可 seek 的借用设备也
-没有回滚保证。接受重试后，在 `retryAttempt` 通知前清除上一轮的正文和响应观测，退避等待期间保持清空。文件下载任务只在独占 writer 能恢复本次输出时重试：失败覆盖不替换已有文件，
-追加先截回原长度；恢复失败则终止。续传 `206` 必须使用 identity 表示，范围、响应长度与最终
-文件长度一致；服务端忽略 Range 的 `200` 安全覆盖和匹配本地长度的 `416` 完成语义保持不变。
+响应体一旦被 `readAll()` 或通用设备下载任务消费，失败后不再透明重试。可 seek 的借用设备也
+没有回滚保证。接受重试后，在 `retryAttempt` 通知前清除上一轮的正文和响应观测，退避等待期间保持清空。
+文件下载任务只在独占 writer 能恢复本次输出时重试。覆盖失败时保留已有文件，追加失败时恢复追加前长度。
+请求失败或取消时，续传任务只清理已打开的目标，恢复成功时沿用原请求错误。
 
 异步 `reply->pauseTransport(mode)` 的用户暂停方向跨获准重试保留：下一轮仍显示 `Paused`，
 `Recv` 在首次响应体交付前暂停，`Send` 在首次上传正文字节前暂停，`All` 同时暂停两者。
@@ -260,6 +260,31 @@ Core 与 Blocking Extras 的 `sendCustomRequest()` 都原样发送合法 HTTP me
 提交原生恢复，下一轮按 `Running` 启动。活动传输原生恢复失败时保留暂停并输出诊断。
 恢复可同步交付 `readyRead`；槽内再次暂停或取消有效，外层恢复不会覆盖该操作。
 终态后的暂停/恢复无效，取消后不继续发布正文或进度。
+
+`overwrite=false` 且本地文件已有 `N > 0` 字节时，任务自动发送 `Range: bytes=N-`。
+`206` 追加要求 identity 表示、匹配的 `Content-Range`、响应字节数和最终文件长度。
+没有 validator 时，任务仍按这些条件追加。长度相符只能确认范围完整，本地前缀的版本须由调用方确认。
+请随前缀保存同一 URL 和表示的**强 ETag**，在完整请求中用 `If-Range` 原样传入，包括引号。
+弱 ETag 或另一次查询得到的新版本 ETag 都不适合作为这个前缀的 validator。
+
+```cpp
+#include <QCNetworkRequest.h>
+#include <QCNetworkResumableDownloadJob.h>
+
+QCurl::QCNetworkRequest downloadRequest(QUrl(QStringLiteral("https://example.com/file.bin")));
+// prefixEtag 来自保存本地 file.bin 前缀时的响应头，例如 QByteArrayLiteral("\"release-7\"")。
+downloadRequest.setRawHeader(QByteArrayLiteral("If-Range"), prefixEtag);
+downloadRequest.setRawHeader(QByteArrayLiteral("Accept-Encoding"), QByteArrayLiteral("identity"));
+auto *job = new QCurl::QCNetworkResumableDownloadJob(
+    &manager, downloadRequest, QStringLiteral("file.bin"), false, &manager);
+// 在 start() 前连接 finished()，按 Quickstart/公开头处理结果并释放 reply 与 job。
+job->start();
+```
+
+收到完整 `200`（例如源站忽略 Range 或 `If-Range` 的版本已变化）时，任务安全覆盖旧文件。
+收到 `416` 时，只有 `Content-Range: bytes */N` 的总长等于本地长度才视为完成。
+没有可靠 validator 又要求版本一致时，可用 `overwrite=true` 和未设 Range 的请求从头下载。
+见 [QCNetworkResumableDownloadJob](../../src/QCNetworkResumableDownloadJob.h)。
 
 缓存通过 `setCache()` 显式注入。`OnlyCache` 在后端缺失或未命中时异步返回 `InvalidRequest`，零网络请求。
 缓存请求键包含 method、规范化 URL、正文解码方式、参与 `Vary` 的请求头和 `cachePartitionKey`。自定义缓存也必须

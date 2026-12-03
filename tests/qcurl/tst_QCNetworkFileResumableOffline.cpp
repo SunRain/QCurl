@@ -5,16 +5,22 @@
 
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkCache.h"
+#include "QCNetworkCachePolicy.h"
+#include "QCNetworkCacheRequestKey.h"
+#include "QCNetworkMemoryCache.h"
 #include "QCNetworkMiddleware.h"
 #include "QCNetworkMockHandler.h"
 #include "QCNetworkReply.h"
+#include "QCNetworkRequest.h"
 #include "QCNetworkResumableDownloadJob.h"
 #include "private/QCNetworkResumableDownloadWriter_p.h"
 #include "qcnetwork_mock_test_support.h"
+#include "qcurl_http_script_server.h"
 
 #include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -27,6 +33,25 @@
 using namespace QCurl;
 
 namespace {
+
+constexpr char kWriteFaultEnv[] = "QCURL_TEST_FORCE_RESUMABLE_WRITE_ERROR";
+
+[[nodiscard]] auto setWriteFault(const QByteArray &fault)
+{
+    const auto previous = qgetenv(kWriteFaultEnv);
+    if (fault.isNull()) {
+        qunsetenv(kWriteFaultEnv);
+    } else {
+        qputenv(kWriteFaultEnv, fault);
+    }
+    return qScopeGuard([previous] {
+        if (previous.isNull()) {
+            qunsetenv(kWriteFaultEnv);
+        } else {
+            qputenv(kWriteFaultEnv, previous);
+        }
+    });
+}
 
 class ResumableRangeServer final : public QObject
 {
@@ -239,6 +264,36 @@ public:
     int insertCount = 0;
 };
 
+class CompleteReplyBeforeJobWiringMiddleware final : public QCNetworkMiddleware
+{
+public:
+    void onReplyCreated(QCNetworkReply *reply) override
+    {
+        reply->execute();
+        QVERIFY(waitForFinished(reply, 2000));
+        QVERIFY(reply->isFinished());
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QVERIFY(reply->bytesAvailable() > 0);
+    }
+};
+
+class FailReplyBeforeJobWiringMiddleware final : public QCNetworkMiddleware
+{
+public:
+    NetworkError failure = NetworkError::ConnectionRefused;
+
+    void onReplyCreated(QCNetworkReply *reply) override
+    {
+        if (failure == NetworkError::OperationCancelled) {
+            reply->cancel();
+        } else {
+            reply->abortWithError(failure, QStringLiteral("connection failed before response"));
+        }
+        QVERIFY(reply->isFinished());
+        QCOMPARE(reply->httpStatusCode(), 0);
+    }
+};
+
 struct ResumableSideEffectHarness
 {
     QCNetworkAccessManager manager;
@@ -276,8 +331,19 @@ class TestQCNetworkFileResumableOffline : public QObject
 private Q_SLOTS:
     void testConstructorDoesNotStartRequestOrReadTargetState();
     void testStartCreatesReplyAndRunsManagedPipeline();
+    void testEarlyFinishedCachedReplyWritesBufferedBody();
+    void testEarlyFinishedCachedReplyWriteFailurePreservesExistingFile();
+    void testUnmatched304PreservesTarget_data();
+    void testUnmatched304PreservesTarget();
+    void testEmpty200CreatesFile();
+    void testEarlyFinishedRangeReply_data();
+    void testEarlyFinishedRangeReply();
+    void testFailedReplyDoesNotOpenTarget_data();
+    void testFailedReplyDoesNotOpenTarget();
     void testManagerThreadMismatchFailsBeforeReplyCreation();
     void testNoEventDispatcherFailsSynchronously();
+    void testIfRangeResume_data();
+    void testIfRangeResume();
     void testTreats416MatchingContentRangeAsAlreadyCompleteWithoutErrorSignal();
     void testFailsWhenContentRangeStartDoesNotMatch();
     void testCancelReleasesWriterOnOwnerThread();
@@ -358,6 +424,251 @@ void TestQCNetworkFileResumableOffline::testStartCreatesReplyAndRunsManagedPipel
     QCOMPARE(finalFile.readAll(), server.expectedPayload());
 
     job.reply()->deleteLater();
+}
+
+void TestQCNetworkFileResumableOffline::testEarlyFinishedCachedReplyWritesBufferedBody()
+{
+    const QUrl url(QStringLiteral("http://resumable.test/early-finished"));
+    const QByteArray body = QByteArrayLiteral("NEW-CONTENT");
+    QCNetworkMemoryCache cache;
+    QCNetworkCacheMetadata metadata;
+    metadata.setUrl(url);
+    metadata.setStatusCode(200);
+    const auto now = QDateTime::currentDateTimeUtc();
+    metadata.setCreationDate(now);
+    metadata.setExpirationDate(now.addSecs(60));
+    metadata.setSize(body.size());
+    metadata.setHeader(QByteArrayLiteral("Content-Length"), QByteArray::number(body.size()));
+    cache.insert(QCNetworkCacheRequestKey(HttpMethod::Get, url), body, metadata);
+
+    CompleteReplyBeforeJobWiringMiddleware middleware;
+    QCNetworkAccessManager manager;
+    manager.setCache(&cache);
+    manager.addMiddleware(&middleware);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString savePath = dir.filePath(QStringLiteral("early-finished.bin"));
+    QFile original(savePath);
+    QVERIFY(original.open(QIODevice::WriteOnly));
+    QCOMPARE(original.write(QByteArrayLiteral("OLD-CONTENT")), qint64(11));
+    original.close();
+
+    QCNetworkRequest request(url);
+    request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    QCNetworkResumableDownloadJob job(&manager, request, savePath, true);
+    QSignalSpy finishedSpy(&job, &QCNetworkTransferJob::finished);
+
+    const auto restore = setWriteFault({});
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 3000);
+    QCOMPARE(finishedSpy.size(), 1);
+    QCOMPARE(job.error(), NetworkError::NoError);
+    QFile result(savePath);
+    QVERIFY(result.open(QIODevice::ReadOnly));
+    QCOMPARE(result.readAll(), body);
+}
+
+void TestQCNetworkFileResumableOffline::testEarlyFinishedCachedReplyWriteFailurePreservesExistingFile()
+{
+    const QUrl url(QStringLiteral("http://resumable.test/early-finished-write-error"));
+    const QByteArray body = QByteArrayLiteral("NEW-CONTENT");
+    QCNetworkMemoryCache cache;
+    QCNetworkCacheMetadata metadata;
+    metadata.setUrl(url);
+    metadata.setStatusCode(200);
+    const auto now = QDateTime::currentDateTimeUtc();
+    metadata.setCreationDate(now);
+    metadata.setExpirationDate(now.addSecs(60));
+    metadata.setSize(body.size());
+    metadata.setHeader(QByteArrayLiteral("Content-Length"), QByteArray::number(body.size()));
+    cache.insert(QCNetworkCacheRequestKey(HttpMethod::Get, url), body, metadata);
+
+    CompleteReplyBeforeJobWiringMiddleware middleware;
+    QCNetworkAccessManager manager;
+    manager.setCache(&cache);
+    manager.addMiddleware(&middleware);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString savePath         = dir.filePath(QStringLiteral("early-finished-write-error.bin"));
+    const QByteArray originalBytes = QByteArrayLiteral("ORIGINAL-CONTENT");
+    QFile original(savePath);
+    QVERIFY(original.open(QIODevice::WriteOnly));
+    QCOMPARE(original.write(originalBytes), qint64(originalBytes.size()));
+    original.close();
+
+    QCNetworkRequest request(url);
+    request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    QCNetworkResumableDownloadJob job(&manager, request, savePath, true);
+    QSignalSpy failedSpy(&job, &QCNetworkTransferJob::failed);
+    QSignalSpy finishedSpy(&job, &QCNetworkTransferJob::finished);
+
+    const auto restore = setWriteFault(QByteArrayLiteral("partial"));
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 3000);
+    QCOMPARE(failedSpy.size(), 1);
+    QCOMPARE(finishedSpy.size(), 1);
+    QCOMPARE(job.error(), NetworkError::InvalidRequest);
+    QFile result(savePath);
+    QVERIFY(result.open(QIODevice::ReadOnly));
+    QCOMPARE(result.readAll(), originalBytes);
+}
+
+void TestQCNetworkFileResumableOffline::testUnmatched304PreservesTarget_data()
+{
+    QTest::addColumn<bool>("existing");
+    QTest::newRow("existing-file") << true;
+    QTest::newRow("new-file") << false;
+}
+
+void TestQCNetworkFileResumableOffline::testUnmatched304PreservesTarget()
+{
+    QFETCH(bool, existing);
+    HttpScriptServer server({HttpScriptServer::response(304, {})});
+    QVERIFY(server.start());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path        = dir.filePath(QStringLiteral("target.bin"));
+    const QByteArray original = QByteArrayLiteral("original-content");
+    if (existing) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(original), original.size());
+    }
+    QCNetworkAccessManager manager;
+    QCNetworkResumableDownloadJob job(&manager, server.url(), path);
+    QStringList order;
+    connect(&job, &QCNetworkTransferJob::failed, this, [&order] {
+        order << QStringLiteral("failed");
+    });
+    connect(&job, &QCNetworkTransferJob::finished, this, [&order] {
+        order << QStringLiteral("finished");
+    });
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 3000);
+    QCOMPARE(job.error(), NetworkError::InvalidRequest);
+    QCOMPARE(order, (QStringList{QStringLiteral("failed"), QStringLiteral("finished")}));
+    if (existing) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), original);
+    } else {
+        QVERIFY(!QFile::exists(path));
+    }
+}
+
+void TestQCNetworkFileResumableOffline::testEmpty200CreatesFile()
+{
+    HttpScriptServer server({HttpScriptServer::response(200, {})});
+    QVERIFY(server.start());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile target(dir.filePath(QStringLiteral("empty.bin")));
+    QCNetworkAccessManager manager;
+    QCNetworkResumableDownloadJob job(&manager, server.url(), target.fileName());
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 3000);
+    QCOMPARE(job.error(), NetworkError::NoError);
+    QVERIFY(target.open(QIODevice::ReadOnly));
+    QCOMPARE(target.size(), 0);
+}
+
+void TestQCNetworkFileResumableOffline::testEarlyFinishedRangeReply_data()
+{
+    QTest::addColumn<bool>("shortWrite");
+    QTest::addColumn<bool>("restoreFailure");
+    QTest::newRow("complete-206") << false << false;
+    QTest::newRow("partial-write-failure") << true << false;
+    QTest::newRow("partial-write-restore-failure") << true << true;
+}
+
+void TestQCNetworkFileResumableOffline::testEarlyFinishedRangeReply()
+{
+    QFETCH(bool, shortWrite);
+    QFETCH(bool, restoreFailure);
+    ResumableRangeServer server(32 * 1024);
+    QVERIFY(server.start());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("partial.bin"));
+    const auto prefix  = server.expectedPayload().left(2048);
+    QFile original(path);
+    QVERIFY(original.open(QIODevice::WriteOnly));
+    QCOMPARE(original.write(prefix), prefix.size());
+    original.close();
+
+    CompleteReplyBeforeJobWiringMiddleware middleware;
+    QCNetworkAccessManager manager;
+    manager.addMiddleware(&middleware);
+    QCNetworkResumableDownloadJob job(&manager, server.url(QStringLiteral("/range.bin")), path);
+    QSignalSpy failed(&job, &QCNetworkTransferJob::failed);
+    QSignalSpy finished(&job, &QCNetworkTransferJob::finished);
+    const auto restore = setWriteFault(restoreFailure ? QByteArrayLiteral("partial-and-restore")
+                                       : shortWrite   ? QByteArrayLiteral("partial")
+                                                      : QByteArray());
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 3000);
+    QVERIFY(job.reply());
+    QCOMPARE(job.reply()->httpStatusCode(), 206);
+    QCOMPARE(job.error(), shortWrite ? NetworkError::InvalidRequest : NetworkError::NoError);
+    QCOMPARE(failed.size(), shortWrite ? 1 : 0);
+    QCOMPARE(finished.size(), 1);
+    if (shortWrite) {
+        QVERIFY(job.errorString().contains(restoreFailure
+                                               ? QStringLiteral("forced output restore failure")
+                                               : QStringLiteral("写入目标文件失败")));
+    }
+    QFile result(path);
+    QVERIFY(result.open(QIODevice::ReadOnly));
+    const auto bytes   = result.readAll();
+    const auto payload = server.expectedPayload();
+    if (restoreFailure) {
+        QVERIFY(bytes.size() > prefix.size());
+        QVERIFY(bytes.size() < payload.size());
+        QCOMPARE(bytes, payload.left(bytes.size()));
+    } else {
+        const auto &expected = shortWrite ? prefix : payload;
+        QCOMPARE(bytes.size(), expected.size());
+        QCOMPARE(bytes, expected);
+    }
+}
+
+void TestQCNetworkFileResumableOffline::testFailedReplyDoesNotOpenTarget_data()
+{
+    QTest::addColumn<bool>("cancelled");
+    QTest::addColumn<QString>("fileName");
+    QTest::newRow("failed-new-file") << false << QStringLiteral("new.bin");
+    QTest::newRow("cancelled-new-file") << true << QStringLiteral("new.bin");
+    QTest::newRow("failed-missing-directory") << false << QStringLiteral("missing/new.bin");
+    QTest::newRow("cancelled-missing-directory") << true << QStringLiteral("missing/new.bin");
+}
+
+void TestQCNetworkFileResumableOffline::testFailedReplyDoesNotOpenTarget()
+{
+    QFETCH(bool, cancelled);
+    QFETCH(QString, fileName);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(fileName);
+    FailReplyBeforeJobWiringMiddleware middleware;
+    middleware.failure = cancelled ? NetworkError::OperationCancelled
+                                   : NetworkError::ConnectionRefused;
+    QCNetworkAccessManager manager;
+    manager.addMiddleware(&middleware);
+    QCNetworkResumableDownloadJob job(&manager,
+                                      QUrl(QStringLiteral("http://resumable.test/failed")),
+                                      path);
+    QSignalSpy failed(&job, &QCNetworkTransferJob::failed);
+    QSignalSpy finished(&job, &QCNetworkTransferJob::finished);
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 2000);
+    QVERIFY(job.reply());
+    QCOMPARE(job.error(), middleware.failure);
+    QCOMPARE(job.errorString(), job.reply()->errorString());
+    QCOMPARE(failed.size(), 1);
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!QFile::exists(path));
 }
 
 void TestQCNetworkFileResumableOffline::testManagerThreadMismatchFailsBeforeReplyCreation()
@@ -455,6 +766,64 @@ void TestQCNetworkFileResumableOffline::testNoEventDispatcherFailsSynchronously(
     QVERIFY(outcome.replyIsNull);
     QCOMPARE(outcome.existingSize, qint64(0));
     QVERIFY(outcome.noSideEffects);
+}
+
+void TestQCNetworkFileResumableOffline::testIfRangeResume_data()
+{
+    QTest::addColumn<int>("status");
+    QTest::addColumn<QByteArray>("responseHeaders");
+    QTest::addColumn<QByteArray>("body");
+    QTest::addColumn<NetworkError>("expectedError");
+    QTest::addColumn<QByteArray>("expectedFile");
+
+    const QByteArray sameTag("ETag: \"7\"\r\n");
+    QTest::newRow("matching-etag-206")
+        << 206 << (sameTag + "Content-Range: bytes 3-5/6\r\n") << QByteArray("def")
+        << NetworkError::NoError << QByteArray("abcdef");
+    QTest::newRow("changed-etag-200")
+        << 200 << QByteArray("ETag: \"8\"\r\n") << QByteArray("NEW123") << NetworkError::NoError
+        << QByteArray("NEW123");
+    QTest::newRow("complete-length-416")
+        << 416 << (sameTag + "Content-Range: bytes */3\r\n") << QByteArray()
+        << NetworkError::NoError << QByteArray("abc");
+    QTest::newRow("different-length-416") << 416 << (sameTag + "Content-Range: bytes */2\r\n")
+                                          << QByteArray() << fromHttpCode(416) << QByteArray("abc");
+}
+
+void TestQCNetworkFileResumableOffline::testIfRangeResume()
+{
+    QFETCH(int, status);
+    QFETCH(QByteArray, responseHeaders);
+    QFETCH(QByteArray, body);
+    QFETCH(NetworkError, expectedError);
+    QFETCH(QByteArray, expectedFile);
+
+    HttpScriptServer server({HttpScriptServer::response(status, body, responseHeaders)});
+    QVERIFY(server.start());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("partial.bin"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("abc"), qint64(3));
+    file.close();
+
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(server.url());
+    request.setRawHeader(QByteArrayLiteral("If-Range"), QByteArrayLiteral("\"7\""));
+    QCNetworkResumableDownloadJob job(&manager, request, path);
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 3000);
+
+    QCOMPARE(server.requests().size(), 1);
+    const auto wire = server.requests().constFirst().toLower();
+    QVERIFY(wire.contains("\r\nrange: bytes=3-\r\n"));
+    QVERIFY(wire.contains("\r\nif-range: \"7\"\r\n"));
+    QVERIFY(job.reply());
+    QCOMPARE(job.reply()->httpStatusCode(), status);
+    QCOMPARE(job.error(), expectedError);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), expectedFile);
 }
 
 void TestQCNetworkFileResumableOffline::

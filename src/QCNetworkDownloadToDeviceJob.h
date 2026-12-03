@@ -27,6 +27,7 @@ class QCNetworkRequest;
  * 一旦响应数据交付设备，本次请求失败后不再透明重试，即使设备可以 seek 也不会读取、
  * 截断或回滚调用方数据。尚未交付响应体时仍遵循请求原有的重试安全策略。
  *
+ * 任务在报告成功前会将 reply 缓冲区中的剩余正文写入设备，包括挂接时已经成功完成的 reply。
  * @note 错误生命周期：设备校验、打开或写入错误进入基类的唯一失败终态；成功时错误为空，
  * `finished()` 后状态固定，任务不会继续写入设备。
  * @note QObject 借用合同：`manager` 与 `device` 必须非空，均为 non-owning 借用；调用方须保活
@@ -79,6 +80,7 @@ private:
     void doStart();
     Q_DECL_HIDDEN bool validateStart();
     Q_DECL_HIDDEN void attachDownloadReply(QCNetworkReply *networkReply);
+    Q_DECL_HIDDEN void handleReplyFinished();
     Q_DECL_HIDDEN void writeAvailableData();
 
     Q_DECLARE_PRIVATE(QCNetworkDownloadToDeviceJob)

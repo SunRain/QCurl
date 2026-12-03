@@ -218,12 +218,30 @@ void QCNetworkDownloadToDeviceJob::attachDownloadReply(QCNetworkReply *networkRe
                      this,
                      &QCNetworkDownloadToDeviceJob::writeAvailableData);
 
-    QObject::connect(networkReply, &QCNetworkReply::finished, this, [this, networkReply]() {
-        finishFromReply(networkReply);
-    });
+    QObject::connect(networkReply,
+                     &QCNetworkReply::finished,
+                     this,
+                     &QCNetworkDownloadToDeviceJob::handleReplyFinished);
     if (networkReply->isFinished()) {
-        finishFromReply(networkReply);
+        handleReplyFinished();
     }
+}
+
+void QCNetworkDownloadToDeviceJob::handleReplyFinished()
+{
+    if (isFinished()) {
+        return;
+    }
+    const QPointer<QCNetworkReply> safeReply(reply());
+    if (safeReply && safeReply->error() == NetworkError::NoError
+        && safeReply->bytesAvailable() > 0) {
+        const QPointer<QCNetworkDownloadToDeviceJob> safeJob(this);
+        writeAvailableData();
+        if (!safeJob || isFinished()) {
+            return;
+        }
+    }
+    finishFromReply(safeReply.data());
 }
 
 void QCNetworkDownloadToDeviceJob::writeAvailableData()
@@ -235,8 +253,16 @@ void QCNetworkDownloadToDeviceJob::writeAvailableData()
     if (isFinished() || !safeReply) {
         return;
     }
+    const auto failWrite = [this, &safeReply](const QString &message) {
+        if (safeReply->isFinished()) {
+            // 已完成的 reply 不再接受中止，设备错误由 job 自己报告。
+            fail(NetworkError::InvalidRequest, message);
+        } else {
+            safeReply->abortWithError(NetworkError::InvalidRequest, message);
+        }
+    };
     if (!safeDevice || !safeDevice->isWritable()) {
-        safeReply->abortWithError(NetworkError::InvalidRequest, invalidDeviceMessage());
+        failWrite(invalidDeviceMessage());
         return;
     }
     const auto data = safeReply->readAll();
@@ -245,11 +271,8 @@ void QCNetworkDownloadToDeviceJob::writeAvailableData()
     }
     if (!writeAllToDevice(safeDevice.data(), safeJob.data(), *data) && safeJob && !isFinished()
         && safeReply) {
-        safeReply->abortWithError(NetworkError::InvalidRequest,
-                                  QStringLiteral(
-                                      "QCNetworkDownloadToDeviceJob: 写入目标设备失败: %1")
-                                      .arg(safeDevice ? safeDevice->errorString()
-                                                      : deviceDestroyedMessage()));
+        failWrite(QStringLiteral("QCNetworkDownloadToDeviceJob: 写入目标设备失败: %1")
+                      .arg(safeDevice ? safeDevice->errorString() : deviceDestroyedMessage()));
     }
 }
 

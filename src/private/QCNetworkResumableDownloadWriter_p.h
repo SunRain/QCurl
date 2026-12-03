@@ -45,9 +45,9 @@ public:
     [[nodiscard]] std::optional<QString> writeChunk(QCNetworkReply *reply);
 
     /**
-     * @brief 根据 reply 终态关闭或提交当前目标。
+     * @brief 根据 reply 终态恢复失败输出，或消费剩余正文并提交当前目标。
      * @param reply 当前 job 在 owner thread 使用的非 owning reply 借用。
-     * @return 成功或 reply 已失败时返回空；目标打开或提交失败时返回稳定诊断。
+     * @return 成功或 reply 已失败且恢复成功时返回空；写入、恢复或提交失败时返回稳定诊断。
      */
     [[nodiscard]] std::optional<QString> commitIfNeeded(QCNetworkReply *reply);
 
@@ -70,6 +70,7 @@ private:
     [[nodiscard]] std::optional<QString> ensureWriteTarget(QCNetworkReply *reply);
     [[nodiscard]] std::optional<QString> validateRange(QCNetworkReply *reply);
     [[nodiscard]] std::optional<QString> restoreAppend();
+    [[nodiscard]] std::optional<QString> rollbackAppendAndClose();
     [[nodiscard]] QIODevice *activeTarget() noexcept;
     void closeTargets();
     void assertOwnerThread() const;
