@@ -78,6 +78,14 @@ private:
  */
 using QCBlockingProgressCallback = bool (*)(const QCTransferProgress &progress, void *userData);
 
+/**
+ * @brief Blocking Extras 单次请求的显式选项快照。
+ *
+ * @note Cookie 目标范围：调用方须在 setCookieSnapshot() 前按预期目标筛选域、路径、Secure、
+ * 有效期及 host-only 来源主机。该入口只将非空名称 cookie 展开为 name=value，不按 URL
+ * 筛选，也不在重定向时重新筛选。一份快照只用于一个预期目标；无法确认所有重定向目标
+ * 仍满足作用域时，应关闭自动重定向，为后续显式请求重新筛选快照。
+ */
 class QCURL_BLOCKING_EXTRAS_EXPORT QCBlockingRequestOptions
 {
 public:
@@ -100,9 +108,9 @@ public:
     [[nodiscard]] void *progressCallbackUserData() const noexcept;
     /// 设置阻塞请求进度回调；传入空指针会清除回调和用户指针。
     void setProgressCallback(QCBlockingProgressCallback callback, void *userData = nullptr) noexcept;
-    /// 返回随当前请求发送的 cookie 快照。
+    /// 返回调用方为预期目标筛选的 cookie 快照；快照不绑定或验证 URL。
     [[nodiscard]] QCCookieSnapshot cookieSnapshot() const;
-    /// 设置随当前请求发送的 cookie 快照。
+    /// 设置用于 GET 和设备下载等入口的目标专用快照；空快照不添加 Cookie，显式 raw Cookie 另行生效。
     void setCookieSnapshot(const QCCookieSnapshot &cookies);
 
 private:

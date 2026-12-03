@@ -74,10 +74,11 @@ public:
     void setDiagnosticCurlCode(int code) noexcept;
     [[nodiscard]] int statusCode() const noexcept;
     [[nodiscard]] QByteArray body() const;
-    /// 返回 canonical 响应头列表，保留重复 header 和接收顺序。
+    /// 返回最终响应段的 canonical 响应头列表，保留该段的重复 header 和接收顺序。
     [[nodiscard]] HeaderList headers() const;
-    /// 返回便捷查找用 header map；重复 header 会按 QHash 语义折叠。
+    /// 返回最终响应段的便捷查找 map，重复 header 按 QHash 语义折叠。
     [[nodiscard]] QHash<QByteArray, QByteArray> rawHeaders() const;
+    /// 返回最终响应段 Set-Cookie 生成的 Cookie 变化。
     [[nodiscard]] QCCookieDelta cookieDelta() const;
     [[nodiscard]] qint64 bytesReceived() const noexcept;
 

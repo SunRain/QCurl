@@ -134,7 +134,11 @@ size_t writeBlockingResponseHeader(char *data, size_t size, size_t count, void *
     }
 
     QByteArray line(data, static_cast<qsizetype>(totalSize));
-    line            = line.trimmed();
+    line = line.trimmed();
+    if (line.startsWith("HTTP/")) {
+        sink->headers->clear();
+        return static_cast<size_t>(totalSize);
+    }
     const int colon = line.indexOf(':');
     if (colon > 0) {
         sink->headers->append({line.left(colon).trimmed(), line.mid(colon + 1).trimmed()});

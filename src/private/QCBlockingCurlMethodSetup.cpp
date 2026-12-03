@@ -23,7 +23,9 @@ template<typename T>
     return false;
 }
 
-bool configureUploadCallbacks(CURL *handle, QCBlockingRequestBodyReadState *readState)
+bool configureUploadCallbacks(CURL *handle,
+                              QCBlockingRequestBodyReadState *readState,
+                              bool post = false)
 {
     return setBlockingCurlOption(handle,
                                  readState,
@@ -43,7 +45,8 @@ bool configureUploadCallbacks(CURL *handle, QCBlockingRequestBodyReadState *read
                                     readState)
            && setBlockingCurlOption(handle,
                                     readState,
-                                    QCURL_CURL_OPTION(CURLOPT_INFILESIZE_LARGE),
+                                    post ? QCURL_CURL_OPTION(CURLOPT_POSTFIELDSIZE_LARGE)
+                                         : QCURL_CURL_OPTION(CURLOPT_INFILESIZE_LARGE),
                                     curlBodySize(readState->body));
 }
 
@@ -77,7 +80,11 @@ bool configureBufferedBody(CURL *handle, QCBlockingRequestBodyReadState *readSta
 bool configurePostMethod(CURL *handle, QCBlockingRequestBodyReadState *readState)
 {
     if (isStreamingBody(readState->body)) {
-        return configureUploadMethod(handle, "POST", readState);
+        return setBlockingCurlOption(handle,
+                                     readState,
+                                     QCURL_CURL_OPTION(CURLOPT_POST),
+                                     CurlOptions::kEnabled)
+               && configureUploadCallbacks(handle, readState, true);
     }
     return setBlockingCurlOption(handle,
                                  readState,

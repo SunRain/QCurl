@@ -17,7 +17,13 @@ namespace QCurl {
 class QCCookieDeltaData;
 class QCCookieSnapshotData;
 
-/** Blocking request 入口使用的 cookie 快照值类型。 */
+/**
+ * @brief Blocking request 入口使用的显式 cookie 快照值类型。
+ *
+ * 快照只保存 cookie 值，不绑定目标 URL，也不执行域、路径、Secure、有效期或 host-only
+ * 筛选。调用方须保留来源主机信息，并为每个预期目标提供已筛选的快照；不得将整个 cookie
+ * store 不加筛选地复用于不同目标。重定向的目标范围约束见 QCBlockingRequestOptions。
+ */
 class QCURL_BLOCKING_EXTRAS_EXPORT QCCookieSnapshot
 {
 public:

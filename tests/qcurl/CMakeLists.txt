@@ -188,6 +188,7 @@ add_qcurl_test_with_preflight(
     REQUIRE_LOCAL_PORT
     SOURCES
     tst_QCBlockingNetworkClient.cpp
+    qcurl_http_script_server.h
     qcblocking_upload_echo_server.cpp
 )
 target_link_libraries(tst_QCBlockingNetworkClient PRIVATE ${QCURL_QTTEST_BLOCKING_EXTRAS_TARGET})

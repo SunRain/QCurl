@@ -355,7 +355,7 @@ QCBlockingNetworkResult performBlockingDownloadToDevice(const QCNetworkRequest &
                                   method,
                                   QByteArray(),
                                   std::move(body),
-                                  QCCookieSnapshot(),
+                                  options.cookieSnapshot(),
                                   options,
                                   output,
                                   abortAfterBytes);

@@ -318,8 +318,33 @@ WebSocket 的 public 配置入口集中在以下头文件注释：
 bytesReceived 记录实际字节。InputDeviceError、OutputDeviceError、ReplayNotSupported 等错误
 应作为主判断；diagnosticCurlCode 只辅助定位，不能代替结果状态。
 
-同步 cookie 使用 `QCBlockingCookieStore` 的 snapshot/delta，不跨线程访问 live manager
-cookie store。设备线程、重放能力与详细结果约束见[Blocking 公开头](../../src/QCBlockingNetworkClient.h)。
+Blocking 请求通过 `QCCookieSnapshot` 传入 cookie，通过 `QCCookieDelta` 取得响应的变化，
+无需跨线程访问 manager 的 cookie store。执行器将快照中名称非空的条目展开为 `name=value`。
+**调用方负责按目标 URL 筛选快照**，检查域及路径匹配、Secure 所需的 HTTPS 和有效期。
+对于 host-only cookie，目标主机还须与保存 cookie 时的来源主机完全相同。无法确认来源或
+适用范围的条目应排除。
+
+一份快照只对应一个预期目标。自动重定向期间没有逐跳筛选，即使同主机内的新路径也可能超出
+作用域。无法确认每个跳转目标都适用时，应关闭自动重定向，为下一目标单独筛选并发送请求。
+下面在工作线程使用同一份已为 `target` 筛选的 `targetSnapshot` 和已打开的可写设备 `output`。
+
+```cpp
+#include <QCBlockingNetworkClient.h>
+
+QCurl::QCNetworkRequest request(target);
+request.setFollowLocation(false);
+QCurl::QCBlockingRequestOptions options;
+options.setCookieSnapshot(targetSnapshot);
+QCurl::QCBlockingNetworkClient client;
+const auto getResult = client.get(request, options);
+const auto downloadResult = client.downloadToDevice(request, &output, options);
+```
+
+在未另设 raw `Cookie` 的请求中，两处改传默认 `QCBlockingRequestOptions{}` 即使用空快照，
+GET 和设备下载均省略 Cookie 头。
+缓冲和流式 POST 遵循同一重定向策略，需要重放时设备须可 seek。`headers()`、`rawHeaders()`
+和 `cookieDelta()` 取最终响应段。设备线程、重放能力与详细结果约束见
+[Blocking 公开头](../../src/QCBlockingNetworkClient.h)。
 
 ## 6. 排障与常见问题
 
