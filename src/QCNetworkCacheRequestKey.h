@@ -23,6 +23,9 @@ class QCNetworkCacheRequestKeyData;
  *
  * URL 会移除 fragment、userinfo 和默认端口；请求头名称按小写保存。
  * `cachePartitionKey` 是调用方提供的 opaque 隔离标识，缓存实现不得持久化其原值。
+ *
+ * @note setAuthenticationContext() 修改共享副本时可能分配内存。
+ * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
  */
 class QCURL_EXPORT QCNetworkCacheRequestKey
 {

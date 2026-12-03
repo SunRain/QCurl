@@ -25,7 +25,11 @@ class QCNetworkCacheMetadataData;
 class QCNetworkCacheLookupResultData;
 class QCNetworkCacheClearResultData;
 
-/// HTTP 缓存条目的元数据,采用隐式共享以保持值传递成本可控。
+/**
+ * @brief HTTP 缓存条目的元数据，采用隐式共享以保持值传递成本可控。
+ * @note setCorrectedInitialAgeSeconds() 修改共享副本时可能分配内存。
+ * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
+ */
 class QCURL_EXPORT QCNetworkCacheMetadata
 {
 public:
@@ -268,16 +272,13 @@ public:
     virtual void setMaxCacheSize(qint64 size) = 0;
 
     /// 从有序原始响应头解析过期时间；该重载是缓存策略的权威入口。
-    [[nodiscard]] static QDateTime parseExpirationDate(
-        const QList<RawHeaderPair> &headers);
+    [[nodiscard]] static QDateTime parseExpirationDate(const QList<RawHeaderPair> &headers);
 
     /// 检查有序原始响应头是否满足缓存安全策略。
-    [[nodiscard]] static bool isCacheable(
-        const QList<RawHeaderPair> &headers);
+    [[nodiscard]] static bool isCacheable(const QList<RawHeaderPair> &headers);
 
     /// 从有序原始响应头解析 Vary；重复行按列表字段合并。
-    [[nodiscard]] static QList<QByteArray> varyHeaderNames(
-        const QList<RawHeaderPair> &headers);
+    [[nodiscard]] static QList<QByteArray> varyHeaderNames(const QList<RawHeaderPair> &headers);
 
 private:
     Q_DISABLE_COPY_MOVE(QCNetworkCache)

@@ -18,7 +18,11 @@ namespace QCurl {
 
 class QCCookieData;
 
-/** QCurl 自有 cookie 数据模型，不暴露 QtNetwork 或 libcurl 表示。 */
+/**
+ * @brief QCurl 自有 cookie 数据模型，不暴露 QtNetwork 或 libcurl 表示。
+ * @note setSecure()、setHttpOnly() 和 setHostOnly() 修改共享副本时可能分配内存。
+ * 启用异常时，分配异常逸出这些 noexcept 函数将调用 std::terminate。
+ */
 class QCURL_EXPORT QCCookie
 {
 public:

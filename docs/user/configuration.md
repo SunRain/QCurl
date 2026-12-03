@@ -117,6 +117,23 @@ auto *uploadReply = manager.post(request, body.data());
 - `sslConfig()` / `proxyConfig()` / `timeoutConfig()` / `retryPolicy()` / `httpAuth()` / `diagnosticQueryPolicy()` 以及 `priority`、cache 等执行配置族 **不参与** `operator==`。
 - 如果你需要判断“完整执行配置是否一致”，请分别读取这些 config family，而不要把 `operator==` 当作全量 diff。
 
+### 隐式共享值的分配失败策略
+
+下列值类型使用隐式共享。修改一个副本时，库可能分配内存来复制共享数据，使其他副本保留原值。
+这也适用于只写一个布尔值或整数的 setter。启用异常时，分配失败异常一旦逸出 `noexcept`
+函数便会调用 `std::terminate`。调用方应将这些 setter 排除在要求无分配或可恢复内存耗尽的路径之外。
+
+| 值类型 | 具有上述行为的 `noexcept` 写入入口 |
+| --- | --- |
+| `QCBlockingNetworkClient::Options` | `setApplicationThreadPolicy()` |
+| `QCBlockingRequestOptions` | `setMaxInMemoryBodyBytes()`、`setProgressCallback()` |
+| `QCBlockingNetworkResult` | `setDiagnosticCurlCode()` |
+| `QCCookie` | `setSecure()`、`setHttpOnly()`、`setHostOnly()` |
+| `QCNetworkCacheMetadata` | `setCorrectedInitialAgeSeconds()` |
+| `QCNetworkCacheRequestKey` | `setAuthenticationContext()` |
+| `DiagResult` | `setSuccess()`、`setDurationMs()` |
+| `QCWebSocketOptions` | `setAutoPongEnabled()` |
+
 ### 调度
 
 请求的 `setPriority()` / `setLane()` 与 manager 的 policy 配合使用；优先级不抢占运行中的请求。lane、reservation、通知及取消统一见[调度合同](lane-scheduler.md)。

@@ -30,6 +30,8 @@ class QCNetworkDiagnosticsOptionsData;
  * 该类型使用 accessor-only shared-data 形式保持 ABI 友好。
  * `details()` 只承载当前实现的诊断线索，不承诺稳定 schema。
  *
+ * @note setSuccess() 和 setDurationMs() 修改共享副本时可能分配内存。
+ * 启用异常时，分配异常逸出这些 noexcept 函数将调用 std::terminate。
  * @note 错误生命周期：完成后的 Future 结果是权威快照；成功结果的 `errorString()` 为空，
  * 失败结果的文本有效。Future 完成后 operation 不再修改该结果，调用方也不应构造矛盾状态。
  */

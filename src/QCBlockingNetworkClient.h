@@ -85,6 +85,8 @@ using QCBlockingProgressCallback = bool (*)(const QCTransferProgress &progress, 
  * 有效期及 host-only 来源主机。该入口只将非空名称 cookie 展开为 name=value，不按 URL
  * 筛选，也不在重定向时重新筛选。一份快照只用于一个预期目标；无法确认所有重定向目标
  * 仍满足作用域时，应关闭自动重定向，为后续显式请求重新筛选快照。
+ * @note setMaxInMemoryBodyBytes() 和 setProgressCallback() 修改共享副本时可能分配内存。
+ * 启用异常时，分配异常逸出这些 noexcept 函数将调用 std::terminate。
  */
 class QCURL_BLOCKING_EXTRAS_EXPORT QCBlockingRequestOptions
 {
@@ -138,6 +140,11 @@ public:
         AllowForCliOrTests,
     };
 
+    /**
+     * @brief Blocking 客户端的隐式共享配置值。
+     * @note setApplicationThreadPolicy() 修改共享副本时可能分配内存。
+     * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
+     */
     class QCURL_BLOCKING_EXTRAS_EXPORT Options
     {
     public:

@@ -32,6 +32,9 @@ class QCNetworkSslConfig;
  * @brief WebSocket 连接配置值类型。
  *
  * 统一承载连接超时、TLS、重连、缓冲上限和自动 Pong 配置。
+ *
+ * @note setAutoPongEnabled() 修改共享副本时可能分配内存。
+ * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
  */
 class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketOptions
 {
