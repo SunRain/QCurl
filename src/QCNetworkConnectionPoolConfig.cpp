@@ -5,6 +5,8 @@
 
 #include <QSharedData>
 
+#include <limits>
+
 namespace QCurl {
 
 namespace {
@@ -175,11 +177,13 @@ void QCNetworkConnectionPoolConfig::setDnsCacheTimeout(int seconds)
 
 bool QCNetworkConnectionPoolConfig::isValid() const
 {
+    const long streams = d->multiMaxConcurrentStreams.value_or(100);
+    const long cached  = d->multiMaxConnects.value_or(0);
     return d->maxIdleTime >= 0 && d->maxConnectionLifetime >= 0 && d->dnsCacheTimeout >= -1
-           && (!d->multiMaxTotalConnections.has_value() || d->multiMaxTotalConnections.value() >= 0)
-           && (!d->multiMaxHostConnections.has_value() || d->multiMaxHostConnections.value() >= 0)
-           && (!d->multiMaxConcurrentStreams.has_value() || d->multiMaxConcurrentStreams.value() > 0)
-           && (!d->multiMaxConnects.has_value() || d->multiMaxConnects.value() >= 0);
+           && d->multiMaxTotalConnections.value_or(0) >= 0
+           && d->multiMaxHostConnections.value_or(0) >= 0 && streams >= 1
+           && streams <= std::numeric_limits<int>::max() && cached >= 0
+           && static_cast<unsigned long>(cached) <= std::numeric_limits<unsigned int>::max();
 }
 
 QCNetworkConnectionPoolConfig QCNetworkConnectionPoolConfig::conservative()

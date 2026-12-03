@@ -41,12 +41,12 @@ public:
     void setMultiMaxHostConnections(long value);
     void clearMultiMaxHostConnections();
 
-    /// 每连接的 HTTP/2、HTTP/3 并发流上限；空值恢复默认值 100。
+    /// 每连接的 HTTP/2、HTTP/3 并发流上限，范围 1…INT_MAX；空值恢复默认值 100。
     [[nodiscard]] std::optional<long> multiMaxConcurrentStreams() const;
     void setMultiMaxConcurrentStreams(long value);
     void clearMultiMaxConcurrentStreams();
 
-    /// 每个传输 CURLM 的连接缓存容量；空值恢复 0（自动容量），不表示禁用或 flush。
+    /// 每个传输 CURLM 的连接缓存容量，最大 UINT_MAX；空值恢复 0（自动容量），不表示禁用或 flush。
     [[nodiscard]] std::optional<long> multiMaxConnects() const;
     void setMultiMaxConnects(long value);
     void clearMultiMaxConnects();
@@ -69,7 +69,7 @@ public:
     [[nodiscard]] int dnsCacheTimeout() const;
     void setDnsCacheTimeout(int seconds);
 
-    /// 数量和年龄非负，并发流限制大于零；DNS 缓存允许 -1 表示不超时。
+    /// 检查各 multi 选项的原生范围和非负年龄；DNS 缓存允许 -1 表示不超时。
     [[nodiscard]] bool isValid() const;
 
     /**

@@ -25,6 +25,10 @@ bool QCCurlMultiManager::applyLimitsConfig(QCCurlMultiDomain *domain,
         *error = QStringLiteral("multi 配置必须在可用引擎的所属线程应用");
         return false;
     }
+    if (!config.isValid()) {
+        *error = QStringLiteral("连接池配置超出可用范围");
+        return false;
+    }
     return applyMultiLongOption(domain,
                                 CURLMOPT_MAX_TOTAL_CONNECTIONS,
                                 "CURLMOPT_MAX_TOTAL_CONNECTIONS",

@@ -3,15 +3,19 @@
 #include "QCCurlMultiManager.h"
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkConnectionPoolManager.h"
+#include "QCNetworkHttpVersion.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
 #include "private/QCCurlMultiDomain_p.h"
 #include "private/QCCurlMultiManagerTestAccess_p.h"
+#include "private/QCNetworkReplyCallbacks_p.h"
 #include "qcurl_resolve_test_server.h"
 
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QtTest>
+
+#include <utility>
 
 using namespace QCurl;
 using Access = QCCurlMultiManagerTestAccess;
@@ -130,7 +134,13 @@ void TestQCCurlMultiDomains::limitsAndAdmissionSnapshots()
     first.setHoldResponses(true);
     second.setHoldResponses(true);
     QCNetworkAccessManager manager;
-    auto *engine        = QCCurlMultiManager::instance();
+    auto *engine = QCCurlMultiManager::instance();
+    auto invalid = config;
+    invalid.setMultiMaxTotalConnections(3);
+    invalid.setMultiMaxConcurrentStreams(0);
+    QString error;
+    QVERIFY(!engine->applyLimitsConfig(invalid, &error));
+    QVERIFY(!error.isEmpty());
     const auto requestA = requestFor(first, QStringLiteral("127.0.0.1"));
     const auto requestB = requestFor(first, QStringLiteral("127.0.0.2"));
     auto *active        = manager.get(requestA);
@@ -162,6 +172,8 @@ void TestQCCurlMultiDomains::limitsAndAdmissionSnapshots()
     QCOMPARE(domainA->maxTotalConnections.value(), 0);
     QCOMPARE(domainB->maxTotalConnections.value(), 2);
 }
+
+
 
 void TestQCCurlMultiDomains::idleDomainsAreBoundedAndAgeWithoutAdmission()
 {

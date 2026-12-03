@@ -10,6 +10,8 @@
 #include <QThread>
 #include <QtTest>
 
+#include <limits>
+
 using namespace QCurl;
 
 class PoolWorker final : public QObject
@@ -86,6 +88,8 @@ private Q_SLOTS:
     void cleanup();
     void independentThreadsAndClear();
     void changeDuringTransfer();
+    void nativeLimitRanges_data();
+    void nativeLimitRanges();
     void terminalAccounting_data();
     void terminalAccounting();
 };
@@ -173,6 +177,72 @@ void tst_QCNetworkPoolContract::changeDuringTransfer()
     QCOMPARE(second->error(), NetworkError::NoError);
     QCOMPARE(pool->statistics().activeRequests(), 0);
     QCOMPARE(pool->statistics().totalRequests(), 2);
+}
+
+void tst_QCNetworkPoolContract::nativeLimitRanges_data()
+{
+    QTest::addColumn<bool>("streams");
+    QTest::addColumn<qint64>("value");
+    QTest::addColumn<bool>("accepted");
+    constexpr qint64 intMax  = std::numeric_limits<int>::max();
+    constexpr qint64 uintMax = std::numeric_limits<unsigned int>::max();
+    constexpr qint64 longMax = std::numeric_limits<long>::max();
+    QTest::newRow("streams-one") << true << qint64(1) << true;
+    QTest::newRow("streams-int-max") << true << intMax << true;
+    QTest::newRow("streams-zero") << true << qint64(0) << false;
+    if (longMax > intMax) {
+        QTest::newRow("streams-above-int-max") << true << (intMax + 1) << false;
+    }
+    QTest::newRow("cache-zero") << false << qint64(0) << true;
+    if (longMax >= uintMax) {
+        QTest::newRow("cache-uint-max") << false << uintMax << true;
+    }
+    if (longMax > uintMax) {
+        QTest::newRow("cache-above-uint-max") << false << (uintMax + 1) << false;
+    }
+}
+
+void tst_QCNetworkPoolContract::nativeLimitRanges()
+{
+    QFETCH(bool, streams);
+    QFETCH(qint64, value);
+    QFETCH(bool, accepted);
+    using Result = QCNetworkConnectionPoolManager::UpdateResult;
+    auto *pool   = QCNetworkConnectionPoolManager::instance();
+    QCNetworkConnectionPoolConfig previous;
+    previous.setMultiMaxTotalConnections(1);
+    previous.setMultiMaxConnects(8);
+    previous.setMultiMaxConcurrentStreams(4);
+    QCOMPARE(pool->setConfig(previous), Result::Applied);
+
+    auto candidate = previous;
+    candidate.setMultiMaxTotalConnections(2);
+    if (streams) {
+        candidate.setMultiMaxConcurrentStreams(static_cast<long>(value));
+    } else {
+        candidate.setMultiMaxConnects(static_cast<long>(value));
+    }
+    QCOMPARE(candidate.isValid(), accepted);
+    QCOMPARE(pool->setConfig(candidate), accepted ? Result::Applied : Result::InvalidArgument);
+    const auto expected = accepted ? candidate : previous;
+    const auto actual   = pool->config();
+    QCOMPARE(actual.multiMaxTotalConnections(), expected.multiMaxTotalConnections());
+    QCOMPARE(actual.multiMaxConnects(), expected.multiMaxConnects());
+    QCOMPARE(actual.multiMaxConcurrentStreams(), expected.multiMaxConcurrentStreams());
+
+    auto response    = HttpScriptServer::response(200, "ok");
+    response.delayMs = 80;
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(server.url());
+    request.setHttpVersion(QCNetworkHttpVersion::Http1_1);
+    auto *first  = manager.get(request);
+    auto *second = manager.get(request);
+    QTRY_VERIFY(first->isFinished() && second->isFinished());
+    QCOMPARE(first->error(), NetworkError::NoError);
+    QCOMPARE(second->error(), NetworkError::NoError);
+    QCOMPARE(server.peakRequests(), accepted ? 2 : 1);
 }
 
 void tst_QCNetworkPoolContract::terminalAccounting_data()
