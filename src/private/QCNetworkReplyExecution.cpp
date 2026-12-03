@@ -36,9 +36,11 @@ void Internal::QCNetworkReplyExecution::run(QCNetworkReply *reply)
         qWarning() << "QCNetworkReply::execute() called while already running";
         return;
     }
-    if (d->transferState->lifecycle.isTerminal()) {
+    if (d->transferState->lifecycle.isTerminal() || d->executionStarted) {
         return;
     }
+    // 缓存查询和回放可能重入；只有获准的重试能重新开启执行。
+    d->executionStarted = true;
 
     if (d->transferState->lifecycle.error() != NetworkError::NoError) {
         Q_UNUSED(d->setState(ReplyState::Error));

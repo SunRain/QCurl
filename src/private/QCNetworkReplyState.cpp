@@ -29,8 +29,10 @@ namespace {
 Internal::SignalEmissionResult completeFinishedReply(QCNetworkReplyPrivate *reply,
                                                      const QPointer<QCNetworkReply> &observer)
 {
+    // 缓存后端的 insert() 是外部虚调用，可同步销毁 reply；清理只经独立持有的 transfer state。
+    const auto holder = reply->transferState;
     Internal::QCNetworkReplyExecution::storeCacheResponse(reply->qObject());
-    reply->transferState->response.releaseCacheCandidate();
+    holder->response.releaseCacheCandidate();
     return Internal::emitReplySignal(observer, [](QCNetworkReply *q) { Q_EMIT q->finished(); });
 }
 

@@ -56,10 +56,14 @@ void Internal::QCNetworkReplyExecution::prepareCacheCollection(QCNetworkReply *r
 bool Internal::QCNetworkReplyExecution::completeFromCache(QCNetworkReply *reply,
                                                           QCNetworkAccessManager *manager)
 {
+    const QPointer<QCNetworkReply> observer(reply);
     auto *d             = reply->d_func();
     const auto decision = d->cache.lookupForExecution(d->request, manager && manager->cache());
     if (decision.readMode
         && reply->loadFromCache(*decision.readMode == QCNetworkCacheReadMode::AllowStale)) {
+        return true;
+    }
+    if (!observer || d->transferState->lifecycle.isTerminal()) {
         return true;
     }
     if (decision.requireHit) {
@@ -115,10 +119,15 @@ Internal::SignalEmissionResult Internal::QCNetworkReplyExecution::restoreRevalid
 
 void Internal::QCNetworkReplyExecution::storeCacheResponse(QCNetworkReply *reply)
 {
-    auto *d              = reply->d_func();
-    auto *manager        = qobject_cast<QCNetworkAccessManager *>(reply->parent());
-    const auto holder    = d->transferState;
-    const auto &response = holder->response;
+    auto *d           = reply->d_func();
+    auto *manager     = qobject_cast<QCNetworkAccessManager *>(reply->parent());
+    const auto holder = d->transferState;
+    // 后端虚调用可同步销毁任一参与对象，状态和输入独立持有，存储逐次检查弱观察。
+    const auto request     = d->request;
+    const auto method      = d->httpMethod;
+    QCNetworkCache *cache  = manager ? manager->cache() : nullptr;
+    const bool usesCookies = managerUsesCookies(manager);
+    const auto &response   = holder->response;
     if (!response.needsExchangeTiming() && !response.exchangeTiming()) {
         return; // 纯缓存回放没有新的交换事实，不重复写回。
     }
@@ -128,23 +137,26 @@ void Internal::QCNetworkReplyExecution::storeCacheResponse(QCNetworkReply *reply
                                      response.cacheCandidateComplete(),
                                      response.cacheCandidate(),
                                      response.exchangeTiming()};
-    d->cache.store(d->request,
-                   d->httpMethod,
-                   managerUsesCookies(manager),
-                   manager ? manager->cache() : nullptr,
-                   facts);
+    const auto context = d->cache;
+    context.store(request, method, usesCookies, {cache, reply, manager}, facts);
 }
 
 bool QCNetworkReply::loadFromCache(bool ignoreExpiry)
 {
     Q_D(QCNetworkReply);
-    auto *manager     = qobject_cast<QCNetworkAccessManager *>(parent());
-    const auto replay = d->cache.lookup(d->request,
+    const QPointer<QCNetworkReply> observer(this);
+    auto *manager      = qobject_cast<QCNetworkAccessManager *>(parent());
+    const auto context = d->cache;
+    const auto request = d->request;
+    const auto replay  = context.lookup(request,
                                         d->httpMethod,
                                         managerUsesCookies(manager),
                                         manager ? manager->cache() : nullptr,
                                         ignoreExpiry ? QCNetworkCacheReadMode::AllowStale
                                                      : QCNetworkCacheReadMode::FreshOnly);
+    if (!observer || d->transferState->lifecycle.isTerminal()) {
+        return true;
+    }
     if (!replay) {
         return false;
     }
@@ -153,7 +165,6 @@ bool QCNetworkReply::loadFromCache(bool ignoreExpiry)
     d->transferState->response.applyResponseHeaders(replay->status, replay->rawHeaders);
     d->transferState->response.applyCachedBody(*replay->body, false);
 
-    const QPointer<QCNetworkReply> observer(this);
     const bool hasBody = !replay->body->isEmpty();
     QTimer::singleShot(0, this, [observer, hasBody]() {
         if (!observer) {

@@ -197,8 +197,13 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createPreparedManagedReply(
     const QPointer<const QCNetworkAccessManager> safeManager(q_func());
     const QPointer<QObject> safeContext(context);
     auto *reply = createCacheAwareReply(request, method, requestBodySource, body);
+    if (!safeManager || !reply) {
+        return nullptr;
+    }
     const QPointer<QCNetworkReply> safeReply(reply);
-    prepareManagedReply(reply, middlewares, context);
+    if (safeContext) {
+        prepareManagedReply(reply, middlewares, context);
+    }
     if (!safeManager || !safeContext) {
         if (safeReply) {
             safeReply->deleteLater();
@@ -214,12 +219,19 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createCacheAwareReply(
     const Internal::RequestBody &requestBodySource,
     const QByteArray &body)
 {
+    const QPointer<const QCNetworkAccessManager> observer(q_func());
+    const auto requestSnapshot    = request;
+    const auto sourceSnapshot     = requestBodySource;
+    const auto bodySnapshot       = body;
     const bool managerUsesCookies = shareHandleConfig.shareCookies() || !cookieFilePath.isEmpty();
-    auto prepared                 = Internal::QCReplyCache::prepareRequest(request,
+    auto prepared                 = Internal::QCReplyCache::prepareRequest(requestSnapshot,
                                                                            method,
                                                                            managerUsesCookies,
                                                                            cache.data());
-    auto *reply = createReply(prepared.request, method, requestBodySource, body, q_func());
+    if (!observer) {
+        return nullptr;
+    }
+    auto *reply = createReply(prepared.request, method, sourceSnapshot, bodySnapshot, q_func());
     if (reply) {
         reply->d_func()->cache = std::move(prepared.cache);
     }

@@ -96,6 +96,7 @@ public:
     QCCurlTransferToken transferToken = 0; ///< 仅 completion 或 admission 回滚可清零。
     bool transferRemovalRequested     = false;
     bool poolRequestActive            = false;
+    bool executionStarted             = false; ///< 在查询缓存或调用外部代码之前提交。
 
     // 重试机制
 

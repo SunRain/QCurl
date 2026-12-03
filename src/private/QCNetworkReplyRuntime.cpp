@@ -93,6 +93,7 @@ void resetReplyForRetry(QCNetworkReplyPrivate *d, bool setIdleState)
     if (setIdleState) {
         holder->receiveIdle.reset();
         holder->lifecycle.resetForRetry();
+        d->executionStarted = false;
     } else {
         holder->lifecycle.resetReplayObservations();
     }

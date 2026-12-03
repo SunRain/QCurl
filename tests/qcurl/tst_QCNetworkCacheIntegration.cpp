@@ -375,6 +375,70 @@ private:
     bool m_headMismatchNoStore = false;
 };
 
+struct StoreLifetimeObservation
+{
+    QPointer<QObject> destroyTarget;
+    bool armed          = false;
+    bool destroyOnLimit = false;
+    int lookups         = 0;
+    int limits          = 0;
+    int inserts         = 0;
+    int removals        = 0;
+};
+
+class StoreLifetimeCache final : public QCNetworkMemoryCache
+{
+public:
+    StoreLifetimeCache(StoreLifetimeObservation &observation, QObject *parent)
+        : QCNetworkMemoryCache(parent)
+        , m_observation(observation)
+    {}
+
+    QCNetworkCacheLookupResult lookup(const QCNetworkCacheRequestKey &key,
+                                      QCNetworkCacheReadMode mode) override
+    {
+        const auto result = QCNetworkMemoryCache::lookup(key, mode);
+        if (m_observation.armed) {
+            ++m_observation.lookups;
+            const auto target = m_observation.destroyTarget;
+            delete target.data();
+        }
+        return result;
+    }
+
+    qint64 maxCacheSize() const override
+    {
+        const auto limit = QCNetworkMemoryCache::maxCacheSize();
+        if (m_observation.armed && m_observation.destroyOnLimit) {
+            ++m_observation.limits;
+            const auto target = m_observation.destroyTarget;
+            delete target.data();
+        }
+        return limit;
+    }
+
+    void insert(const QCNetworkCacheRequestKey &key,
+                const QByteArray &data,
+                const QCNetworkCacheMetadata &metadata) override
+    {
+        if (m_observation.armed) {
+            ++m_observation.inserts;
+        }
+        QCNetworkMemoryCache::insert(key, data, metadata);
+    }
+
+    bool remove(const QCNetworkCacheRequestKey &key) override
+    {
+        if (m_observation.armed) {
+            ++m_observation.removals;
+        }
+        return QCNetworkMemoryCache::remove(key);
+    }
+
+private:
+    StoreLifetimeObservation &m_observation;
+};
+
 } // namespace
 
 class TestQCNetworkCacheIntegration : public QObject
@@ -421,6 +485,14 @@ private Q_SLOTS:
     void testHeadDoesNotCreateBodyEntryAndUpdatesGet(); // HEAD 元数据语义
     void testHeadMismatchInvalidatesCachedEntity_data();
     void testHeadMismatchInvalidatesCachedEntity();
+    void cacheLookupLifetime_data();
+    void cacheLookupLifetime();
+    void cacheStoreLifetime_data();
+    void cacheStoreLifetime();
+    void cachedExecutionOnce_data();
+    void cachedExecutionOnce();
+    void cacheInsertDestroyingReply_data();
+    void cacheInsertDestroyingReply();
     void testDateAgeCanMakeMaxAgeResponseStale();             // freshness 使用 RFC 9111 current-age
     void testAgeInt64MaxIsStaleWithoutOverflow();             // Age 饱和边界
     void testCacheHitUpdatesObservableAgeHeader();            // 命中更新可观测 Age
@@ -1234,13 +1306,244 @@ void TestQCNetworkCacheIntegration::testHeadMismatchInvalidatesCachedEntity()
     fresh->deleteLater();
 }
 
+void TestQCNetworkCacheIntegration::cacheLookupLifetime_data()
+{
+    QTest::addColumn<bool>("factory");
+    QTest::addColumn<bool>("invalidate");
+    QTest::newRow("factory-owner-released") << true << true;
+    QTest::newRow("execution-owner-released") << false << true;
+    QTest::newRow("factory-network-miss") << true << false;
+    QTest::newRow("execution-cache-hit") << false << false;
+}
 
+void TestQCNetworkCacheIntegration::cacheLookupLifetime()
+{
+    QFETCH(bool, factory);
+    QFETCH(bool, invalidate);
+    class ObservedCache final : public QCNetworkMemoryCache
+    {
+    public:
+        QPointer<QObject> owner;
+        int calls = 0;
+        QCNetworkCacheLookupResult lookup(const QCNetworkCacheRequestKey &key,
+                                          QCNetworkCacheReadMode mode) override
+        {
+            ++calls;
+            auto result = QCNetworkMemoryCache::lookup(key, mode);
+            if (owner) {
+                delete owner.data();
+            }
+            return result;
+        }
+    } cache;
+    CacheContractServer server;
+    QVERIFY(server.start());
+    QPointer<QCNetworkAccessManager> manager = new QCNetworkAccessManager(this);
+    manager->setCache(&cache);
+    QCNetworkRequest request(server.url(QStringLiteral("/lookup-lifetime")));
+    request.setCachePolicy(factory ? QCNetworkCachePolicy::PreferCache
+                                   : QCNetworkCachePolicy::OnlyCache);
+    if (factory && invalidate) {
+        cache.owner = manager;
+        QVERIFY(!manager->get(request));
+        QVERIFY(!manager);
+        QCOMPARE(cache.calls, 1);
+        QCOMPARE(server.requestCount(), 0);
+        return;
+    }
+    if (!factory) {
+        QCNetworkCacheMetadata meta;
+        meta.setUrl(request.url());
+        cache.insert(requestKeyFor(request), "abc", meta);
+    }
+    QPointer<QCNetworkReply> reply = manager->get(request);
+    QVERIFY(reply);
+    QSignalSpy ready(reply, &QCNetworkReply::readyRead);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    if (invalidate) {
+        cache.owner = reply;
+        QTRY_VERIFY(!reply);
+        QCOMPARE(ready.size(), 0);
+        QCOMPARE(finished.size(), 0);
+        QCOMPARE(cache.calls, 1);
+    } else {
+        QVERIFY(finished.wait());
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(reply->readAll().value(), factory ? QByteArray("default") : QByteArray("abc"));
+    }
+    QCOMPARE(server.requestCount(), factory ? 1 : 0);
+    delete manager.data();
+}
 
+void TestQCNetworkCacheIntegration::cacheStoreLifetime_data()
+{
+    QTest::addColumn<int>("destroyTarget"); // 0 survives, 1 manager, 2 reply, 3 cache
+    QTest::addColumn<bool>("mismatch");
+    QTest::addColumn<bool>("hit");
+    QTest::addColumn<bool>("get");
+    QTest::newRow("head-owner-remove") << 1 << true << true << false;
+    QTest::newRow("head-owner-insert") << 1 << false << true << false;
+    QTest::newRow("head-reply-remove") << 2 << true << true << false;
+    QTest::newRow("head-reply-insert") << 2 << false << true << false;
+    QTest::newRow("head-cache-remove") << 3 << true << true << false;
+    QTest::newRow("head-cache-insert") << 3 << false << true << false;
+    QTest::newRow("head-surviving-update") << 0 << false << true << false;
+    QTest::newRow("head-surviving-invalidation") << 0 << true << true << false;
+    QTest::newRow("head-cache-miss") << 0 << false << false << false;
+    QTest::newRow("get-owner-limit") << 1 << false << true << true;
+    QTest::newRow("get-reply-limit") << 2 << false << true << true;
+    QTest::newRow("get-cache-limit") << 3 << false << true << true;
+    QTest::newRow("get-surviving-limit") << 0 << false << true << true;
+}
 
+void TestQCNetworkCacheIntegration::cacheStoreLifetime()
+{
+    QFETCH(int, destroyTarget);
+    QFETCH(bool, mismatch);
+    QFETCH(bool, hit);
+    QFETCH(bool, get);
+    const QByteArray etag = mismatch ? "\"v2\"" : "\"v1\"";
+    const HttpScriptServer::Response
+        response{"HTTP/1.1 200 OK\r\nETag: " + etag
+                     + "\r\nContent-Length: 3\r\nCache-Control: max-age=60\r\nX-Head: final\r\n"
+                       "Connection: close\r\n\r\n",
+                 get ? QByteArray("abc") : QByteArray()};
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    StoreLifetimeObservation observation;
+    observation.destroyOnLimit             = get;
+    QPointer<QCNetworkAccessManager> owner = new QCNetworkAccessManager;
+    const auto cleanupOwner                = qScopeGuard([&owner] { delete owner.data(); });
+    QPointer<StoreLifetimeCache> cache     = new StoreLifetimeCache(observation, owner);
+    owner->setCache(cache);
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(QCNetworkCachePolicy::PreferNetwork);
+    const auto key = requestKeyFor(request);
+    if (hit) {
+        QCNetworkCacheMetadata metadata;
+        metadata.setUrl(request.url());
+        metadata.setStatusCode(200);
+        metadata.setRawHeaders({{"ETag", "\"v1\""}, {"Content-Length", "3"}});
+        cache->insert(key, "abc", metadata);
+    }
+    QPointer<QCNetworkReply> reply = get ? owner->get(request) : owner->head(request);
+    QVERIFY(reply);
+    observation.destroyTarget = destroyTarget == 1   ? owner.data()
+                                : destroyTarget == 2 ? static_cast<QObject *>(reply.data())
+                                : destroyTarget == 3 ? static_cast<QObject *>(cache.data())
+                                                     : nullptr;
+    connect(reply, &QCNetworkReply::stateChanged, this, [&observation](ReplyState state) {
+        observation.armed = state == ReplyState::Finished;
+    });
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    QTRY_VERIFY_WITH_TIMEOUT(!reply || finished.size() == 1, 5000);
+    QCOMPARE(server.requests().size(), 1);
+    QCOMPARE(observation.lookups, get ? 0 : 1);
+    QCOMPARE(observation.limits, get ? 1 : 0);
+    QCOMPARE(finished.size(), destroyTarget == 1 || destroyTarget == 2 ? 0 : 1);
+    QCOMPARE(observation.inserts, destroyTarget == 0 && hit && !mismatch ? 1 : 0);
+    QCOMPARE(observation.removals, destroyTarget == 0 && hit && mismatch ? 1 : 0);
+    if (destroyTarget != 0) {
+        QVERIFY(observation.destroyTarget.isNull());
+    } else {
+        const auto entry = cache->QCNetworkMemoryCache::lookup(key,
+                                                               QCNetworkCacheReadMode::AllowStale);
+        QCOMPARE(entry.hit(), hit && !mismatch);
+        if (entry.hit()) {
+            QCOMPARE(entry.body(), QByteArray("abc"));
+            QCOMPARE(entry.metadata().headers().value("x-head"), QByteArray("final"));
+        }
+    }
+}
 
+void TestQCNetworkCacheIntegration::cachedExecutionOnce_data()
+{
+    QTest::addColumn<bool>("explicitExecute");
+    QTest::addColumn<bool>("cancel");
+    QTest::newRow("queued") << false << false;
+    QTest::newRow("explicit-and-queued") << true << false;
+    QTest::newRow("cancel-pending-replay") << true << true;
+}
 
+void TestQCNetworkCacheIntegration::cachedExecutionOnce()
+{
+    QFETCH(bool, explicitExecute);
+    QFETCH(bool, cancel);
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(QUrl(QStringLiteral("http://localhost/replay")));
+    request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    QCNetworkCacheMetadata meta;
+    meta.setUrl(request.url());
+    m_cache->insert(requestKeyFor(request), "abc", meta);
+    auto *reply = m_manager->get(request);
+    QVERIFY(reply);
+    QSignalSpy ready(reply, &QCNetworkReply::readyRead);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    if (explicitExecute) {
+        reply->execute();
+    }
+    if (cancel) {
+        reply->cancel();
+    }
+    QTRY_COMPARE(finished.size(), 1);
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(ready.size(), cancel ? 0 : 1);
+    if (!cancel) {
+        QCOMPARE(reply->readAll().value(), QByteArray("abc"));
+    }
+}
 
+void TestQCNetworkCacheIntegration::cacheInsertDestroyingReply_data()
+{
+    QTest::addColumn<bool>("destroyInInsert");
+    QTest::newRow("destroy-reply") << true;
+    QTest::newRow("surviving-reply") << false;
+}
 
+void TestQCNetworkCacheIntegration::cacheInsertDestroyingReply()
+{
+    QFETCH(bool, destroyInInsert);
+    class NotifyingCache final : public QCNetworkMemoryCache
+    {
+    public:
+        QPointer<QCNetworkReply> target;
+        int inserts = 0;
+        void insert(const QCNetworkCacheRequestKey &key,
+                    const QByteArray &data,
+                    const QCNetworkCacheMetadata &meta) override
+        {
+            QCNetworkMemoryCache::insert(key, data, meta);
+            ++inserts;
+            if (target) {
+                delete target.data(); // 同步通知中销毁正在完成的 reply。
+            }
+        }
+    } cache;
+    CacheContractServer server;
+    QVERIFY(server.start());
+    m_manager->setCache(&cache);
+    const QUrl url = server.url(QStringLiteral("/insert-destroys-reply"));
+    QCNetworkRequest request(url);
+    request.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    auto *reply = m_manager->get(request);
+    const QPointer<QCNetworkReply> safeReply(reply);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    cache.target = destroyInInsert ? reply : nullptr;
+    if (destroyInInsert) {
+        QTRY_VERIFY_WITH_TIMEOUT(safeReply.isNull(), 5000);
+    } else {
+        QVERIFY(waitForFinished(reply));
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        reply->deleteLater();
+    }
+    QCOMPARE(cache.inserts, 1);
+    QCOMPARE(finished.count(), destroyInInsert ? 0 : 1);
+    const auto cached = cache.lookup(requestKeyFor(url), QCNetworkCacheReadMode::AllowStale);
+    QVERIFY(cached.hit());
+    QCOMPARE(cached.body(), QByteArrayLiteral("default"));
+    QCOMPARE(server.requestCount(), 1);
+}
 
 void TestQCNetworkCacheIntegration::testDateAgeCanMakeMaxAgeResponseStale()
 {

@@ -31,7 +31,7 @@ bool headMetadataMatchesCachedEntity(const QMap<QByteArray, QByteArray> &cached,
 
 } // namespace
 
-void QCReplyCache::storeGet(QCNetworkCache *cache,
+void QCReplyCache::storeGet(const ReplyCacheStoreGuard &guard,
                             const QCNetworkCacheRequestKey &key,
                             const ReplyCacheStoreFacts &facts) const
 {
@@ -40,8 +40,8 @@ void QCReplyCache::storeGet(QCNetworkCache *cache,
         || (key.hasAuthenticationContext() && key.cachePartitionKey().isEmpty())) {
         return;
     }
-    const auto limit = cache->maxCacheSize();
-    if (facts.candidate.size() > limit) {
+    const auto limit = guard.cache->maxCacheSize();
+    if (!guard.isAlive() || facts.candidate.size() > limit) {
         return;
     }
     const auto headers = revalidated ? revalidated->rawHeaders() : facts.rawHeaders;
@@ -54,10 +54,10 @@ void QCReplyCache::storeGet(QCNetworkCache *cache,
                                                            headers,
                                                            facts.timing->responseDelayMs,
                                                            facts.timing->responseTime);
-    cache->insert(key, facts.candidate, metadata);
+    guard.cache->insert(key, facts.candidate, metadata);
 }
 
-void QCReplyCache::updateGetFromHead(QCNetworkCache *cache,
+void QCReplyCache::updateGetFromHead(const ReplyCacheStoreGuard &guard,
                                      const QCNetworkCacheRequestKey &key,
                                      const ReplyCacheStoreFacts &facts) const
 {
@@ -68,19 +68,19 @@ void QCReplyCache::updateGetFromHead(QCNetworkCache *cache,
     if (m_revalidatedMetadata) {
         const auto metadata = *m_revalidatedMetadata;
         if (responseHeadersAreCacheable(metadata.rawHeaders())) {
-            cache->insert(key, m_staleEntry.body(), metadata);
+            guard.cache->insert(key, m_staleEntry.body(), metadata);
         }
         return;
     }
     auto existing = m_staleEntry;
     if (!existing.hit()) {
-        existing = cache->lookup(key, QCNetworkCacheReadMode::AllowStale);
+        existing = guard.cache->lookup(key, QCNetworkCacheReadMode::AllowStale);
     }
-    if (!existing.hit()) {
+    if (!guard.isAlive() || !existing.hit()) {
         return;
     }
     if (!headMetadataMatchesCachedEntity(existing.metadata().headers(), facts.rawHeaders)) {
-        if (!cache->remove(key)) {
+        if (!guard.cache->remove(key)) {
             qWarning("QCurl: HEAD cache invalidation failed");
         }
         return;
@@ -96,16 +96,16 @@ void QCReplyCache::updateGetFromHead(QCNetworkCache *cache,
                                              merged,
                                              facts.timing->responseDelayMs,
                                              facts.timing->responseTime);
-    cache->insert(key, existing.body(), metadata);
+    guard.cache->insert(key, existing.body(), metadata);
 }
 
 void QCReplyCache::store(const QCNetworkRequest &request,
                          HttpMethod method,
                          bool managerUsesCookies,
-                         QCNetworkCache *cache,
+                         const ReplyCacheStoreGuard &guard,
                          const ReplyCacheStoreFacts &facts) const
 {
-    if (!cache || facts.error != NetworkError::NoError
+    if (!guard.isAlive() || facts.error != NetworkError::NoError
         || request.cachePolicy() == QCNetworkCachePolicy::OnlyNetwork
         || requestForbidsCacheStorage(request)) {
         return;
@@ -118,9 +118,9 @@ void QCReplyCache::store(const QCNetworkRequest &request,
     }
     const auto key = requestKey(request, method, managerUsesCookies);
     if (method == HttpMethod::Get) {
-        storeGet(cache, key, facts);
+        storeGet(guard, key, facts);
     } else if (method == HttpMethod::Head) {
-        updateGetFromHead(cache, key, facts);
+        updateGetFromHead(guard, key, facts);
     }
 }
 

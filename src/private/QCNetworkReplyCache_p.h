@@ -11,6 +11,7 @@
 #include "QCNetworkRequest.h"
 #include "private/QCNetworkReplyResponse_p.h"
 
+#include <QPointer>
 
 #include <optional>
 
@@ -40,6 +41,16 @@ struct ReplyCacheNetworkFacts
     qint64 downloadedBytes        = 0;
     qint64 availableBytes         = 0;
     qint64 retainedCandidateBytes = 0;
+};
+
+/** @brief 外部缓存回调前捕获的弱观察，任一对象失效即结束该次存储。 */
+struct ReplyCacheStoreGuard
+{
+    QPointer<QCNetworkCache> cache;
+    QPointer<QObject> reply;
+    QPointer<QObject> manager;
+
+    [[nodiscard]] bool isAlive() const { return cache && reply && manager; }
 };
 
 /** @brief 终态存储检查点的响应、候选完整性与耗时。 */
@@ -87,17 +98,17 @@ public:
     void store(const QCNetworkRequest &request,
                HttpMethod method,
                bool managerUsesCookies,
-               QCNetworkCache *cache,
+               const ReplyCacheStoreGuard &guard,
                const ReplyCacheStoreFacts &facts) const;
 
 private:
     [[nodiscard]] QCNetworkCacheRequestKey requestKey(const QCNetworkRequest &request,
                                                       HttpMethod method,
                                                       bool managerUsesCookies) const;
-    void storeGet(QCNetworkCache *cache,
+    void storeGet(const ReplyCacheStoreGuard &guard,
                   const QCNetworkCacheRequestKey &key,
                   const ReplyCacheStoreFacts &facts) const;
-    void updateGetFromHead(QCNetworkCache *cache,
+    void updateGetFromHead(const ReplyCacheStoreGuard &guard,
                            const QCNetworkCacheRequestKey &key,
                            const ReplyCacheStoreFacts &facts) const;
 
