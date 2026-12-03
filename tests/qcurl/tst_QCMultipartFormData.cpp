@@ -13,8 +13,13 @@
 #include <QBuffer>
 #include <QCMultipartFormData.h>
 #include <QFile>
+#include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtTest/QtTest>
+
+#include <atomic>
+#include <future>
 
 using namespace QCurl;
 
@@ -54,6 +59,10 @@ private Q_SLOTS:
     void testContentType();
     void testBoundary();
     void testCustomBoundary();
+    void concurrentCopies();
+    void boundaryGrammar_data();
+    void boundaryGrammar();
+    void fileReadFailureIsTransactional();
     void testSize();
 
     // ========== 边界情况测试 ==========
@@ -85,6 +94,86 @@ void TestQCMultipartFormData::cleanupTestCase()
 // ============================================================================
 // 基础功能测试
 // ============================================================================
+
+void TestQCMultipartFormData::concurrentCopies()
+{
+    QCMultipartFormData original;
+    original.addTextField("name", "value");
+    original.addFileField("file",
+                          "payload.bin",
+                          QByteArray(65536, 'p'),
+                          QStringLiteral("application/octet-stream"));
+    QCMultipartFormData copy = original;
+    std::atomic<int> ready{0};
+    auto encode = [&ready](const QCMultipartFormData &value) {
+        ++ready;
+        while (ready.load() != 2)
+            std::this_thread::yield();
+        QByteArray result;
+        for (int i = 0; i < 100; ++i)
+            result = value.toByteArray();
+        return result;
+    };
+    auto first  = std::async(std::launch::async, [&] { return encode(original); });
+    auto second = std::async(std::launch::async, [&] { return encode(copy); });
+    QCOMPARE(first.get(), second.get());
+    const auto saved = original.toByteArray();
+    QVERIFY(saved.contains(QByteArray(65536, 'p')));
+    copy.addTextField("other", "changed");
+    QCOMPARE(original.toByteArray(), saved);
+    QVERIFY(copy.toByteArray().contains("changed"));
+}
+
+void TestQCMultipartFormData::boundaryGrammar_data()
+{
+    QTest::addColumn<QString>("boundary");
+    QTest::addColumn<bool>("valid");
+    QTest::addColumn<bool>("quoted");
+    QTest::newRow("parameter-injection") << QString("abc;foo=bar") << false << false;
+    QTest::newRow("too-long") << QString(71, 'a') << false << false;
+    QTest::newRow("maximum") << QString(70, 'a') << true << false;
+    QTest::newRow("quoted") << QString("abc:def") << true << true;
+    QTest::newRow("non-ascii") << QString::fromUtf8("边界") << false << false;
+    QTest::newRow("space") << QString("abc def") << false << false;
+}
+
+void TestQCMultipartFormData::boundaryGrammar()
+{
+    QFETCH(QString, boundary);
+    QFETCH(bool, valid);
+    QFETCH(bool, quoted);
+    QCMultipartFormData form;
+    const auto previous = form.boundary();
+    QCOMPARE(form.setBoundary(boundary), valid);
+    QCOMPARE(form.boundary(), valid ? boundary : previous);
+    if (valid) {
+        const auto parameter = form.contentType().section("boundary=", 1);
+        QCOMPARE(parameter, quoted ? '"' + boundary + '"' : boundary);
+        QCOMPARE(form.toByteArray(), "--" + boundary.toLatin1() + "--\r\n");
+    }
+}
+
+void TestQCMultipartFormData::fileReadFailureIsTransactional()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QCMultipartFormData form;
+    form.addTextField("existing", "value");
+    const auto before = form.toByteArray();
+    QVERIFY(!form.addFileField("directory", dir.path()));
+    QCOMPARE(form.toByteArray(), before);
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    QVERIFY(form.addFileField("empty", file.fileName()));
+    QCOMPARE(form.fieldCount(), 2);
+    QCOMPARE(file.write("partial"), 7);
+    QVERIFY(file.flush());
+    const auto withEmpty = form.toByteArray();
+    qputenv("QCURL_TEST_MULTIPART_READ_FAILURE", "1");
+    const auto reset = qScopeGuard([] { qunsetenv("QCURL_TEST_MULTIPART_READ_FAILURE"); });
+    QVERIFY(!form.addFileField("partial", file.fileName()));
+    QCOMPARE(form.toByteArray(), withEmpty);
+}
 
 void TestQCMultipartFormData::testConstructor()
 {
@@ -346,7 +435,7 @@ void TestQCMultipartFormData::testSizeMatchesEncodedBodyForFileSnapshotFields()
     QCMultipartFormData form;
     QVERIFY(form.addFileField("payload", tempPath, "application/octet-stream"));
 
-    const qint64 size = form.size();
+    const qint64 size        = form.size();
     const QByteArray encoded = form.toByteArray();
     QCOMPARE(size, encoded.size());
     QVERIFY(encoded.contains("filename=\"sized.bin\""));

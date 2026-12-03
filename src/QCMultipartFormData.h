@@ -25,7 +25,7 @@ class QCMultipartFormDataData;
  * @brief Multipart/form-data 编码器
  *
  * 用于构建 multipart/form-data 格式的 HTTP 请求体，常用于文件上传。
- * 该值类型采用隐式共享；修改字段或 boundary 后会使编码缓存失效。
+ * 该值类型采用隐式共享。序列化在调用内构造结果，支持不同值副本并发编码。
  *
  * @par 使用示例：
  * @code
@@ -81,7 +81,7 @@ public:
      * @param mimeType MIME 类型（如 "image/jpeg", "application/pdf"）
      *                 如果为空，将尝试自动检测
      *
-     * @return 如果文件存在且可读返回 true，否则返回 false
+     * @return 完整读取文件并追加字段时返回 true。打开或读取失败返回 false，表单保持原值。
      *
      * @par 示例：
      * @code
@@ -151,10 +151,8 @@ public:
      * @param boundary boundary 字符串（不包含前导 "--"）
      * @return 设置成功返回 true；参数非法返回 false（保持原 boundary 不变）
      *
-     * @note 约束（最小必要校验）：
-     * - 不允许为空
-     * - 不允许包含 CR/LF 或空白字符（否则会破坏 Content-Type 头格式）
-     * - 长度不超过 70（RFC 2046 建议上限）
+     * @note 接受 1–70 个 ASCII 字符，包括字母、数字和 `'()+_,-./:=?`。
+     *       空白及其他字符被拒绝。需要引号的合法值由 contentType() 自动引用。
      */
     [[nodiscard]] bool setBoundary(const QString &boundary);
 

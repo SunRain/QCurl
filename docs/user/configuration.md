@@ -106,6 +106,8 @@ request.setRawHeader(QCurl::httpheaders::kContentType, body.contentType());
 auto *uploadReply = manager.post(request, body.data());
 ```
 
+`QCMultipartFormData` 的不同值副本可并发编码，每次序列化构造独立结果。文件路径入口须完整读入才追加字段，读取失败保留原表单。自定义 boundary 接受 1–70 个合法 ASCII MIME 字符，`contentType()` 自动为需要引用的值加引号。
+
 内存 builder 也可添加文件字段；大文件改用上述借用设备或单文件 streaming body，
 不要把整个文件装入内存。reply 的连接、读取和释放沿用 Quickstart。
 

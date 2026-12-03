@@ -92,15 +92,12 @@ QByteArray encodeFileField(const QString &boundary, const QCMultipartField &fiel
 
 } // namespace
 
-/// Multipart 表单的共享存储，支持值类型拷贝和编码缓存。
+/// Multipart 表单的共享字段存储，序列化只读取当前值快照。
 class QCMultipartFormDataData : public QSharedData
 {
 public:
     QString boundary = generateBoundary();
     QList<QCMultipartField> fields;
-    // toByteArray() 可重复调用，dirty 表示字段或 boundary 已改变。
-    mutable QByteArray cachedData;
-    mutable bool dirty = true;
 };
 
 QCMultipartFormData::QCMultipartFormData()
@@ -117,7 +114,6 @@ QCMultipartFormData &QCMultipartFormData::operator=(const QCMultipartFormData &o
 
 QCMultipartFormData &QCMultipartFormData::operator=(QCMultipartFormData &&other) noexcept = default;
 
-
 void QCMultipartFormData::addTextField(const QString &name, const QString &value)
 {
     QCMultipartField field;
@@ -126,7 +122,6 @@ void QCMultipartFormData::addTextField(const QString &name, const QString &value
     field.isFile = false;
 
     d->fields.append(field);
-    d->dirty = true;
 }
 
 bool QCMultipartFormData::addFileField(const QString &fieldName,
@@ -145,7 +140,18 @@ bool QCMultipartFormData::addFileField(const QString &fieldName,
         return false;
     }
 
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    if (qEnvironmentVariableIsSet("QCURL_TEST_MULTIPART_READ_FAILURE")) {
+        static_cast<void>(file.read(1));
+        qWarning("QCMultipartFormData: injected partial file read failure");
+        return false;
+    }
+#endif
     QByteArray fileData = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        qWarning() << "QCMultipartFormData: Cannot read file:" << file.errorString();
+        return false;
+    }
     file.close();
 
     QString actualMimeType = mimeType;
@@ -170,15 +176,10 @@ void QCMultipartFormData::addFileField(const QString &fieldName,
     field.isFile   = true;
 
     d->fields.append(field);
-    d->dirty = true;
 }
 
 QByteArray QCMultipartFormData::toByteArray() const
 {
-    if (!d->dirty && !d->cachedData.isEmpty()) {
-        return d->cachedData;
-    }
-
     QByteArray result;
 
     for (const QCMultipartField &field : d->fields) {
@@ -191,15 +192,19 @@ QByteArray QCMultipartFormData::toByteArray() const
 
     result.append("--" + d->boundary.toUtf8() + "--\r\n");
 
-    d->cachedData = result;
-    d->dirty      = false;
-
     return result;
 }
 
 QString QCMultipartFormData::contentType() const
 {
-    return QStringLiteral("multipart/form-data; boundary=%1").arg(d->boundary);
+    QString parameter = d->boundary;
+    if (parameter.contains(QLatin1Char('(')) || parameter.contains(QLatin1Char(')'))
+        || parameter.contains(QLatin1Char(',')) || parameter.contains(QLatin1Char('/'))
+        || parameter.contains(QLatin1Char(':')) || parameter.contains(QLatin1Char('='))
+        || parameter.contains(QLatin1Char('?'))) {
+        parameter = QLatin1Char('"') + parameter + QLatin1Char('"');
+    }
+    return QStringLiteral("multipart/form-data; boundary=%1").arg(parameter);
 }
 
 QString QCMultipartFormData::boundary() const
@@ -226,13 +231,17 @@ bool QCMultipartFormData::setBoundary(const QString &boundary)
         return false;
     }
 
-    if (boundary == d->boundary) {
-        return true;
+    const QString punctuation = QStringLiteral("'()+_,-./:=?");
+    for (const auto character : boundary) {
+        const auto code         = character.unicode();
+        const bool alphanumeric = (code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z')
+                                  || (code >= '0' && code <= '9');
+        if (!alphanumeric && !punctuation.contains(character)) {
+            qWarning("QCMultipartFormData: invalid boundary character");
+            return false;
+        }
     }
-
     d->boundary = boundary;
-    d->cachedData.clear();
-    d->dirty = true;
     return true;
 }
 
@@ -249,8 +258,6 @@ int QCMultipartFormData::fieldCount() const
 void QCMultipartFormData::clear()
 {
     d->fields.clear();
-    d->cachedData.clear();
-    d->dirty = true;
 }
 
 } // namespace QCurl
