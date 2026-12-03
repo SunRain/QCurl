@@ -222,7 +222,7 @@ bool QCCurlMultiTransferRecord::bindCallbacks(QString *errorMessage)
 
     // detach 为 cleanup 禁用 progress；每次 admission 必须在回调绑定后重新启用。
     return setOption(QCURL_CURL_OPTION(CURLOPT_NOPROGRESS), Internal::CurlOptions::kDisabled)
-           && bindReceiveIdleCallback(errorMessage) && bindPrivate(errorMessage);
+           && bindPrerequisiteCallback(errorMessage) && bindPrivate(errorMessage);
 }
 
 bool QCCurlMultiTransferRecord::unbindCallbacks(QString *errorMessage)

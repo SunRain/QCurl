@@ -23,6 +23,7 @@
 #include "private/QCNetworkReplyFlowControl_p.h"
 #include "qcnetwork_managed_reply_wait_helper.h"
 #include "qcnetwork_mock_test_support.h"
+#include "qcurl_http_script_server.h"
 #include "test_httpbin_env.h"
 #include "test_wait_utils.h"
 
@@ -99,6 +100,8 @@ private Q_SLOTS:
     void testPauseFlowControlOwnerThreadContract();
     void testPauseNativeTransactions_data();
     void testPauseNativeTransactions();
+    void testResumeReadyReadCanPauseAgain_data();
+    void testResumeReadyReadCanPauseAgain();
     void testWaitedAsyncPauseResumeNoOp();
     void testAsyncTransferPauseResumeCrossThread();
     void testAsyncDownloadBackpressure();
@@ -1468,11 +1471,11 @@ void TestQCNetworkReply::testPauseFlowControlOwnerThreadContract()
     QCOMPARE(foreignCalls, 0);
     QCOMPARE(ownerCalls, 0);
     QTRY_COMPARE(reply->state(), ReplyState::Paused);
-    QCOMPARE(ownerCalls, 1);
+    QCOMPARE(ownerCalls, 0); // Mock has no active native transport.
     std::thread resume([reply]() { reply->resumeTransport(); });
     resume.join();
     QTRY_COMPARE(reply->state(), ReplyState::Running);
-    QCOMPARE(ownerCalls, 2);
+    QCOMPARE(ownerCalls, 0);
     QVERIFY(!wrongOwner);
     reply->cancel();
 }
@@ -1534,6 +1537,61 @@ void TestQCNetworkReply::testPauseNativeTransactions()
     QVERIFY(!result.backpressureChanged);
     QVERIFY(!result.uploadPauseChanged);
     QVERIFY(!result.wake);
+}
+
+void TestQCNetworkReply::testResumeReadyReadCanPauseAgain_data()
+{
+    QTest::addColumn<bool>("cancelOnResume");
+    QTest::newRow("pause") << false;
+    QTest::newRow("cancel") << true;
+}
+
+void TestQCNetworkReply::testResumeReadyReadCanPauseAgain()
+{
+    QFETCH(bool, cancelOnResume);
+    const QByteArray payload(256 * 1024, 'p');
+    HttpScriptServer server({HttpScriptServer::response(200, payload)});
+    QVERIFY(server.start());
+    auto *reply = m_manager->get(QCNetworkRequest(server.url()));
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    int readyCount = 0;
+    bool inResume  = false;
+    bool reentered = false;
+    QByteArray received;
+    QObject callbackContext;
+    connect(reply, &QCNetworkReply::readyRead, &callbackContext, [&] {
+        ++readyCount;
+        received += reply->readAll().value_or(QByteArray());
+        if (readyCount == 1) {
+            reply->pauseTransport(PauseMode::Recv);
+        } else if (readyCount == 2) {
+            reentered = inResume;
+            if (cancelOnResume) {
+                reply->cancel();
+            } else {
+                reply->pauseTransport(PauseMode::Recv);
+            }
+        }
+    });
+    QTRY_COMPARE_WITH_TIMEOUT(reply->state(), ReplyState::Paused, 2000);
+    QTest::qWait(50);
+    QCOMPARE(readyCount, 1);
+    inResume = true;
+    reply->resumeTransport();
+    inResume = false;
+    QVERIFY(reentered);
+    QCOMPARE(readyCount, 2);
+    QCOMPARE(reply->state(), cancelOnResume ? ReplyState::Cancelled : ReplyState::Paused);
+    QTest::qWait(50);
+    QCOMPARE(readyCount, 2);
+    if (!cancelOnResume) {
+        reply->resumeTransport();
+        QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 3000);
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(received, payload);
+    }
+    QCOMPARE(done.size(), 1);
+    reply->deleteLater();
 }
 
 void TestQCNetworkReply::testWaitedAsyncPauseResumeNoOp()

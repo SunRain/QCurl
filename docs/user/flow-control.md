@@ -38,7 +38,8 @@
   - `Running → Paused`（pause）
   - `Paused → Running`（resume）
   - 其他状态/重复调用为幂等 no-op
-- `resumeTransport()` 成功后继续推进同一次传输，不只是把可见状态改回 Running。
+- `resumeTransport()` 推进同一次传输。原生恢复可同步触发 `readyRead`，其中再次暂停会保留 `Paused`，取消会保留取消终态。
+- 上传 source 的同步 `readyRead` 在原生 read callback 返回后恢复发送，恢复动作只作用于发出通知的同一次尝试。
 
 ### 2.3 backpressure 是 soft limit（高水位线），允许有界超限
 

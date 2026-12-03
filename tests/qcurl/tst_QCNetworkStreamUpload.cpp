@@ -277,6 +277,37 @@ private:
     int m_pos = 0;
 };
 
+class WaitingUploadDevice final : public QIODevice
+{
+public:
+    WaitingUploadDevice() { open(QIODevice::ReadOnly); }
+    bool isSequential() const override { return true; }
+    bool atEnd() const override { return m_complete && bytesAvailable() == 0; }
+    qint64 bytesAvailable() const override { return m_data.size() + QIODevice::bytesAvailable(); }
+    void supply(const QByteArray &data)
+    {
+        m_data += data;
+        m_complete = true;
+        Q_EMIT readyRead();
+    }
+    int reads = 0;
+
+protected:
+    qint64 readData(char *data, qint64 maximum) override
+    {
+        ++reads;
+        const auto count = qMin(maximum, qint64(m_data.size()));
+        memcpy(data, m_data.constData(), size_t(count));
+        m_data.remove(0, count);
+        return count;
+    }
+    qint64 writeData(const char *, qint64) override { return -1; }
+
+private:
+    QByteArray m_data;
+    bool m_complete = false;
+};
+
 class ReadFailUploadDevice final : public QIODevice
 {
     Q_OBJECT
@@ -438,7 +469,63 @@ private Q_SLOTS:
     void testUploadDeviceDestroyedDuringTransferFails();
     void testUploadDeviceReadFailureFails();
     void testCancelStopsFurtherDeviceReads();
+    void testSourceReadyWhileAnnouncingPause_data();
+    void testSourceReadyWhileAnnouncingPause();
 };
+
+void TestQCNetworkStreamUpload::testSourceReadyWhileAnnouncingPause_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::newRow("synchronous") << 0;
+    QTest::newRow("queued") << 1;
+    QTest::newRow("cancel-before-resume") << 2;
+}
+
+void TestQCNetworkStreamUpload::testSourceReadyWhileAnnouncingPause()
+{
+    QFETCH(int, mode);
+    UploadEchoServer server;
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    WaitingUploadDevice source;
+    const QByteArray payload(32768, 'w');
+    QCNetworkRequest request(server.url("/echo_put"));
+    request.setFollowLocation(false);
+    request.setTimeout(std::chrono::milliseconds(1500));
+    auto *reply       = manager.put(request, &source, payload.size());
+    int paused        = 0;
+    int readsOnCancel = -1;
+    QObject callbackContext;
+    connect(reply, &QCNetworkReply::uploadSendPausedChanged, &callbackContext, [&](bool active) {
+        if (!active) {
+            return;
+        }
+        ++paused;
+        if (mode == 1) {
+            QTimer::singleShot(0, &callbackContext, [&] { source.supply(payload); });
+        } else {
+            source.supply(payload);
+            if (mode == 2) {
+                reply->cancel();
+                readsOnCancel = source.reads;
+            }
+        }
+    });
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait(3000));
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(paused, 1);
+    if (mode == 2) {
+        QCOMPARE(reply->error(), NetworkError::OperationCancelled);
+        QTest::qWait(30);
+        QCOMPARE(source.reads, readsOnCancel);
+    } else {
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(server.body(), payload);
+        QCOMPARE(reply->readAll().value(), payload);
+    }
+    reply->deleteLater();
+}
 
 void TestQCNetworkStreamUpload::testSeekablePutEchoAndOwnershipPreserved()
 {

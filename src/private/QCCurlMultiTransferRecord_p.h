@@ -86,7 +86,7 @@ public:
         CURL *handle, curl_infotype type, char *data, size_t size, void *userdata);
 
 private:
-    [[nodiscard]] bool bindReceiveIdleCallback(QString *errorMessage);
+    [[nodiscard]] bool bindPrerequisiteCallback(QString *errorMessage);
     std::optional<QCCurlHandleManager> m_handle;
     std::shared_ptr<QCCurlMultiDomain> m_domain;
     quintptr m_token = 0;

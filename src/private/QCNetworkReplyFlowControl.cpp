@@ -79,7 +79,8 @@ ReplyFlowChange QCReplyFlowControl::pauseUser(CURL *handle, PauseMode mode, bool
     const int previous  = m_userMask;
     const int requested = modeMask(mode);
     m_userMask          = requested;
-    if (inCallback && requested == CURLPAUSE_RECV) {
+    // Detached attempts and pre-admission state changes only update user intent.
+    if (!handle || (inCallback && requested == CURLPAUSE_RECV)) {
         return {};
     }
     auto change = apply(handle, desiredMask());
@@ -93,20 +94,50 @@ ReplyFlowChange QCReplyFlowControl::resumeUser(CURL *handle)
 {
     const int previous = m_userMask;
     m_userMask         = 0;
-    auto change        = apply(handle, desiredMask());
+    if (!handle) {
+        return {};
+    }
+    m_resumingUser = true;
+    auto change    = apply(handle, desiredMask());
+    m_resumingUser = false;
     if (!change.accepted && m_userMask == 0) {
         m_userMask = previous;
     }
     return change;
 }
 
+ReplyFlowChange QCReplyFlowControl::applyBeforeRequest(CURL *handle)
+{
+    // Inline bodies bypass the read callback. Commit Send before HTTP sends any body.
+    // Recv-only intent is committed by the first body callback instead.
+    return (m_userMask & CURLPAUSE_SEND) ? apply(handle, desiredMask()) : ReplyFlowChange{};
+}
+
+bool QCReplyFlowControl::pauseReadIfRequested()
+{
+    if (!(m_userMask & CURLPAUSE_SEND)) {
+        return false;
+    }
+    m_appliedMask |= CURLPAUSE_SEND;
+    return true;
+}
+
 bool QCReplyFlowControl::pauseWriteIfRequested()
 {
-    if ((m_userMask & CURLPAUSE_RECV) && !(m_appliedMask & CURLPAUSE_RECV)) {
+    if (m_userMask & CURLPAUSE_RECV) {
         m_appliedMask |= CURLPAUSE_RECV;
         return true;
     }
     return false;
+}
+
+void QCReplyFlowControl::resetForRetry()
+{
+    // 新传输重新提交原生暂停。调用者的显式暂停意图跨 attempt 保留。
+    m_internalMask       = 0;
+    m_appliedMask        = 0;
+    m_backpressureActive = false;
+    m_uploadSendPaused   = false;
 }
 
 void QCReplyFlowControl::observeBufferedBytes(qint64 bytes)

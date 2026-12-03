@@ -159,7 +159,9 @@ public:
      * @brief 传输级暂停（仅 Async 生效）
      *
      * 语义：
-     * - 仅允许 `Running → Paused`（幂等）
+     * - 从 Running 进入 Paused；已暂停时重复调用不改变模式
+     * - Recv 只暂停响应体交付，Send 只暂停上传正文，All 暂停两者
+     * - 用户暂停方向跨获准重试保留；新 attempt 仍为 Paused，首次对应 I/O 前生效
      * - 跨线程调用会自动 marshal 到 reply 线程
      * - 不影响调度层（不会取消、移除活动传输或出队）
      */
@@ -169,8 +171,11 @@ public:
      * @brief 传输级恢复（仅 Async 生效）
      *
      * 语义：
-     * - 仅允许 `Paused → Running`（幂等）
-     * - 成功恢复后会触发一次 multi wakeup，以推进传输
+     * - 清除用户暂停意图；内部背压和上传源等待仍独立生效
+     * - 重试退避期间可恢复；此时不操作已结束的原生 attempt，下一轮以 Running 启动
+     * - 活动传输恢复失败时保留用户暂停；成功后唤醒 multi
+     * - 原生恢复可能同步发出 readyRead；其中再次 pause/cancel 的最新操作优先
+     * - 非 Paused 状态或终态调用无效
      */
     void resumeTransport();
 

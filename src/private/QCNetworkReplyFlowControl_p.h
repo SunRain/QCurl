@@ -36,8 +36,11 @@ public:
 
     [[nodiscard]] ReplyFlowChange pauseUser(CURL *handle, PauseMode mode, bool inCallback);
     [[nodiscard]] ReplyFlowChange resumeUser(CURL *handle);
+    [[nodiscard]] ReplyFlowChange applyBeforeRequest(CURL *handle);
+    [[nodiscard]] bool pauseReadIfRequested();
     [[nodiscard]] bool pauseWriteIfRequested();
     void observeBufferedBytes(qint64 bytes);
+    void resetForRetry();
     [[nodiscard]] ReplyFlowChange afterReadyRead(CURL *handle, qint64 bytes, bool terminal);
     [[nodiscard]] ReplyFlowChange resumeAfterRead(CURL *handle, qint64 bytes, bool terminal);
     [[nodiscard]] bool sourceWait();
@@ -49,6 +52,8 @@ public:
 
     [[nodiscard]] int desiredMask() const noexcept { return m_userMask | m_internalMask; }
     [[nodiscard]] int appliedMask() const noexcept { return m_appliedMask; }
+    [[nodiscard]] bool userPaused() const noexcept { return m_userMask != 0; }
+    [[nodiscard]] bool resumingUser() const noexcept { return m_resumingUser; }
     [[nodiscard]] bool recvResumePending() const noexcept;
     [[nodiscard]] bool backpressureActive() const noexcept { return m_backpressureActive; }
     [[nodiscard]] bool uploadSendPaused() const noexcept;
@@ -66,12 +71,13 @@ private:
     qint64 m_limit            = 0;
     qint64 m_resume           = 0;
     qint64 m_peak             = 0;
+    bool m_resumingUser       = false;
     bool m_backpressureActive = false;
     bool m_uploadSendPaused   = false;
 };
 
-#ifdef QCURL_ENABLE_TEST_HOOKS
-/// 仅 TestInternals 使用的原生 pause 观测/失败注入，不保存到生产 flow 对象。
+#if defined(QCURL_ENABLE_TEST_HOOKS) || defined(QT_TESTLIB_LIB)
+/// 非安装的测试入口，仅 QCurlTestInternals 提供定义。回调在 owner thread 内执行。
 using ReplyPauseTestHook = CURLcode (*)(CURL *, int);
 void setReplyPauseTestHook(ReplyPauseTestHook hook);
 #endif

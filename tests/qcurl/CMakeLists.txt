@@ -231,6 +231,7 @@ add_qcurl_test_with_preflight(
     REQUIRE_LOCAL_PORT
     SOURCES
     tst_QCNetworkReply.cpp
+    qcurl_http_script_server.h
 )
 target_compile_definitions(tst_QCNetworkReply PRIVATE QCURL_ENABLE_TEST_HOOKS)
 add_qcurl_test_with_preflight(

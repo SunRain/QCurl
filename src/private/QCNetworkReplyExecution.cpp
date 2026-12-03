@@ -53,7 +53,9 @@ void Internal::QCNetworkReplyExecution::run(QCNetworkReply *reply)
 
     d->transferState->trace.beginNetworkAttempt();
 
-    if (d->setState(ReplyState::Running) == SignalEmissionResult::Destroyed) {
+    const auto initialState = d->transferState->flow.userPaused() ? ReplyState::Paused
+                                                                  : ReplyState::Running;
+    if (d->setState(initialState) == SignalEmissionResult::Destroyed) {
         return;
     }
     qDebug() << "QCNetworkReply::execute: Started async request for"

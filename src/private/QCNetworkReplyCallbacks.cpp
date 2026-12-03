@@ -73,6 +73,9 @@ size_t writeAsyncReplyBody(QCNetworkReplyTransferState *state,
     if (readyReadResult == SignalEmissionResult::Destroyed) {
         return 0;
     }
+    if (state->lifecycle.isTerminal()) {
+        return totalSize;
+    }
     if (activateBackpressureIfNeeded(state, observer, handle) == SignalEmissionResult::Destroyed) {
         return 0;
     }
@@ -92,6 +95,9 @@ SignalEmissionResult emitAsyncProgress(QCNetworkReplyTransferState *state,
         return SignalEmissionResult::Destroyed;
     }
 
+    if (state->lifecycle.isTerminal()) {
+        return SignalEmissionResult::Alive;
+    }
     const qint64 bytesUploaded = state->lifecycle.bytesUploaded();
     const qint64 uploadTotal   = state->lifecycle.uploadTotal();
     return Internal::emitReplySignal(observer, [bytesUploaded, uploadTotal](QCNetworkReply *reply) {
@@ -167,6 +173,9 @@ size_t readReplyBodySourceCallback(char *ptr,
     ReplyCurlCallbackScope callbackScope;
     if (!state || !callbackOnOwnerThread(observer) || state->lifecycle.isTerminal()) {
         return CURL_READFUNC_ABORT;
+    }
+    if (state->flow.pauseReadIfRequested()) {
+        return CURL_READFUNC_PAUSE;
     }
     const size_t capacity = size * nmemb;
     const auto result     = state->bodySource.readInto(

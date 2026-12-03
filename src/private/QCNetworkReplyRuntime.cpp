@@ -63,6 +63,9 @@ ReplyRetryAdvanceResult advanceReplyRetryIfNeeded(QCNetworkReplyPrivate *d, Netw
         return {d->setState(ReplyState::Error), std::nullopt};
     }
     d->retry.commit(*proposal);
+    holder->flow.resetForRetry();
+    resetReplyForRetry(d, false);
+    holder->receiveIdle.reset();
     const int attemptCount = d->retry.attemptCount();
     if (emitReplySignal(observer,
                         [attemptCount, error](QCNetworkReply *reply) {

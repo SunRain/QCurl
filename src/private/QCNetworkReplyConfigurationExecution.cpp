@@ -87,8 +87,18 @@ bool prepareReplyBodySource(QCNetworkReplyPrivate *reply)
         return false;
     }
     if (source.device()) {
+        // readyRead may be emitted by the upload-pause slot inside curl's read callback.
+        // Queue the readiness check until curl has committed CURL_READFUNC_PAUSE.
         QObject::connect(source.device(), &QIODevice::readyRead, reply->qObject(), [reply]() {
-            Q_UNUSED(resumeReplySendFromRequestBodySourceIfNeeded(reply));
+            const auto attempt = reply->retry.attemptCount();
+            QMetaObject::invokeMethod(
+                reply->qObject(),
+                [reply, attempt]() {
+                    if (reply->retry.attemptCount() == attempt) {
+                        Q_UNUSED(resumeReplySendFromRequestBodySourceIfNeeded(reply));
+                    }
+                },
+                Qt::QueuedConnection);
         });
     }
     return true;

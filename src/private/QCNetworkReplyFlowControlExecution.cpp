@@ -77,6 +77,17 @@ SignalEmissionResult publishFlowChange(const QPointer<QCNetworkReply> &observer,
 
 } // namespace
 
+bool applyReplyPauseBeforeRequest(QCNetworkReplyTransferState *state, CURL *handle)
+{
+    if (!state || state->lifecycle.isTerminal()) {
+        return false;
+    }
+    const auto change = state->flow.applyBeforeRequest(handle);
+    reportPauseFailure(change);
+    state->receiveIdle.setReceivePaused((state->flow.desiredMask() & CURLPAUSE_RECV) != 0);
+    return change.accepted && !state->lifecycle.isTerminal();
+}
+
 SignalEmissionResult maybeResumeReplyRecvFromBackpressure(QCNetworkReplyPrivate *reply)
 {
     if (!onOwnerThread(reply)) {
@@ -149,11 +160,12 @@ void pauseReplyTransport(QCNetworkReply *reply, QCNetworkReplyPrivate *privateRe
         return;
     }
     const auto holder = privateReply->transferState;
-    if (holder->lifecycle.state() != ReplyState::Running) {
+    if (holder->lifecycle.isTerminal()
+        || (holder->lifecycle.state() != ReplyState::Running && !holder->flow.resumingUser())) {
         return;
     }
     const QPointer<QCNetworkReply> observer(reply);
-    const auto change = holder->flow.pauseUser(privateReply->activeCurlHandle(),
+    const auto change = holder->flow.pauseUser(holder->activeEasyHandle,
                                                mode,
                                                isInReplyCurlCallback());
     reportPauseFailure(change);
@@ -169,20 +181,21 @@ void resumeReplyTransport(QCNetworkReply *reply, QCNetworkReplyPrivate *privateR
         return;
     }
     const auto holder = privateReply->transferState;
-    if (holder->lifecycle.state() != ReplyState::Paused) {
+    if (holder->lifecycle.state() != ReplyState::Paused || holder->flow.resumingUser()) {
         return;
     }
     const QPointer<QCNetworkReply> observer(reply);
-    const auto change = holder->flow.resumeUser(privateReply->activeCurlHandle());
+    const auto change = holder->flow.resumeUser(holder->activeEasyHandle);
     reportPauseFailure(change);
     holder->receiveIdle.setReceivePaused((holder->flow.desiredMask() & CURLPAUSE_RECV) != 0);
     if (!observer || !change.accepted || holder->lifecycle.isTerminal()) {
         return;
     }
-    if (privateReply->setState(ReplyState::Running) == SignalEmissionResult::Destroyed) {
+    const auto state = holder->flow.userPaused() ? ReplyState::Paused : ReplyState::Running;
+    if (privateReply->setState(state) == SignalEmissionResult::Destroyed) {
         return;
     }
-    if (!holder->lifecycle.isTerminal()) {
+    if (!holder->lifecycle.isTerminal() && holder->activeEasyHandle) {
         QCCurlMultiManager::instance()->wakeup();
     }
 }
