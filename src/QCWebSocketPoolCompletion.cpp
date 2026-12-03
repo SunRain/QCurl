@@ -214,11 +214,18 @@ void QCWebSocketPool::onSocketConnected()
     std::shared_ptr<QPromise<QCWebSocketAcquireResult>> promise;
     LeaseId leaseId = 0;
     for (auto &conn : d_ptr->pools[url]) {
-        if (conn.identity == socket && conn.acquirePromise) {
-            promise = std::move(conn.acquirePromise);
-            leaseId = conn.leaseId;
-            break;
+        if (conn.identity != socket) {
+            continue;
         }
+        conn.keepAliveNonce.clear();
+        conn.keepAliveDeadline = {};
+        if (!conn.inUse) {
+            conn.lastUsedTime = QDateTime::currentDateTime();
+            ++conn.idleGeneration;
+        }
+        promise = std::move(conn.acquirePromise);
+        leaseId = conn.leaseId;
+        break;
     }
     if (!promise) {
         return;

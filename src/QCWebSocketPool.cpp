@@ -85,15 +85,20 @@ QFuture<QCWebSocketAcquireResult> QCWebSocketPool::acquire(const QUrl &url)
             QStringLiteral("QCWebSocketPool::acquire requires the owner thread")));
     }
 
-    auto &pool = d_ptr->pools[url];
-    for (auto &conn : pool) {
-        if (conn.socket && !conn.inUse && conn.socket->state() == QCWebSocket::State::Connected) {
+    if (auto pool = d_ptr->pools.find(url); pool != d_ptr->pools.end()) {
+        for (auto &conn : *pool) {
+            if (!conn.socket || conn.inUse
+                || conn.socket->state() != QCWebSocket::State::Connected) {
+                continue;
+            }
             const auto leaseId = d_ptr->issueLease(conn.identity);
             if (!leaseId.has_value()) {
                 return finishedFuture(QCWebSocketAcquireResult::failure(
                     QCWebSocketAcquireResult::Status::ConnectionFailed,
                     QStringLiteral("WebSocket lease id space exhausted")));
             }
+            conn.resetKeepAlive();
+            ++conn.idleGeneration;
             conn.inUse        = true;
             conn.leaseId      = leaseId.value();
             conn.lastUsedTime = QDateTime::currentDateTime();

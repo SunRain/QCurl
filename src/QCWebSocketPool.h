@@ -24,6 +24,11 @@ class QCWebSocket;
 class QCWebSocketPoolConfigData;
 class QCWebSocketPoolPrivate;
 class QCWebSocketPoolStatsData;
+#ifdef QCURL_ENABLE_TEST_HOOKS
+namespace Internal {
+class QCWebSocketPoolTestAccess;
+} // namespace Internal
+#endif
 
 /**
  * @brief WebSocket 连接池配置。
@@ -312,6 +317,9 @@ private Q_SLOTS:
 
 private:
     Q_DISABLE_COPY_MOVE(QCWebSocketPool)
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    friend class Internal::QCWebSocketPoolTestAccess;
+#endif
 
     QScopedPointer<QCWebSocketPoolPrivate> d_ptr;
 

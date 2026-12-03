@@ -1,10 +1,13 @@
 #include "QCWebSocket.h"
 #include "QCWebSocketPool.h"
 #include "QCWebSocketTestServer.h"
+#include "QCWebSocket_p.h"
 
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QSignalSpy>
 #include <QTcpServer>
+#include <QTimer>
 #include <QtTest>
 
 #include <memory>
@@ -36,8 +39,23 @@ private Q_SLOTS:
     void preWarmContinuation_data();
     void preWarmContinuation();
     void lateNotificationsKeepReplacementAndOtherUrl();
+    void idleCleanupRechecksCandidates_data();
+    void idleCleanupRechecksCandidates();
+    void keepAliveSendFailureKeepsOtherConnections();
+    void keepAliveExpiryRechecksCandidates_data();
+    void keepAliveExpiryRechecksCandidates();
+    void keepAliveSkippedPingHasNoDeadline_data();
+    void keepAliveSkippedPingHasNoDeadline();
+    void keepAlivePongAppliesToCurrentIdleCycle_data();
+    void keepAlivePongAppliesToCurrentIdleCycle();
+    void maintenanceCloseDestroysOwner_data();
+    void maintenanceCloseDestroysOwner();
 
 private:
+    static void acquireIdle(QCWebSocketPool &pool, const QUrl &url);
+    static void acquireIdlePair(QCWebSocketPool &pool, const QUrl &url, QCWebSocket **second);
+    static void verifyEcho(QCWebSocket *socket);
+    static void stopMaintenanceTimers(QCWebSocketPool &pool);
     QCWebSocketTestServer m_server;
 };
 
@@ -330,6 +348,392 @@ void tst_QCWebSocketPoolReentry::lateNotificationsKeepReplacementAndOtherUrl()
              QCWebSocketPool::LeaseResult::Success);
     QCOMPARE(pool.resolveLease(other.result().leaseId(), &socket),
              QCWebSocketPool::LeaseResult::Success);
+}
+
+void tst_QCWebSocketPoolReentry::idleCleanupRechecksCandidates_data()
+{
+    QTest::addColumn<bool>("borrowDuringCleanup");
+    QTest::newRow("expired-with-idle-floor") << false;
+    QTest::newRow("borrow-next-in-close-signal") << true;
+}
+
+void tst_QCWebSocketPoolReentry::idleCleanupRechecksCandidates()
+{
+    QFETCH(bool, borrowDuringCleanup);
+    QCWebSocketPoolConfig config;
+    config.setMaxIdleTime(0);
+    config.setMinIdleConnections(1);
+    config.setEnableKeepAlive(false);
+    QCWebSocketPool pool(config);
+    const QUrl url(m_server.urlWithPath(QStringLiteral("/echo?case=idle-cleanup")));
+    QFuture<QCWebSocketAcquireResult> borrowed;
+    QObject notificationContext;
+    const auto first  = pool.acquire(url);
+    const auto second = pool.acquire(url);
+    const auto third  = pool.acquire(url);
+    QTRY_VERIFY_WITH_TIMEOUT(first.isFinished() && second.isFinished() && third.isFinished(), 3000);
+    QCWebSocket *secondSocket = nullptr;
+    QVERIFY(first.result().isSuccess() && second.result().isSuccess() && third.result().isSuccess());
+    QCOMPARE(pool.resolveLease(second.result().leaseId(), &secondSocket),
+             QCWebSocketPool::LeaseResult::Success);
+    for (auto id : {first.result().leaseId(), second.result().leaseId(), third.result().leaseId()}) {
+        QCOMPARE(pool.release(id), QCWebSocketPool::LeaseResult::Success);
+    }
+    QTest::qWait(1100); // 空闲时间以整秒配置，须跨过 0 秒过期边界。
+    QSignalSpy closed(&pool, &QCWebSocketPool::connectionClosed);
+    if (borrowDuringCleanup) {
+        connect(&pool, &QCWebSocketPool::connectionClosed, &notificationContext, [&]() {
+            if (!borrowed.isValid()) {
+                borrowed = pool.acquire(url);
+            }
+        });
+    }
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onCleanupTimer", Qt::DirectConnection));
+    if (borrowDuringCleanup) {
+        QVERIFY(borrowed.isFinished() && borrowed.result().isSuccess());
+        QCWebSocket *resolved = nullptr;
+        QCOMPARE(pool.resolveLease(borrowed.result().leaseId(), &resolved),
+                 QCWebSocketPool::LeaseResult::Success);
+        QCOMPARE(resolved, secondSocket);
+        QCOMPARE(pool.release(borrowed.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+    }
+    QCOMPARE(closed.count(), borrowDuringCleanup ? 1 : 2);
+    QCOMPARE(pool.statistics(url).idleConnections(), borrowDuringCleanup ? 2 : 1);
+}
+
+void tst_QCWebSocketPoolReentry::acquireIdle(QCWebSocketPool &pool, const QUrl &url)
+{
+    auto future = pool.acquire(url);
+    QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 5000);
+    QVERIFY(future.result().isSuccess());
+    QCOMPARE(pool.release(future.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+}
+
+void tst_QCWebSocketPoolReentry::keepAliveSendFailureKeepsOtherConnections()
+{
+    QCWebSocketPoolConfig config;
+    config.setAutoReconnect(false); // Exercise terminal cleanup, not the retrying socket path.
+    config.setEnableKeepAlive(true);
+    config.setKeepAliveInterval(3600);
+    QCWebSocketPool pool(config);
+    const QUrl firstUrl(m_server.urlWithPath(QStringLiteral("/echo?case=keepalive-failure-a")));
+    const QUrl secondUrl(m_server.urlWithPath(QStringLiteral("/echo?case=keepalive-failure-b")));
+    acquireIdle(pool, firstUrl);
+    acquireIdle(pool, secondUrl);
+    QCOMPARE(pool.statistics().totalConnections(), 2);
+    int pongs = 0;
+    for (auto *socket : pool.findChildren<QCWebSocket *>()) {
+        connect(socket, &QCWebSocket::pongReceived, &pool, [&pongs](const QByteArray &) {
+            ++pongs;
+        });
+    }
+    QSignalSpy closed(&pool, &QCWebSocketPool::connectionClosed);
+    QObject reentryContext;
+    connect(&pool, &QCWebSocketPool::connectionClosed, &reentryContext, [&pool](const QUrl &url) {
+        QVERIFY(!pool.contains(url));
+        QVERIFY(pool.clearPool(url)); // Synchronously revisit the retired URL while the tick runs.
+    });
+    // 首个 Ping 不上线，直接报告发送失败；该连接同步终态并由池回收。
+    Internal::failNextWebSocketSendForTest(CURLWS_PING, CURLE_SEND_ERROR);
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    const bool firstRemoved  = !pool.contains(firstUrl);
+    const bool secondRemoved = !pool.contains(secondUrl);
+    QVERIFY(firstRemoved != secondRemoved); // 恰好移除注入失败的那一条
+    QCOMPARE(closed.count(), 1);
+    QCOMPARE(closed.first().first().toUrl(), firstRemoved ? firstUrl : secondUrl);
+    QCOMPARE(pool.statistics().totalConnections(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(pongs, 1, 3000);
+    // 匹配 Pong 后存活连接仍按策略维护，不再重复摘除。
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QCOMPARE(closed.count(), 1);
+    QCOMPARE(pool.statistics().totalConnections(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(pongs, 2, 3000);
+}
+
+void tst_QCWebSocketPoolReentry::stopMaintenanceTimers(QCWebSocketPool &pool)
+{
+    for (auto *timer : pool.findChildren<QTimer *>()) {
+        timer->stop();
+    }
+}
+
+void tst_QCWebSocketPoolReentry::acquireIdlePair(QCWebSocketPool &pool,
+                                               const QUrl &url,
+                                               QCWebSocket **second)
+{
+    const auto firstAcquire  = pool.acquire(url);
+    const auto secondAcquire = pool.acquire(url);
+    QTRY_VERIFY_WITH_TIMEOUT(firstAcquire.isFinished() && secondAcquire.isFinished(), 5000);
+    QVERIFY(firstAcquire.result().isSuccess() && secondAcquire.result().isSuccess());
+    QCOMPARE(pool.resolveLease(secondAcquire.result().leaseId(), second),
+             QCWebSocketPool::LeaseResult::Success);
+    QCOMPARE(pool.release(firstAcquire.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+    QCOMPARE(pool.release(secondAcquire.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+}
+
+void tst_QCWebSocketPoolReentry::verifyEcho(QCWebSocket *socket)
+{
+    QVERIFY(socket);
+    QCOMPARE(socket->state(), QCWebSocket::State::Connected);
+    const QString message = QStringLiteral("lease-survives-maintenance");
+    QSignalSpy echoed(socket, &QCWebSocket::textMessageReceived);
+    QVERIFY(socket->sendTextMessage(message).isAccepted());
+    QTRY_COMPARE_WITH_TIMEOUT(echoed.size(), 1, 3000);
+    QCOMPARE(echoed.first().first().toString(), message);
+}
+
+void tst_QCWebSocketPoolReentry::keepAliveExpiryRechecksCandidates_data()
+{
+    QTest::addColumn<bool>("borrow");
+    QTest::addColumn<bool>("releaseInCallback");
+    QTest::newRow("borrow-next-on-close") << true << false;
+    QTest::newRow("borrow-release-next-on-close") << true << true;
+    QTest::newRow("unanswered-pings-expire") << false << false;
+}
+
+void tst_QCWebSocketPoolReentry::keepAliveExpiryRechecksCandidates()
+{
+    QFETCH(bool, borrow);
+    QFETCH(bool, releaseInCallback);
+    QCWebSocketPoolConfig config;
+    config.setEnableKeepAlive(true);
+    config.setKeepAliveInterval(1);
+    config.setAutoReconnect(false);
+    QCWebSocketPool pool(config);
+    stopMaintenanceTimers(pool);
+    const QUrl url(m_server.urlWithPath(QStringLiteral("/echo?case=expiry-reentry&pong=none")));
+    QCWebSocket *second = nullptr;
+    acquireIdlePair(pool, url, &second);
+    QVERIFY(second);
+    const QPointer<QCWebSocket> safeSecond(second);
+    QSignalSpy closed(&pool, &QCWebSocketPool::connectionClosed);
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QTest::qWait(1100);
+    QFuture<QCWebSocketAcquireResult> borrowed;
+    QObject context;
+    connect(&pool, &QCWebSocketPool::connectionClosed, &context, [&] {
+        if (borrow && !borrowed.isValid()) {
+            borrowed = pool.acquire(url);
+            QVERIFY(borrowed.isFinished() && borrowed.result().isSuccess());
+            if (releaseInCallback) {
+                QCOMPARE(pool.release(borrowed.result().leaseId()),
+                         QCWebSocketPool::LeaseResult::Success);
+            }
+        }
+    });
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QCOMPARE(closed.size(), borrow ? 1 : 2);
+    QCOMPARE(pool.statistics().totalConnections(), borrow ? 1 : 0);
+    if (!borrow) {
+        QTRY_VERIFY_WITH_TIMEOUT(safeSecond.isNull(), 3000);
+        return;
+    }
+    QVERIFY(borrowed.isFinished() && borrowed.result().isSuccess());
+    auto leaseId = borrowed.result().leaseId();
+    QCWebSocket *resolved = nullptr;
+    if (releaseInCallback) {
+        QCOMPARE(pool.resolveLease(leaseId, &resolved), QCWebSocketPool::LeaseResult::InactiveLease);
+        const auto next = pool.acquire(url);
+        QVERIFY(next.isFinished() && next.result().isSuccess());
+        leaseId = next.result().leaseId();
+    }
+    QCOMPARE(pool.resolveLease(leaseId, &resolved), QCWebSocketPool::LeaseResult::Success);
+    QCOMPARE(resolved, safeSecond.data());
+    verifyEcho(resolved);
+    QCOMPARE(pool.release(leaseId), QCWebSocketPool::LeaseResult::Success);
+    // The previous expired Ping must not survive the new idle cycle.
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QCOMPARE(closed.size(), 1);
+    QCOMPARE(pool.statistics().totalConnections(), 1);
+}
+
+void tst_QCWebSocketPoolReentry::keepAliveSkippedPingHasNoDeadline_data()
+{
+    QTest::addColumn<bool>("releaseInCallback");
+    QTest::newRow("borrow-next-on-send-failure") << false;
+    QTest::newRow("borrow-release-next-on-send-failure") << true;
+}
+
+void tst_QCWebSocketPoolReentry::keepAliveSkippedPingHasNoDeadline()
+{
+    QFETCH(bool, releaseInCallback);
+    QCWebSocketPoolConfig config;
+    config.setEnableKeepAlive(true);
+    config.setKeepAliveInterval(1);
+    config.setAutoReconnect(false);
+    QCWebSocketPool pool(config);
+    stopMaintenanceTimers(pool);
+    const QUrl url(m_server.urlWithPath(QStringLiteral("/echo?case=skipped-ping")));
+    QCWebSocket *second = nullptr;
+    acquireIdlePair(pool, url, &second);
+    QVERIFY(second);
+    QSignalSpy pongs(second, &QCWebSocket::pongReceived);
+    QSignalSpy closed(&pool, &QCWebSocketPool::connectionClosed);
+    QFuture<QCWebSocketAcquireResult> borrowed;
+    QObject context;
+    connect(&pool, &QCWebSocketPool::connectionClosed, &context, [&] {
+        if (!borrowed.isValid()) {
+            borrowed = pool.acquire(url);
+            QVERIFY(borrowed.isFinished() && borrowed.result().isSuccess());
+            if (releaseInCallback) {
+                QCOMPARE(pool.release(borrowed.result().leaseId()),
+                         QCWebSocketPool::LeaseResult::Success);
+            }
+        }
+    });
+    Internal::failNextWebSocketSendForTest(CURLWS_PING, CURLE_SEND_ERROR);
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QVERIFY(borrowed.isFinished() && borrowed.result().isSuccess());
+    QCOMPARE(closed.size(), 1);
+    QCOMPARE(pool.statistics().totalConnections(), 1);
+    QCWebSocket *resolved = nullptr;
+    QCOMPARE(pool.resolveLease(borrowed.result().leaseId(), &resolved),
+             releaseInCallback ? QCWebSocketPool::LeaseResult::InactiveLease
+                               : QCWebSocketPool::LeaseResult::Success);
+    if (!releaseInCallback) {
+        QCOMPARE(resolved, second);
+    }
+    // Echo is a wire barrier: a wrongly sent Ping and its Pong precede the echo response.
+    verifyEcho(second);
+    QCOMPARE(pongs.size(), 0);
+    if (!releaseInCallback) {
+        QCOMPARE(pool.release(borrowed.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+    }
+    QTest::qWait(1100);
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QCOMPARE(pool.statistics().totalConnections(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(pongs.size(), 1, 3000);
+    QTest::qWait(1100);
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QTRY_COMPARE_WITH_TIMEOUT(pongs.size(), 2, 3000);
+    QCOMPARE(closed.size(), 1);
+    QCOMPARE(pool.statistics().totalConnections(), 1);
+}
+
+void tst_QCWebSocketPoolReentry::keepAlivePongAppliesToCurrentIdleCycle_data()
+{
+    QTest::addColumn<bool>("stale");
+    QTest::newRow("matching-pong-clears-wait") << false;
+    QTest::newRow("old-pong-does-not-clear-new-wait") << true;
+}
+
+void tst_QCWebSocketPoolReentry::keepAlivePongAppliesToCurrentIdleCycle()
+{
+    QFETCH(bool, stale);
+    QCWebSocketPoolConfig config;
+    config.setEnableKeepAlive(true);
+    config.setKeepAliveInterval(stale ? 1 : 3);
+    config.setAutoReconnect(false);
+    QCWebSocketPool pool(config);
+    stopMaintenanceTimers(pool);
+    const QUrl url(m_server.urlWithPath(
+        QStringLiteral("/echo?case=pong-idle-cycle&pong=delay&delay_ms=2500")));
+    acquireIdle(pool, url);
+    const QPointer<QCWebSocket> socket(pool.findChild<QCWebSocket *>());
+    QVERIFY(socket);
+    QSignalSpy pongs(socket, &QCWebSocket::pongReceived);
+    QSignalSpy closed(&pool, &QCWebSocketPool::connectionClosed);
+    QElapsedTimer pending;
+    pending.start();
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    verifyEcho(socket); // Ensure the peer has received the first Ping before spacing the cycles.
+    if (stale) {
+        // The old Pong arrives while the next idle cycle awaits its own delayed Pong.
+        const auto borrowed = pool.acquire(url);
+        QVERIFY(borrowed.isFinished() && borrowed.result().isSuccess());
+        QTest::qWait(1600);
+        QCOMPARE(pongs.size(), 0);
+        QCOMPARE(pool.release(borrowed.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+        pending.restart();
+        QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(pongs.size(), 1, 3500);
+    const auto untilExpiry = (stale ? 1100 : 3100) - pending.elapsed();
+    if (untilExpiry > 0) {
+        QTest::qWait(static_cast<int>(untilExpiry));
+    }
+    QCOMPARE(pongs.size(), 1); // In the stale row, only the old cycle's response has arrived.
+    QVERIFY(QMetaObject::invokeMethod(&pool, "onKeepAliveTimer", Qt::DirectConnection));
+    QCOMPARE(closed.size(), stale ? 1 : 0);
+    QCOMPARE(pool.statistics().totalConnections(), stale ? 0 : 1);
+    if (stale) {
+        QTRY_VERIFY_WITH_TIMEOUT(socket.isNull(), 3000);
+    } else {
+        verifyEcho(socket);
+    }
+}
+
+void tst_QCWebSocketPoolReentry::maintenanceCloseDestroysOwner_data()
+{
+    QTest::addColumn<bool>("keepAliveExpiry");
+    QTest::addColumn<bool>("destroyOwner");
+    QTest::newRow("idle-eviction-destroys-owner") << false << true;
+    QTest::newRow("idle-eviction-control") << false << false;
+    QTest::newRow("keepalive-expiry-destroys-owner") << true << true;
+    QTest::newRow("keepalive-expiry-control") << true << false;
+}
+
+void tst_QCWebSocketPoolReentry::maintenanceCloseDestroysOwner()
+{
+    QFETCH(bool, keepAliveExpiry);
+    QFETCH(bool, destroyOwner);
+    QCWebSocketPoolConfig config;
+    config.setMinIdleConnections(0);
+    config.setEnableKeepAlive(keepAliveExpiry);
+    if (keepAliveExpiry) {
+        config.setKeepAliveInterval(1);
+    } else {
+        config.setMaxIdleTime(0);
+    }
+    QObject context;
+    auto owner = std::make_unique<QObject>();
+    auto *pool = new QCWebSocketPool(config, owner.get());
+    const QPointer<QCWebSocketPool> safePool(pool);
+    // 只由用例驱动维护 tick，避免真实定时器与等待窗口竞争。
+    for (auto *timer : pool->findChildren<QTimer *>()) {
+        timer->stop();
+    }
+    const QString target = keepAliveExpiry
+                               ? QStringLiteral("/echo?case=close-destroys-owner&pong=none")
+                               : QStringLiteral("/echo?case=close-destroys-owner");
+    const QUrl url(m_server.urlWithPath(target));
+    acquireIdle(*pool, url);
+    const QPointer<QCWebSocket> socket(pool->findChild<QCWebSocket *>());
+    QVERIFY(socket);
+    int closedCount = 0;
+    connect(pool, &QCWebSocketPool::connectionClosed, &context, [&closedCount](const QUrl &) {
+        ++closedCount;
+    });
+    if (destroyOwner) {
+        connect(socket, &QCWebSocket::stateChanged, &context, [&owner](QCWebSocket::State state) {
+            if (state == QCWebSocket::State::Closing) {
+                owner.reset();
+            }
+        });
+    }
+    if (keepAliveExpiry) {
+        // pong=none 的对端不回应；跨过 1 秒 deadline 后的 tick 走保活过期关闭。
+        QVERIFY(QMetaObject::invokeMethod(pool, "onKeepAliveTimer", Qt::DirectConnection));
+        QCOMPARE(closedCount, 0);
+        QTest::qWait(1100);
+        QVERIFY(QMetaObject::invokeMethod(pool, "onKeepAliveTimer", Qt::DirectConnection));
+    } else {
+        QTest::qWait(1100); // 空闲时间以整秒配置，须跨过 0 秒过期边界。
+        QVERIFY(QMetaObject::invokeMethod(pool, "onCleanupTimer", Qt::DirectConnection));
+    }
+    if (destroyOwner) {
+        QVERIFY(safePool.isNull());
+        QVERIFY(socket.isNull());
+        // 记录在关闭前已提交移除，析构通知只针对仍在池中的连接。
+        QCOMPARE(closedCount, 0);
+    } else {
+        QVERIFY(safePool);
+        QCOMPARE(closedCount, 1);
+        QVERIFY(!pool->contains(url));
+        QCOMPARE(pool->statistics().totalConnections(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(socket.isNull(), 5000);
+        QCOMPARE(closedCount, 1);
+    }
 }
 
 QTEST_GUILESS_MAIN(tst_QCWebSocketPoolReentry)

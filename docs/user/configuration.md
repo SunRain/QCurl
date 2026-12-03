@@ -356,6 +356,12 @@ WebSocket 的 public 配置入口集中在以下头文件注释：
 - 发送队列、frame/message/receive buffer 都有硬上限，partial send 和 `CURLE_AGAIN` 会等待后续事件继续；文本消息在交付前完成 UTF-8 校验
 - WebSocket Preview 不提供 `permessage-deflate`；底层无法表达 RSV1 时不会模拟压缩语义
 
+WebSocket 池的成功 `acquire()` 结果携带不透明 lease id。直接调用结果工厂时，`success(id)`
+要求原池已签发该非零 id，`failure(status, error)` 要求 `status` 为 `Success` 以外的状态，
+并返回 id 为 0 的结果。调用方负责满足工厂前置条件。解析和释放 lease 时，在原签发池的
+owner thread 调用 `resolveLease()` 或 `release()`，以该池对 lease 的归属和有效性检查为准。
+见 [QCWebSocketAcquireResult](../../src/QCWebSocketPoolResults.h)。
+
 示例目录（`examples/WebSocketDemo/`、`examples/WebSocketPoolDemo/`）只演示典型用法，不定义参数合同。
 
 ## 5. Blocking Extras 的响应边界

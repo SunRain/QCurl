@@ -16,6 +16,7 @@
 #include "QCWebSocket.h"
 #include "QCWebSocketPool.h"
 #include "QCWebSocketTestServer.h"
+#include "private/QCWebSocketPoolPrivate_p.h"
 #include "test_wait_utils.h"
 #include "test_websocket_evidence_utils.h"
 
@@ -36,6 +37,19 @@
 
 using namespace QCurl;
 
+namespace QCurl::Internal {
+
+// A test-only resource observation; connection statistics hide empty URL records.
+class QCWebSocketPoolTestAccess final
+{
+public:
+    static qsizetype retainedUrlCount(const QCWebSocketPool &pool)
+    {
+        return pool.d_ptr->pools.size();
+    }
+};
+
+} // namespace QCurl::Internal
 
 class TestQCWebSocketPool : public QObject
 {
@@ -66,6 +80,7 @@ private Q_SLOTS:
     void testReleaseInvalidLease();  // 拒绝无效 lease
     void testReleaseForeignLease();  // 拒绝其他连接池的 lease
     void testMaxTotalConnections();  // 全局连接数限制
+    void testRejectedUrlsAreNotRetained();
     void testAcquireResultCarriesPureValueLease();
     void testLeaseResolveReleaseLifecycle();
     void testWrongThreadAcquireFailsWithoutSideEffects();
@@ -697,11 +712,63 @@ void TestQCWebSocketPool::testMaxTotalConnections()
     }
 }
 
+void TestQCWebSocketPool::testRejectedUrlsAreNotRetained()
+{
+    QCWebSocketTestServer localServer;
+    QVERIFY2(localServer.start(QCWebSocketTestServer::Mode::Ws),
+             qPrintable(localServer.skipReason()));
+    QCWebSocketPoolConfig config;
+    config.setMaxPoolSize(1);
+    config.setMinIdleConnections(0);
+    config.setMaxTotalConnections(1);
+    config.setEnableKeepAlive(false);
+    QCWebSocketPool localPool(config);
+    const QUrl occupiedUrl(localServer.urlWithPath(QStringLiteral("/echo?case=occupied")));
+    auto occupied = localPool.acquire(occupiedUrl);
+    QVERIFY(TestWaitUtils::waitUntil([&] { return occupied.isFinished(); }, 5000));
+    QVERIFY(occupied.result().isSuccess());
+    QCOMPARE(localPool.statistics().totalConnections(), 1);
+    QSignalSpy limits(&localPool, &QCWebSocketPool::poolLimitReached);
+    QSignalSpy created(&localPool, &QCWebSocketPool::connectionCreated);
+    constexpr int sampleCount = 16;
+    const auto rejectedUrl = [&localServer](int i) {
+        return QUrl(localServer.urlWithPath(QStringLiteral("/echo?case=refused-%1").arg(i)));
+    };
+    const auto retained = Internal::QCWebSocketPoolTestAccess::retainedUrlCount(localPool);
+    QCOMPARE(retained, 1);
+    for (int i = 0; i < sampleCount; ++i) {
+        const auto rejected = localPool.acquire(rejectedUrl(i));
+        QVERIFY(rejected.isFinished());
+        QCOMPARE(rejected.result().status(), QCWebSocketAcquireResult::Status::PoolLimitReached);
+    }
+    QCOMPARE(limits.count(), sampleCount);
+    QCOMPARE(created.count(), 0);
+    QCOMPARE(localPool.statistics().totalConnections(), 1);
+    QCOMPARE(Internal::QCWebSocketPoolTestAccess::retainedUrlCount(localPool), retained);
+    QCOMPARE(localPool.release(occupied.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+    auto reused = localPool.acquire(occupiedUrl);
+    QVERIFY(reused.isFinished());
+    QVERIFY(reused.result().isSuccess());
+    QCOMPARE(localPool.release(reused.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+    QVERIFY(localPool.clearPool(occupiedUrl)); // Releasing a lease does not free a connection slot.
+    QCOMPARE(localPool.statistics().totalConnections(), 0);
+    auto admitted = localPool.acquire(rejectedUrl(0));
+    QVERIFY(TestWaitUtils::waitUntil([&] { return admitted.isFinished(); }, 5000));
+    QVERIFY(admitted.result().isSuccess());
+    QCOMPARE(created.count(), 1);
+    QCOMPARE(localPool.statistics().totalConnections(), 1);
+    QCOMPARE(localPool.release(admitted.result().leaseId()), QCWebSocketPool::LeaseResult::Success);
+    QVERIFY(localPool.clearPool());
+}
 
 void TestQCWebSocketPool::testAcquireResultCarriesPureValueLease()
 {
-    constexpr QCWebSocketAcquireResult::LeaseId leaseId = 42;
-    const auto result = QCWebSocketAcquireResult::success(leaseId);
+    pool = new QCWebSocketPool();
+    applyLocalWssConfig(pool);
+    const auto result = awaitAcquire(QUrl(m_testServerUrl));
+    QCOMPARE(result.status(), QCWebSocketAcquireResult::Status::Success);
+    const auto leaseId = result.leaseId();
+    QVERIFY(leaseId != 0);
 
     QCWebSocketAcquireResult copiedResult;
     std::thread worker([&copiedResult, result]() { copiedResult = result; });
@@ -710,6 +777,20 @@ void TestQCWebSocketPool::testAcquireResultCarriesPureValueLease()
     QCOMPARE(copiedResult.status(), QCWebSocketAcquireResult::Status::Success);
     QCOMPARE(copiedResult.leaseId(), leaseId);
     QVERIFY(copiedResult.error().isEmpty());
+
+    // Only the owner thread resolves/releases the lease; copying carries no QObject access.
+    QCWebSocket *socket = nullptr;
+    QCOMPARE(pool->resolveLease(copiedResult.leaseId(), &socket),
+             QCWebSocketPool::LeaseResult::Success);
+    QVERIFY(socket);
+    QCOMPARE(socket->state(), QCWebSocket::State::Connected);
+    QCOMPARE(pool->release(copiedResult.leaseId()), QCWebSocketPool::LeaseResult::Success);
+    QCOMPARE(copiedResult.status(), QCWebSocketAcquireResult::Status::Success);
+    QCOMPARE(copiedResult.leaseId(), leaseId);
+    QVERIFY(copiedResult.error().isEmpty());
+    QCOMPARE(pool->resolveLease(copiedResult.leaseId(), &socket),
+             QCWebSocketPool::LeaseResult::InactiveLease);
+    QCOMPARE(socket, nullptr);
 
     const auto failure
         = QCWebSocketAcquireResult::failure(QCWebSocketAcquireResult::Status::ConnectionFailed,
@@ -1031,6 +1112,7 @@ void TestQCWebSocketPool::testKeepAlivePongMatrix()
     QCWebSocketPoolConfig config;
     config.setKeepAliveInterval(1);
     config.setMinIdleConnections(1);
+    config.setAutoReconnect(false);
     pool = new QCWebSocketPool(config);
     applyLocalWssConfig(pool);
 

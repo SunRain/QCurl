@@ -212,6 +212,8 @@ QCWebSocketPool::LeaseResult QCWebSocketPool::release(const LeaseId leaseId)
         conn.leaseId      = 0;
         conn.inUse        = false;
         conn.lastUsedTime = QDateTime::currentDateTime();
+        conn.resetKeepAlive();
+        ++conn.idleGeneration;
         return LeaseResult::Success;
     }
     return LeaseResult::InactiveLease;

@@ -24,7 +24,7 @@ class QCWebSocketPreWarmResultData;
  *
  * 成功结果只保存不透明 lease id，不保存、判空或解引用任何 QObject 指针。
  * 该值可在任意线程复制、读取和销毁；连接对象只能由连接池在 owner thread
- * 通过 lease id 解析。
+ * 通过 lease id 解析。由原签发池的 resolveLease() 和 release() 检查 lease 的归属和有效性。
  *
  * @note 错误生命周期：结果构造后不再变化。成功时 `error()` 为空；失败时 `status()`
  * 是权威分类，错误文本只用于诊断。preWarm 结果遵循相同合同。
@@ -52,10 +52,17 @@ public:
 
     /**
      * @brief 创建成功结果。
-     * @param leaseId 连接池签发的非零 lease id。
+     * @param leaseId 要保存的 lease id。
+     * @pre leaseId 必须是原连接池签发的非零 id。
      * @return 只包含纯值 lease id 的成功结果。
      */
     static QCWebSocketAcquireResult success(LeaseId leaseId);
+    /**
+     * @brief 创建失败结果，lease id 为 0。
+     * @param status acquire 的失败状态。
+     * @param error 仅用于诊断的错误文本。
+     * @pre status 必须是 Status::Success 以外的状态。
+     */
     static QCWebSocketAcquireResult failure(Status status, const QString &error = {});
     [[nodiscard]] Status status() const noexcept;
     /**
