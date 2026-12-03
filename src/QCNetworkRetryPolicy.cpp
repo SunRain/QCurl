@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace QCurl {
@@ -22,6 +23,10 @@ constexpr std::chrono::milliseconds kDefaultInitialDelay{1000};
 constexpr std::chrono::milliseconds kDefaultMaxDelay{30000};
 constexpr std::chrono::milliseconds kAggressiveInitialDelay{500};
 constexpr std::chrono::milliseconds kAggressiveMaxDelay{20000};
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+thread_local int s_backoffCalculationSteps = 0;
+#endif
 
 } // namespace
 
@@ -57,45 +62,57 @@ using MillisecondRep = Milliseconds::rep;
 [[nodiscard]] MillisecondRep boundedExponentialDelay(const QCNetworkRetryPolicyData &data,
                                                      int attemptCount)
 {
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    s_backoffCalculationSteps = 0;
+#endif
     const MillisecondRep initial = data.initialDelay.count();
     const MillisecondRep maximum = data.maxDelay.count();
-    if (attemptCount < 0 || initial <= 0 || maximum <= 0) {
+    if (attemptCount <= 0 || initial <= 0 || maximum <= 0 || data.backoffMultiplier == 1.0) {
         return std::min(initial, maximum);
     }
-    if (initial >= maximum) {
+    if (data.backoffMultiplier == 0.0) {
+        return 0;
+    }
+    const bool increasing = data.backoffMultiplier > 1.0;
+    if (increasing && initial >= maximum) {
         return maximum;
     }
 
-    const long double multiplier = static_cast<long double>(data.backoffMultiplier);
-    if (multiplier <= 1.0L) {
-        const long double factor = std::pow(multiplier, attemptCount);
-        if (!std::isfinite(factor)) {
-            return maximum;
+    const long double cap = static_cast<long double>(maximum);
+    long double value     = static_cast<long double>(initial);
+    long double factor    = std::min(cap, static_cast<long double>(data.backoffMultiplier));
+    // initial 至少为 1，增长因子可以直接饱和到 cap；递减时须保留原始 initial。
+    // 按二进制位求幂，每轮乘数均不超过毫秒整数的上界。
+    for (int remaining = attemptCount; remaining > 0; remaining /= 2) {
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        ++s_backoffCalculationSteps;
+#endif
+        if ((remaining & 1) != 0) {
+            value *= factor;
+            if (increasing && value >= cap) {
+                return maximum;
+            }
         }
-        const long double value = static_cast<long double>(initial) * factor;
-        if (!std::isfinite(value) || value >= static_cast<long double>(maximum)) {
-            return maximum;
+        if (remaining > 1) {
+            factor = std::min(cap, factor * factor);
         }
-        return static_cast<MillisecondRep>(std::max(0.0L, value));
     }
 
-    long double value = static_cast<long double>(initial);
-    if (value == 0.0L) {
-        return 0;
+    // 使用精确的 2^digits 排除整数转换的上界，避免 long double 精度较低时 max 向上舍入。
+    const long double representationLimit = std::ldexp(1.0L,
+                                                       std::numeric_limits<MillisecondRep>::digits);
+    if (!std::isfinite(value) || value >= cap || value >= representationLimit) {
+        return maximum;
     }
-    for (int index = 0; index < attemptCount; ++index) {
-        if (value >= static_cast<long double>(maximum)) {
-            return maximum;
-        }
-        const long double next = value * multiplier;
-        if (!std::isfinite(next) || next >= static_cast<long double>(maximum)) {
-            return maximum;
-        }
-        value = next;
-    }
-
     return static_cast<MillisecondRep>(std::max(0.0L, value));
 }
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+int Internal::retryBackoffCalculationStepsForTest() noexcept
+{
+    return s_backoffCalculationSteps;
+}
+#endif
 
 [[nodiscard]] double jitterFraction()
 {
@@ -119,9 +136,11 @@ using MillisecondRep = Milliseconds::rep;
 
     const MillisecondRep half = base / 2;
     const MillisecondRep span = base - half;
-    const auto jitter         = static_cast<MillisecondRep>(jitterFraction()
-                                                            * static_cast<long double>(span));
-    return std::min(base, static_cast<MillisecondRep>(half + jitter));
+    const long double sample  = jitterFraction() * static_cast<long double>(span);
+    if (sample >= static_cast<long double>(span)) {
+        return base;
+    }
+    return half + static_cast<MillisecondRep>(sample);
 }
 
 QCNetworkRetryPolicy::QCNetworkRetryPolicy()

@@ -17,6 +17,11 @@ namespace QCurl::Internal {
 
 inline constexpr auto kRetryJitterFractionTestEnv = "QCURL_TEST_RETRY_JITTER_FRACTION";
 
+#ifdef QCURL_ENABLE_TEST_HOOKS
+/// Number of exponentiation steps in the most recent delay calculation on this thread.
+[[nodiscard]] Q_DECL_HIDDEN int retryBackoffCalculationStepsForTest() noexcept;
+#endif
+
 /**
  * @brief Sets a deterministic equal-jitter sample for unit tests.
  *
