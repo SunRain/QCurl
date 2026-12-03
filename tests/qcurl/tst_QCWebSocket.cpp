@@ -2,6 +2,7 @@
 #include "QCWebSocketTestServer.h"
 #include "QCWebSocket_p.h"
 #include "QCurlRuntime.h"
+#include "private/QCWebSocketReceiveTestHooks_p.h"
 #include "qcwebsocket_stalled_peer.h"
 #include "test_wait_utils.h"
 #include "test_websocket_evidence_utils.h"
@@ -101,6 +102,9 @@ private Q_SLOTS:
     void testCloseAfterRealZeroProgressSend();
     void testNativeSendFailure_data();
     void testNativeSendFailure();
+    void testReceiveDrainReachability_data();
+    void testReceiveDrainReachability();
+    void testQueuedReceiveContinuationSurvivesAbortReopen();
 
     // ========================================================================
     // 协议测试
@@ -359,8 +363,430 @@ void TestQCWebSocket::testNativeSendFailure()
     QVERIFY(TestWaitUtils::waitForNoAdditionalSignal(reconnect, 100));
 }
 
+namespace {
 
+class NotifierActivationCounter final : public QObject
+{
+public:
+    int count = 0;
 
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::SockAct) {
+            ++count; // Count before the notifier callback can abort and disconnect itself.
+        }
+        return false;
+    }
+};
+
+struct ReceiveDrainEvidence
+{
+    QCWebSocketPrivate *socket = nullptr;
+    int nativeCalls = 0;
+    int passes = 0;
+    int again = 0;
+    int budgets = 0;
+    int lastBudgetCall = 0;
+    QList<int> budgetIterations;
+    std::function<void(const Internal::WebSocketReceiveObservation &)> onPhase;
+};
+thread_local ReceiveDrainEvidence receiveEvidence;
+
+void observeReceiveDrain(const Internal::WebSocketReceiveObservation &observation)
+{
+    using Phase = Internal::WebSocketReceivePhase;
+    receiveEvidence.socket = observation.socket;
+    if (observation.phase == Phase::BudgetExhausted) {
+        ++receiveEvidence.budgets;
+        receiveEvidence.lastBudgetCall = receiveEvidence.nativeCalls;
+        receiveEvidence.budgetIterations.append(observation.iteration);
+    } else if (observation.phase == Phase::NativeReceive) {
+        ++receiveEvidence.nativeCalls;
+        if (observation.iteration == 1) {
+            ++receiveEvidence.passes;
+        }
+        if (observation.result == CURLE_AGAIN) {
+            ++receiveEvidence.again;
+        }
+    }
+    if (receiveEvidence.onPhase) {
+        receiveEvidence.onPhase(observation);
+    }
+}
+
+struct ReceiveBurst
+{
+    explicit ReceiveBurst(int count, const QByteArray &prefix = {})
+    {
+        for (int i = 0; i < count; ++i) {
+            const auto payload = prefix + QByteArray::number(i);
+            expected.append(QString::fromLatin1(payload));
+            wire.append(StalledWebSocketPeer::frame(payload));
+        }
+    }
+    QStringList expected;
+    QByteArray wire;
+};
+
+class ReceiveObservationScope
+{
+public:
+    ReceiveObservationScope()
+    {
+        receiveEvidence = {};
+        Internal::setWebSocketReceiveObserverForTest(&observeReceiveDrain);
+    }
+    ~ReceiveObservationScope()
+    {
+        Internal::setWebSocketReceiveObserverForTest(nullptr);
+        receiveEvidence = {};
+    }
+};
+
+class ReceiveContinuationGate final : public QObject
+{
+public:
+    ReceiveContinuationGate(QCWebSocket &socket, QCWebSocketPrivate *d)
+        : socket(socket), d(d), oldGeneration(d->connectionGeneration)
+    {
+        socket.installEventFilter(this);
+    }
+    ~ReceiveContinuationGate() override { socket.removeEventFilter(this); }
+
+    void release()
+    {
+        if (!heldEvent)
+            return;
+        const auto pending = d->queuedReceiveGeneration;
+        newerTaskPending = pending == d->connectionGeneration
+                           && d->connectionGeneration != oldGeneration;
+        const int callsBeforeRelease = receiveEvidence.nativeCalls;
+        releasing = true;
+        // Dispatch the original posted call exactly once, before the newer continuation.
+        QCoreApplication::sendEvent(&socket, heldEvent);
+        releasing = false;
+        pendingPreserved = d->queuedReceiveGeneration == pending;
+        noNativeRead = receiveEvidence.nativeCalls == callsBeforeRelease;
+        released = true;
+        loop.quit();
+    }
+
+    bool held = false;
+    bool released = false;
+    bool newerTaskPending = false;
+    bool pendingPreserved = false;
+    bool noNativeRead = false;
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (releasing || held || event->type() != QEvent::MetaCall
+            || d->connectionGeneration == oldGeneration
+            || d->queuedReceiveGeneration != oldGeneration) {
+            return false;
+        }
+        // Abort/open has run; this is the old continuation, ahead of the queued handshake.
+        // Keep its event alive on this stack while the real second handshake and burst run.
+        held = true;
+        heldEvent = event;
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+        deadline.start(5000);
+        loop.exec();
+        heldEvent = nullptr;
+        return true; // release() already dispatched it; a timeout is an explicit test failure.
+    }
+
+private:
+    QCWebSocket &socket;
+    QCWebSocketPrivate *d;
+    quint64 oldGeneration;
+    QEventLoop loop;
+    QEvent *heldEvent = nullptr;
+    bool releasing = false;
+};
+
+struct ReceiveReopenEvidence
+{
+    QCWebSocket &socket;
+    QStringList &delivered;
+    QCWebSocketPrivate *d;
+    quint64 oldGeneration;
+    quint64 newGeneration = 0;
+    qsizetype deliveredAtAbort = -1;
+    bool abortQueued = false;
+    bool queuedBeforeAbort = false;
+    bool reopenAccepted = false;
+    int oldQueued = 0;
+    int oldStarted = 0;
+    int oldReadsAfterAbort = 0;
+    int newQueued = 0;
+    int newStarted = 0;
+    bool newPendingAtStart = true;
+    QStringList trace;
+
+    void abortAndReopen()
+    {
+        queuedBeforeAbort = oldQueued == 1 && oldStarted == 0
+                            && d->queuedReceiveGeneration == oldGeneration;
+        deliveredAtAbort = delivered.size();
+        trace.append(QStringLiteral("abort:%1:%2").arg(oldGeneration).arg(deliveredAtAbort));
+        socket.abort();
+        reopenAccepted = socket.open().isAccepted();
+        newGeneration = d->connectionGeneration;
+        trace.append(QStringLiteral("reopen:%1").arg(newGeneration));
+    }
+
+    void observe(const Internal::WebSocketReceiveObservation &observation)
+    {
+        using Phase = Internal::WebSocketReceivePhase;
+        const bool old = observation.generation == oldGeneration;
+        if (observation.phase == Phase::NativeReceive) {
+            if (old && newGeneration != 0)
+                ++oldReadsAfterAbort;
+            return;
+        }
+        trace.append(QStringLiteral("phase:%1:%2:%3")
+                         .arg(int(observation.phase))
+                         .arg(observation.generation)
+                         .arg(delivered.size()));
+        if (observation.phase == Phase::BudgetExhausted && old && !abortQueued) {
+            abortQueued = true;
+            QMetaObject::invokeMethod(&socket, [this] { abortAndReopen(); }, Qt::QueuedConnection);
+        } else if (observation.phase == Phase::ContinuationQueued) {
+            old ? ++oldQueued : ++newQueued;
+        } else if (observation.phase == Phase::ContinuationStarted) {
+            if (old) {
+                ++oldStarted;
+            } else {
+                ++newStarted;
+                newPendingAtStart &= d->queuedReceiveGeneration == newGeneration;
+            }
+        }
+    }
+};
+
+} // namespace
+
+void TestQCWebSocket::testReceiveDrainReachability_data()
+{
+    QTest::addColumn<bool>("polling");
+    QTest::addColumn<int>("messageCount");
+    QTest::addColumn<int>("abortAfter");
+    QTest::newRow("event-small-burst") << false << 64 << 0;
+    QTest::newRow("polling-small-burst") << true << 64 << 0;
+    QTest::newRow("event-production-budget") << false << 1032 << 0;
+    QTest::newRow("polling-production-budget") << true << 1032 << 0;
+    QTest::newRow("event-abort-mid-burst") << false << 1032 << 8;
+    QTest::newRow("polling-abort-mid-burst") << true << 1032 << 8;
+}
+
+void TestQCWebSocket::testReceiveDrainReachability()
+{
+    QFETCH(bool, polling);
+    QFETCH(int, messageCount);
+    QFETCH(int, abortAfter);
+    StalledWebSocketPeer peer;
+    QVERIFY(peer.start());
+    QCWebSocket socket{peer.url(), QCWebSocketOptions{}};
+    ReceiveObservationScope observationScope;
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
+    QStringList delivered;
+    connect(&socket, &QCWebSocket::textMessageReceived, &socket, [&](const QString &message) {
+        delivered.append(message);
+        if (abortAfter > 0 && delivered.size() == abortAfter) {
+            socket.abort(); // The old receive generation must stop immediately.
+        }
+    });
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(TestWaitUtils::waitForSpyCount(connected, 1, 5000));
+    auto *d = receiveEvidence.socket;
+    QVERIFY(d);
+    QVERIFY(d->eventDrivenMode);
+    QVERIFY(d->socketReadNotifier);
+    NotifierActivationCounter notifierActivations;
+    d->socketReadNotifier->installEventFilter(&notifierActivations);
+    int pollingTicks = 0;
+    if (polling) {
+        d->socketReadNotifier->setEnabled(false);
+        d->fallbackToPollingMode();
+        connect(d->receiveTimer, &QTimer::timeout, &socket, [&] { ++pollingTicks; });
+    }
+    receiveEvidence = {d};
+    QList<qsizetype> deliveredAtEvent;
+    receiveEvidence.onPhase = [&](const Internal::WebSocketReceiveObservation &observation) {
+        if (observation.phase == Internal::WebSocketReceivePhase::BudgetExhausted) {
+            QMetaObject::invokeMethod(
+                &socket, [&] { deliveredAtEvent.append(delivered.size()); }, Qt::QueuedConnection);
+        }
+    };
+    const ReceiveBurst burst(messageCount);
+    const auto &expected = burst.expected;
+    QVERIFY(peer.sendFrames(burst.wire));
+    QVERIFY(TestWaitUtils::waitUntil([&] { return peer.outputDrained(); }, 1000));
+    const int expectedCount = abortAfter > 0 ? abortAfter : messageCount;
+    const bool normalCompletion = TestWaitUtils::waitUntil(
+        [&] { return delivered.size() >= expectedCount; }, 1500);
+    const int beforeQuiet = delivered.size();
+    const int notifierBeforeQuiet = notifierActivations.count;
+    const int pollingBeforeQuiet = pollingTicks;
+    QTest::qWait(150); // The peer does not write again during this entire window.
+    const int beforeControl = delivered.size();
+    int kernelBytes = -1;
+    bool kernelObserved = false;
+    bool kernelReadable = false;
+#ifdef Q_OS_UNIX
+    if (!polling && abortAfter == 0 && !normalCompletion) {
+        const auto descriptor = d->getSocketDescriptor();
+        pollfd fd{static_cast<int>(descriptor), POLLIN, 0};
+        kernelObserved = descriptor != CURL_SOCKET_BAD && ::poll(&fd, 1, 0) >= 0
+                         && ::ioctl(fd.fd, FIONREAD, &kernelBytes) == 0;
+        kernelReadable = fd.revents != 0;
+    }
+#endif
+    const auto originalEvidence = receiveEvidence;
+    const int followupCalls = originalEvidence.budgets > 0
+                                  ? originalEvidence.nativeCalls - originalEvidence.lastBudgetCall
+                                  : 0;
+    bool recoveredByControl = false;
+    bool completeFrameRecovered = false;
+    // A direct read is diagnostic only, never part of the success path. The production
+    // budget remains 1024; neither curl_ws_recv nor kernel readiness is simulated.
+    if (!polling && abortAfter == 0 && !normalCompletion && beforeQuiet == beforeControl
+        && notifierBeforeQuiet == notifierActivations.count && originalEvidence.budgets > 0) {
+        QCOMPARE(d->processIncomingData(), Internal::SignalEmissionResult::Alive);
+        recoveredByControl = delivered.size() > beforeControl;
+        completeFrameRecovered = recoveredByControl && delivered.size() <= expected.size()
+                                 && delivered == expected.mid(0, delivered.size());
+    }
+    const bool confirmedStall = completeFrameRecovered && kernelObserved && kernelBytes == 0
+                                && !kernelReadable;
+    qInfo() << "D-024 mode" << (polling ? "polling" : "event")
+            << "native calls/passes/AGAIN/budgets" << originalEvidence.nativeCalls
+            << originalEvidence.passes << originalEvidence.again << originalEvidence.budgets
+            << "receive calls after last budget" << followupCalls
+            << "notifier/timer" << notifierActivations.count << pollingTicks
+            << "quiet-window followups" << notifierActivations.count - notifierBeforeQuiet
+            << pollingTicks - pollingBeforeQuiet << "delivered before control" << beforeControl
+            << "peer writes" << peer.writes << "kernel observed/bytes/readable" << kernelObserved
+            << kernelBytes << kernelReadable << "control recovered/complete ordered frame"
+            << recoveredByControl << completeFrameRecovered << "native stall confirmed"
+            << confirmedStall << "delivered at budget event" << deliveredAtEvent;
+    QVERIFY2(!confirmedStall,
+             "D-024: silent peer, exhausted production budget, empty/non-readable kernel, and "
+             "one extra native read recovered frames; a generation-bound continuation is required");
+    QVERIFY2(normalCompletion,
+             "D-024: incomplete normal delivery; inspect the recorded prerequisites before "
+             "classifying this as an event-driven stall");
+    QCOMPARE(delivered, expected.mid(0, expectedCount));
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(peer.writes, 1);
+    if (messageCount < 1024 || abortAfter > 0) {
+        QCOMPARE(originalEvidence.budgets, 0);
+        QVERIFY(deliveredAtEvent.isEmpty());
+    } else {
+        QVERIFY2(originalEvidence.budgets > 0,
+                 "R-005: production 1024-read budget was not reached; see native calls, "
+                 "budgets, notifier/timer counts and delivered frames above");
+        QCOMPARE(deliveredAtEvent.size(), originalEvidence.budgets);
+        for (const auto iterations : originalEvidence.budgetIterations)
+            QCOMPARE(iterations, 1024);
+        for (const auto count : deliveredAtEvent) {
+            QVERIFY2(count > 0 && count < expectedCount,
+                     "R-005: the queued fairness event must run before the burst finishes");
+        }
+    }
+    if (polling) {
+        QVERIFY(pollingTicks > 0);
+        QCOMPARE(notifierActivations.count, 0);
+    } else {
+        QVERIFY(notifierActivations.count > 0);
+    }
+    if (abortAfter > 0) {
+        QCOMPARE(socket.state(), QCWebSocket::State::Closed);
+    } else {
+        socket.abort();
+    }
+}
+
+void TestQCWebSocket::testQueuedReceiveContinuationSurvivesAbortReopen()
+{
+    StalledWebSocketPeer peer;
+    QVERIFY(peer.start());
+    QCWebSocket socket{peer.url(), QCWebSocketOptions{}};
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
+    QStringList delivered;
+    connect(&socket, &QCWebSocket::textMessageReceived, &socket,
+            [&](const QString &message) { delivered.append(message); });
+    ReceiveObservationScope observationScope;
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(TestWaitUtils::waitForSpyCount(connected, 1, 5000));
+    auto *d = receiveEvidence.socket;
+    QVERIFY(d);
+    QVERIFY(d->eventDrivenMode);
+    const ReceiveBurst oldBurst(1032, "o");
+    const ReceiveBurst newBurst(1032, "n");
+    ReceiveReopenEvidence evidence{socket, delivered, d, d->connectionGeneration};
+    ReceiveContinuationGate gate(socket, d);
+    bool newWriteAccepted = false;
+    connect(&socket, &QCWebSocket::connected, &socket, [&] {
+        newWriteAccepted = peer.sendFrames(newBurst.wire);
+    });
+    receiveEvidence = {d};
+    receiveEvidence.onPhase = [&](const Internal::WebSocketReceiveObservation &observation) {
+        evidence.observe(observation);
+        if (observation.phase == Internal::WebSocketReceivePhase::BudgetExhausted
+            && observation.generation == evidence.newGeneration) {
+            QMetaObject::invokeMethod(&gate, [&] { gate.release(); }, Qt::QueuedConnection);
+        }
+    };
+    const auto resetPhase = qScopeGuard([] { receiveEvidence.onPhase = {}; });
+    const auto report = qScopeGuard([&] {
+        qInfo() << "R-005 abort/reopen native calls/budgets/delivered/peer writes"
+                << receiveEvidence.nativeCalls << receiveEvidence.budgets << delivered.size()
+                << peer.writes << "old queued/started" << evidence.oldQueued
+                << evidence.oldStarted << "new queued/started" << evidence.newQueued
+                << evidence.newStarted << "held/released/new pending/preserved/no read"
+                << gate.held << gate.released << gate.newerTaskPending << gate.pendingPreserved
+                << gate.noNativeRead << "trace" << evidence.trace;
+    });
+    QVERIFY(peer.sendFrames(oldBurst.wire));
+    QVERIFY2(TestWaitUtils::waitUntil([&] { return gate.released; }, 6000),
+             "Both real production budgets must be reached before releasing the old continuation");
+    QCOMPARE(connected.size(), 2);
+    QVERIFY(newWriteAccepted);
+    QVERIFY(gate.held);
+    QVERIFY(gate.newerTaskPending);
+    QVERIFY(gate.pendingPreserved);
+    QVERIFY(gate.noNativeRead);
+    QVERIFY(evidence.queuedBeforeAbort);
+    QVERIFY(evidence.reopenAccepted);
+    QVERIFY(evidence.newGeneration > evidence.oldGeneration);
+    QVERIFY(evidence.deliveredAtAbort > 0 && evidence.deliveredAtAbort < oldBurst.expected.size());
+    QCOMPARE(evidence.oldQueued, 1);
+    QCOMPARE(evidence.oldStarted, 1);
+    QCOMPARE(evidence.oldReadsAfterAbort, 0);
+    const auto expected = oldBurst.expected.mid(0, evidence.deliveredAtAbort) + newBurst.expected;
+    QVERIFY(TestWaitUtils::waitUntil([&] { return delivered.size() >= expected.size(); }, 1500));
+    // Flush only already-posted work: no additional peer write or quiet-window retry.
+    QCoreApplication::sendPostedEvents(&socket, QEvent::MetaCall);
+    QCOMPARE(delivered, expected);
+    QCOMPARE(receiveEvidence.budgets, 2);
+    QCOMPARE(receiveEvidence.budgetIterations, (QList<int>{1024, 1024}));
+    QCOMPARE(evidence.newQueued, 1);
+    QCOMPARE(evidence.newStarted, 1);
+    QVERIFY(evidence.newPendingAtStart);
+    QVERIFY(!d->queuedReceiveGeneration.has_value());
+    QCOMPARE(evidence.oldReadsAfterAbort, 0);
+    QCOMPARE(errors.size(), 0);
+    QCOMPARE(peer.writes, 2);
+    QCOMPARE(socket.state(), QCWebSocket::State::Connected);
+    socket.abort();
+}
 
 void TestQCWebSocket::testConnect()
 {

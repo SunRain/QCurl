@@ -4,6 +4,7 @@
 
 #include "QCWebSocketCloseCode_p.h"
 #include "QCWebSocketFrameAssembler_p.h"
+#include "QCWebSocketReceiveTestHooks_p.h"
 
 #include <QDebug>
 
@@ -20,6 +21,17 @@ struct PendingSendFailure
     CURLcode result;
 };
 thread_local std::optional<PendingSendFailure> pendingSendFailure;
+thread_local Internal::WebSocketReceiveObserver receiveObserver = nullptr;
+
+using ReceivePhase = Internal::WebSocketReceivePhase;
+
+void observeReceive(QCWebSocketPrivate *socket, ReceivePhase phase, quint64 generation,
+                    int iteration = 0, CURLcode result = CURLE_OK)
+{
+    if (receiveObserver) {
+        receiveObserver({socket, phase, generation, iteration, result});
+    }
+}
 } // namespace
 namespace Internal {
 thread_local WebSocketSendObserver sendObserver = nullptr;
@@ -30,6 +42,10 @@ void setWebSocketSendObserverForTest(WebSocketSendObserver observer)
 void failNextWebSocketSendForTest(unsigned int flags, CURLcode result)
 {
     pendingSendFailure = PendingSendFailure{flags, result};
+}
+void setWebSocketReceiveObserverForTest(WebSocketReceiveObserver observer)
+{
+    receiveObserver = observer;
 }
 } // namespace Internal
 #endif
@@ -155,6 +171,9 @@ Internal::SignalEmissionResult QCWebSocketPrivate::processIncomingData()
         size_t received           = 0;
         const curl_ws_frame *meta = nullptr;
         const CURLcode result     = curl_ws_recv(curl, buffer, sizeof(buffer), &received, &meta);
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        observeReceive(this, ReceivePhase::NativeReceive, generation, i + 1, result);
+#endif
         if (result == CURLE_AGAIN) {
             return Internal::SignalEmissionResult::Alive;
         }
@@ -179,7 +198,38 @@ Internal::SignalEmissionResult QCWebSocketPrivate::processIncomingData()
             return Internal::SignalEmissionResult::Alive;
         }
     }
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    if (generation == connectionGeneration) {
+        observeReceive(this, ReceivePhase::BudgetExhausted, generation, kReceiveDrainIterationLimit);
+    }
+#endif
+    queueReceiveContinuation(generation);
     return Internal::SignalEmissionResult::Alive;
+}
+
+void QCWebSocketPrivate::queueReceiveContinuation(quint64 generation)
+{
+    if (!eventDrivenMode || generation != connectionGeneration
+        || queuedReceiveGeneration == generation) {
+        return;
+    }
+    Q_Q(QCWebSocket);
+    queuedReceiveGeneration = generation;
+    QTimer::singleShot(0, q, [this, generation] {
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        observeReceive(this, ReceivePhase::ContinuationStarted, generation);
+#endif
+        if (queuedReceiveGeneration != generation) {
+            return;
+        }
+        queuedReceiveGeneration.reset();
+        if (eventDrivenMode && connectionGeneration == generation) {
+            Q_UNUSED(processIncomingData());
+        }
+    });
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    observeReceive(this, ReceivePhase::ContinuationQueued, generation);
+#endif
 }
 
 QCWebSocketCommandResult QCWebSocketPrivate::sendFrame(const QByteArray &data, unsigned int flags)

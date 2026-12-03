@@ -162,6 +162,8 @@ public:
     QSocketNotifier *socketReadNotifier  = nullptr;
     QSocketNotifier *socketWriteNotifier = nullptr;
     bool eventDrivenMode                 = false;
+    std::optional<quint64> queuedReceiveGeneration;
+    void queueReceiveContinuation(quint64 generation);
 
     Internal::QCWebSocketSendQueue sendQueue;
     bool closeFrameSent    = false;
