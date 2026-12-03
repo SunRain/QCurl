@@ -117,26 +117,26 @@ void QCWebSocketPrivate::teardownForDestruction()
     }
 }
 
-void QCWebSocketPrivate::resetTransport()
+void QCWebSocketPrivate::resetTransport(CURL *detachedHandle)
 {
-    if (!clearRequestHeaders()) {
+    if (!clearRequestHeaders(detachedHandle ? detachedHandle : transportHandle())) {
         retainNonCallableHeaderBacking(std::move(requestHeaders));
     }
-    managedCurlHandle = nullptr;
+    transportBorrow.reset();
 }
 
 bool QCWebSocketPrivate::clearRequestHeaders()
 {
+    return clearRequestHeaders(transportHandle());
+}
+
+bool QCWebSocketPrivate::clearRequestHeaders(CURL *curl)
+{
     if (!requestHeaders) {
         return true;
     }
-
-    CURL *curl = transportHandle();
-    if (curl) {
-        const CURLcode result = CurlOptions::setHttpHeaderList(curl, nullptr);
-        if (result != CURLE_OK) {
-            return false;
-        }
+    if (!curl || CurlOptions::setHttpHeaderList(curl, nullptr) != CURLE_OK) {
+        return false;
     }
 
     requestHeaders.reset();

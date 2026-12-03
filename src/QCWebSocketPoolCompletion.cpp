@@ -7,6 +7,7 @@
 
 #include <QThread>
 
+#include <algorithm>
 #include <utility>
 
 namespace QCurl {
@@ -165,16 +166,31 @@ void QCWebSocketPool::failPendingAcquire(QCWebSocket *socket,
     if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
         return;
     }
+    const auto urlIt = d_ptr->socketToUrl.constFind(socket);
+    if (urlIt == d_ptr->socketToUrl.cend()) {
+        return;
+    }
+    const auto bucket = d_ptr->pools.constFind(*urlIt);
+    if (bucket == d_ptr->pools.cend()
+        || std::none_of(bucket->cbegin(), bucket->cend(), [socket](const auto &conn) {
+               return conn.identity == socket && conn.acquirePromise;
+           })) {
+        return;
+    }
     auto removed = d_ptr->takeConnection(socket);
     if (!removed) {
         return;
     }
-    // promise 脱离容器并由栈上 owner 保活，finish 的同步重入不会释放它。
-    auto promise = std::move(removed->connection.acquirePromise);
-    if (promise) {
-        promise->addResult(QCWebSocketAcquireResult::failure(status, error));
-        promise->finish();
+    auto promise          = std::move(removed->connection.acquirePromise);
+    const auto safeSocket = removed->connection.socket;
+    if (safeSocket) {
+        safeSocket->abort();
     }
+    if (safeSocket) {
+        safeSocket->deleteLater();
+    }
+    promise->addResult(QCWebSocketAcquireResult::failure(status, error));
+    promise->finish();
 }
 
 void QCWebSocketPool::removeConnection(QCWebSocket *socket)
@@ -220,31 +236,10 @@ void QCWebSocketPool::onSocketError(const QString &error)
     if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
         return;
     }
-    const QPointer<QCWebSocket> socket(qobject_cast<QCWebSocket *>(sender()));
-    const auto urlIt = socket ? d_ptr->socketToUrl.constFind(socket.data())
-                              : d_ptr->socketToUrl.cend();
-    if (urlIt == d_ptr->socketToUrl.cend()) {
-        return;
-    }
-    const QUrl url      = *urlIt;
-    bool wasEstablished = true;
-    for (const auto &conn : d_ptr->pools.value(url)) {
-        if (conn.identity == socket.data()) {
-            wasEstablished = !conn.acquirePromise;
-            break;
-        }
-    }
-    const QPointer<QCWebSocketPool> safePool(this);
-    failPendingAcquire(socket.data(), QCWebSocketAcquireResult::Status::ConnectionFailed, error);
-    if (!safePool) {
-        return;
-    }
-    if (socket) {
-        socket->deleteLater();
-    }
-    if (wasEstablished) {
-        Q_EMIT connectionClosed(url);
-    }
+    // 已建立的 socket 自己判断是否重连。只有终态 disconnected 才回收其记录。
+    failPendingAcquire(qobject_cast<QCWebSocket *>(sender()),
+                       QCWebSocketAcquireResult::Status::ConnectionFailed,
+                       error);
 }
 
 void QCWebSocketPool::onSocketDisconnected()
@@ -252,24 +247,27 @@ void QCWebSocketPool::onSocketDisconnected()
     if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
         return;
     }
-    const QPointer<QCWebSocket> socket(qobject_cast<QCWebSocket *>(sender()));
-    const auto urlIt = socket ? d_ptr->socketToUrl.constFind(socket.data())
-                              : d_ptr->socketToUrl.cend();
-    if (urlIt == d_ptr->socketToUrl.cend()) {
+    auto *socket = qobject_cast<QCWebSocket *>(sender());
+    if (!socket || socket->state() != QCWebSocket::State::Closed) {
         return;
     }
-    const QUrl url = *urlIt;
+    auto removed = d_ptr->takeConnection(socket);
+    if (!removed) {
+        return;
+    }
     const QPointer<QCWebSocketPool> safePool(this);
-    failPendingAcquire(socket.data(),
-                       QCWebSocketAcquireResult::Status::ConnectionFailed,
-                       QStringLiteral("WebSocket disconnected during acquire"));
-    if (!safePool) {
-        return;
+    socket->deleteLater();
+    auto promise = std::move(removed->connection.acquirePromise);
+    if (promise) {
+        promise->addResult(
+            QCWebSocketAcquireResult::failure(QCWebSocketAcquireResult::Status::ConnectionFailed,
+                                              QStringLiteral(
+                                                  "WebSocket disconnected during acquire")));
+        promise->finish();
     }
-    if (socket) {
-        socket->deleteLater();
+    if (safePool) {
+        Q_EMIT connectionClosed(removed->url);
     }
-    Q_EMIT connectionClosed(url);
 }
 
 } // namespace QCurl

@@ -109,7 +109,7 @@ bool QCCurlMultiManager::addTransfer(QCCurlHandleManager &&handle,
 }
 
 bool QCCurlMultiManager::addPersistentTransfer(QCCurlHandleManager &&handle,
-                                               TransferPersistentCompletionHandler completion,
+                                               QCCurlPersistentTransferCallbacks callbacks,
                                                TransferToken *tokenOut,
                                                QString *error)
 {
@@ -117,7 +117,7 @@ bool QCCurlMultiManager::addPersistentTransfer(QCCurlHandleManager &&handle,
         *tokenOut = 0;
     }
     if (!validateTransferInput(handle,
-                               static_cast<bool>(completion),
+                               callbacks.borrow && callbacks.handshake && callbacks.revoke,
                                m_isShuttingDown.load(std::memory_order_relaxed),
                                m_isReady && m_baseDomain && m_baseDomain->multi,
                                m_initializationError,
@@ -128,12 +128,12 @@ bool QCCurlMultiManager::addPersistentTransfer(QCCurlHandleManager &&handle,
     }
 
     auto transfer = QSharedPointer<QCCurlMultiTransferRecord>::create(std::move(handle));
-    transfer->bindPersistentCompletionHandler(std::move(completion));
+    transfer->bindPersistentTransfer(std::move(callbacks));
     return registerTransferRecord(transfer, tokenOut, error);
 }
 
 bool registerPersistentTransfer(QCCurlPersistentTransferConfigurator configure,
-                                QCCurlPersistentTransferCompletionHandler completion,
+                                QCCurlPersistentTransferCallbacks callbacks,
                                 QCCurlTransferToken *token,
                                 QString *error)
 {
@@ -159,7 +159,7 @@ bool registerPersistentTransfer(QCCurlPersistentTransferConfigurator configure,
         return false;
     }
     return QCCurlMultiManager::instance()->addPersistentTransfer(std::move(handle),
-                                                                 std::move(completion),
+                                                                 std::move(callbacks),
                                                                  token,
                                                                  error);
 }
@@ -182,8 +182,8 @@ bool QCCurlMultiManager::registerTransferRecord(
     }
 
     CURL *easy         = transfer->handle();
-    const QString kind = transfer->hasPersistentCompletionHandler() ? QStringLiteral("persistent")
-                                                                    : QStringLiteral("generic");
+    const QString kind = transfer->isPersistent() ? QStringLiteral("persistent")
+                                                  : QStringLiteral("generic");
     if (m_activeTransfers.contains(easy)) {
         setTransferError(error, QStringLiteral("%1 multi 传输的 easy handle 已注册").arg(kind));
         return false;

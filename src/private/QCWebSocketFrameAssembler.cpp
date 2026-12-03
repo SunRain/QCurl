@@ -244,6 +244,7 @@ WebSocketFrameDisposition processControlFrame(QCWebSocketPrivate *d,
         return result == SignalEmissionResult::Destroyed ? WebSocketFrameDisposition::Destroyed
                                                          : WebSocketFrameDisposition::Continue;
     }
+    const auto generation = d->connectionGeneration;
     if (completedFlags & CURLWS_PING) {
         const auto result = emitWebSocketSignal(q, [payload](QCWebSocket *socket) {
             Q_EMIT socket->pingReceived(payload);
@@ -251,8 +252,10 @@ WebSocketFrameDisposition processControlFrame(QCWebSocketPrivate *d,
         if (result == SignalEmissionResult::Destroyed) {
             return WebSocketFrameDisposition::Destroyed;
         }
-        if (d->options.autoPongEnabled()
-            && !d->sendFrame(payload, CURLWS_PONG).isAccepted()) {
+        if (d->connectionGeneration != generation) {
+            return WebSocketFrameDisposition::Stop;
+        }
+        if (d->options.autoPongEnabled() && !d->sendFrame(payload, CURLWS_PONG).isAccepted()) {
             return WebSocketFrameDisposition::Stop;
         }
         return WebSocketFrameDisposition::Continue;
@@ -270,11 +273,17 @@ WebSocketFrameDisposition processControlFrame(QCWebSocketPrivate *d,
     if (d->setState(QCWebSocket::State::Closing) == SignalEmissionResult::Destroyed) {
         return WebSocketFrameDisposition::Destroyed;
     }
+    if (d->connectionGeneration != generation) {
+        return WebSocketFrameDisposition::Stop;
+    }
     const auto closeResult = emitWebSocketSignal(q, [wireCloseCode, reason](QCWebSocket *socket) {
         Q_EMIT socket->closeReceived(wireCloseCode, reason);
     });
     if (closeResult == SignalEmissionResult::Destroyed) {
         return WebSocketFrameDisposition::Destroyed;
+    }
+    if (d->connectionGeneration != generation) {
+        return WebSocketFrameDisposition::Stop;
     }
     if (!d->closeFrameSent) {
         static_cast<void>(d->queueClosePayload(payload));

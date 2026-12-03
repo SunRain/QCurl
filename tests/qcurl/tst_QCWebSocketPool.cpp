@@ -36,6 +36,7 @@
 
 using namespace QCurl;
 
+
 class TestQCWebSocketPool : public QObject
 {
     Q_OBJECT
@@ -50,8 +51,10 @@ private Q_SLOTS:
     void testConstructor();       // 构造函数和默认配置
     void testAcquireAndRelease(); // 基本获取和释放
     void testConnectionReuse();   // 连接复用验证
-    void testMultipleUrls();      // 多个 URL 独立池
-    void testMaxPoolSize();       // 池大小限制
+    void testLeaseDuringReconnect_data();
+    void testLeaseDuringReconnect();
+    void testMultipleUrls(); // 多个 URL 独立池
+    void testMaxPoolSize();  // 池大小限制
 
     // ========== 池管理测试 ==========
     void testPreWarm();    // 预热连接
@@ -243,6 +246,73 @@ void TestQCWebSocketPool::cleanup()
 // ============================================================================
 // 核心功能测试
 // ============================================================================
+
+void TestQCWebSocketPool::testLeaseDuringReconnect_data()
+{
+    QTest::addColumn<bool>("autoReconnect");
+    QTest::newRow("reconnect-same-lease") << true;
+    QTest::newRow("terminal-without-reconnect") << false;
+}
+
+void TestQCWebSocketPool::testLeaseDuringReconnect()
+{
+    QFETCH(bool, autoReconnect);
+    QCWebSocketPoolConfig config;
+    config.setAutoReconnect(autoReconnect);
+    config.setEnableKeepAlive(false);
+    config.setMaxPoolSize(1);
+    config.setMinIdleConnections(0);
+    pool = new QCWebSocketPool(config);
+    QCOMPARE(pool->config().maxPoolSize(), 1);
+    applyLocalWssConfig(pool);
+    const QString caseId = QString::fromLatin1(QTest::currentDataTag());
+    const QUrl url = TestWebSocketEvidenceUtils::buildCaseUrl(m_testServer.urlWithPath(
+                                                                  QStringLiteral(
+                                                                      "/echo?pong=disconnect")),
+                                                              {},
+                                                              caseId);
+    const auto acquired = awaitAcquire(url);
+    QCWebSocket *socket = resolveSocket(acquired);
+    QVERIFY(socket);
+    QSignalSpy reconnect(socket, &QCWebSocket::reconnectAttempt);
+    QSignalSpy connected(socket, &QCWebSocket::connected);
+    QSignalSpy closed(pool, &QCWebSocketPool::connectionClosed);
+    auto statusDuringRetry = QCWebSocketPool::LeaseResult::InactiveLease;
+    auto parallelAcquire   = QCWebSocketAcquireResult::Status::Success;
+    QObject retryContext;
+    connect(socket, &QCWebSocket::reconnectAttempt, &retryContext, [&]() {
+        QCWebSocket *resolved = nullptr;
+        statusDuringRetry     = pool->resolveLease(acquired.leaseId(), &resolved);
+        if (resolved == socket) {
+            const auto future = pool->acquire(url);
+            QVERIFY(future.isFinished());
+            parallelAcquire = future.result().status();
+        }
+    });
+    QVERIFY(socket->ping(QByteArrayLiteral("drop-transport")).isAccepted());
+    if (autoReconnect) {
+        QTRY_COMPARE_WITH_TIMEOUT(reconnect.count(), 1, 2000);
+        QCOMPARE(statusDuringRetry, QCWebSocketPool::LeaseResult::Success);
+        QCOMPARE(parallelAcquire, QCWebSocketAcquireResult::Status::PoolLimitReached);
+        QCOMPARE(closed.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 1, 3000);
+        const auto handshakes = TestWebSocketEvidenceUtils::waitCaseEvents(m_artifactsPath,
+                                                                           caseId,
+                                                                           QStringLiteral(
+                                                                               "handshake_ok"),
+                                                                           2,
+                                                                           1000);
+        QCOMPARE(handshakes.size(), 2);
+        QCOMPARE(pool->release(acquired.leaseId()), QCWebSocketPool::LeaseResult::Success);
+        const auto reused = awaitAcquire(url);
+        QCOMPARE(resolveSocket(reused), socket);
+        socket->abort();
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, 2000);
+    QCOMPARE(pool->statistics(url).totalConnections(), 0);
+    QCOMPARE(pool->resolveLease(acquired.leaseId(), &socket),
+             QCWebSocketPool::LeaseResult::InactiveLease);
+}
 
 void TestQCWebSocketPool::testConstructor()
 {
@@ -626,6 +696,7 @@ void TestQCWebSocketPool::testMaxTotalConnections()
         releaseSocket(s);
     }
 }
+
 
 void TestQCWebSocketPool::testAcquireResultCarriesPureValueLease()
 {

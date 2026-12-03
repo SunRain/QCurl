@@ -55,14 +55,18 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::takeFini
     }
 
     QCCurlMultiTransferRecord *record = transferIt.value().data();
-    if (record->hasPersistentCompletionHandler()) {
+    if (record->isPersistent()) {
+        auto handshake = record->takeHandshakeHandler();
+        if (!handshake) {
+            return std::nullopt;
+        }
         long responseCode = 0;
         curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &responseCode);
         FinishedTransfer transfer;
-        transfer.persistentRecord     = transferIt.value();
-        transfer.persistentCompletion = record->takePersistentCompletionHandler();
-        transfer.curlCode             = message->data.result;
-        transfer.httpStatusCode       = responseCode;
+        transfer.persistentRecord = transferIt.value();
+        transfer.handshake        = std::move(handshake);
+        transfer.curlCode         = message->data.result;
+        transfer.httpStatusCode   = responseCode;
         return transfer;
     }
     if (const auto &state = record->transferState()) {
@@ -105,9 +109,8 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::detachTr
         return std::nullopt;
     }
 
-    CURL *easy            = transferIt.key();
-    const bool persistent = record->hasPersistentCompletionHandler();
-    long responseCode     = 0;
+    CURL *easy        = transferIt.key();
+    long responseCode = 0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &responseCode);
     if (!removeTransferHandleLocked(transferIt.value(), result, context)) {
         return std::nullopt;
@@ -139,9 +142,9 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::detachTr
     FinishedTransfer transfer;
     transfer.curlCode       = result;
     transfer.httpStatusCode = responseCode;
-    if (persistent) {
-        transfer.persistentRecord     = transferIt.value();
-        transfer.persistentCompletion = transferIt.value()->takePersistentCompletionHandler();
+    if (record->isPersistent()) {
+        transfer.persistentRecord       = transferIt.value();
+        transfer.revokePersistentBorrow = record->takeRevokeHandler();
     } else {
         transfer.completion     = transferIt.value()->takeCompletionHandler();
         transfer.reply          = transferIt.value()->observer();
@@ -205,10 +208,15 @@ void QCCurlMultiManager::retryDetachTransferRecord(
 
 void QCCurlMultiManager::dispatchFinishedTransfer(FinishedTransfer &&transfer)
 {
-    if (transfer.persistentCompletion) {
-        transfer.persistentCompletion(transfer.persistentRecord->token(),
-                                      transfer.curlCode,
-                                      transfer.httpStatusCode);
+    if (transfer.handshake) {
+        transfer.handshake(transfer.persistentRecord->token(),
+                           transfer.curlCode,
+                           transfer.httpStatusCode);
+        return;
+    }
+    if (transfer.revokePersistentBorrow) {
+        transfer.revokePersistentBorrow(transfer.persistentRecord->token(),
+                                        transfer.persistentRecord->handle());
         return;
     }
     if (transfer.completion) {

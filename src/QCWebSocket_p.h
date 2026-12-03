@@ -78,7 +78,8 @@ public:
     // ==================
 
     /// 当前 WebSocket 连接状态
-    QCWebSocket::State state = QCWebSocket::State::Unconnected;
+    QCWebSocket::State state     = QCWebSocket::State::Unconnected;
+    quint64 connectionGeneration = 0; ///< 作废旧连接的排队工作和信号后续操作。
 
     /// WebSocket 服务器 URL
     QUrl url;
@@ -90,8 +91,8 @@ public:
     // libcurl 资源（RAII 管理）
     // ==================
 
-    quintptr transferToken  = 0;
-    CURL *managedCurlHandle = nullptr; ///< non-owning；由 persistent multi transfer 保活
+    quintptr transferToken = 0;
+    std::shared_ptr<QCCurlPersistentTransferBorrow> transportBorrow;
 
     // ==================
     // 消息处理
@@ -187,21 +188,17 @@ public:
      */
     [[nodiscard]] Internal::SignalEmissionResult processIncomingData();
 
-    /**
-     * @brief 处理错误情况
-     * @param error 错误描述字符串
-     *
-     * 设置错误信息、更新状态为 Error，并发射 errorOccurred() 信号。
-     */
+    /// 提交 Connecting 并在当前连接代次排队握手。
+    void startOpen();
+
+    /// 取消重连等待，并清除触发重连所需的关闭状态。
+    void cancelReconnect();
+
+    /// 记录错误并发射 errorOccurred()；由调用方继续提交连接终态。
     [[nodiscard]] Internal::SignalEmissionResult handleError(const QString &error);
 
-    /**
-     * @brief 清理连接资源
-     *
-     * 停止接收定时器，清理缓冲区，设置状态为 Closed。
-     * 发射 disconnected() 信号。
-     */
-    [[nodiscard]] Internal::SignalEmissionResult cleanupConnection();
+    /// 撤销当前传输，随后根据重连策略安排重连或提交最终断开。
+    [[nodiscard]] Internal::SignalEmissionResult cleanupConnection(CURL *detachedHandle = nullptr);
 
     /// 同步撤销析构期资源；不发射业务信号、不重连，也不依赖 DeferredDelete。
     void teardownForDestruction();
@@ -211,13 +208,15 @@ public:
 
     /// 处理 multi 驱动的握手完成通知；token 对应的传输在 teardown 前持有 easy handle。
     void onHandshakeFinished(quintptr token, CURLcode result, long httpStatus);
-    void resetTransport();
+    void onTransportRevoked(quintptr token, CURL *detachedHandle);
+    void resetTransport(CURL *detachedHandle = nullptr);
 
     /**
      * @brief 清理握手 header list，并从 easy handle 上解除绑定。
      * @return 已安全解除绑定或当前没有 header list 时返回 true。
      */
     [[nodiscard]] bool clearRequestHeaders();
+    [[nodiscard]] bool clearRequestHeaders(CURL *curl);
 
     /**
      * @brief 发送 WebSocket 数据帧
@@ -271,25 +270,10 @@ public:
     // 自动重连方法（Other Extras 组件，Preview 成熟度）
     // ==================
 
-    /**
-     * @brief 处理连接断开并判断是否重连
-     * @param closeCode WebSocket 关闭状态码
-     *
-     * 根据重连策略判断是否应该重连：
-     * - 如果应该重连，设置延迟定时器
-     * - 如果不重连，发射 disconnected() 信号
-     */
-    [[nodiscard]] Internal::SignalEmissionResult handleDisconnection(
-        QCWebSocket::CloseCode closeCode);
+    /// 提交重连等待或最终断开，并发布相应信号。
+    [[nodiscard]] Internal::SignalEmissionResult handleDisconnection();
 
-    /**
-     * @brief 尝试重新连接
-     *
-     * 被 reconnectTimer 触发，执行实际的重连操作。
-     * - 增加重连计数
-     * - 发射 reconnectAttempt() 信号
-     * - 调用 open() 重新连接
-     */
+    /// 从当前代次的定时器开始下一次握手，保留尝试计数。
     void attemptReconnect();
 
 private:
@@ -298,12 +282,6 @@ private:
 
     Q_DISABLE_COPY(QCWebSocketPrivate)
 };
-
-namespace Internal {
-
-Q_DECL_HIDDEN void scheduleWebSocketOpen(QCWebSocket *q, QCWebSocketPrivate *d);
-
-} // namespace Internal
 
 } // namespace QCurl
 

@@ -111,6 +111,9 @@ void QCCurlMultiTransferRecord::publishActiveHandle() noexcept
     if (m_transferState) {
         m_transferState->activeEasyHandle = handle();
     }
+    if (m_persistent.borrow) {
+        m_persistent.borrow->handle = handle();
+    }
 }
 
 void QCCurlMultiTransferRecord::clearActiveHandle() noexcept
@@ -118,6 +121,9 @@ void QCCurlMultiTransferRecord::clearActiveHandle() noexcept
     if (m_transferState) {
         m_transferState->receiveIdle.stop();
         m_transferState->activeEasyHandle = nullptr;
+    }
+    if (m_persistent.borrow) {
+        m_persistent.borrow->handle = nullptr;
     }
 }
 
@@ -136,20 +142,24 @@ QCCurlMultiTransferRecord::CompletionHandler QCCurlMultiTransferRecord::takeComp
     return std::move(m_completionHandler);
 }
 
-void QCCurlMultiTransferRecord::bindPersistentCompletionHandler(PersistentCompletionHandler handler)
+void QCCurlMultiTransferRecord::bindPersistentTransfer(QCCurlPersistentTransferCallbacks callbacks)
 {
-    m_persistentCompletionHandler = std::move(handler);
+    m_persistent = std::move(callbacks);
 }
 
-bool QCCurlMultiTransferRecord::hasPersistentCompletionHandler() const noexcept
+bool QCCurlMultiTransferRecord::isPersistent() const noexcept
 {
-    return static_cast<bool>(m_persistentCompletionHandler);
+    return static_cast<bool>(m_persistent.borrow);
 }
 
-QCCurlMultiTransferRecord::PersistentCompletionHandler
-QCCurlMultiTransferRecord::takePersistentCompletionHandler() noexcept
+QCCurlMultiTransferRecord::HandshakeHandler QCCurlMultiTransferRecord::takeHandshakeHandler() noexcept
 {
-    return std::move(m_persistentCompletionHandler);
+    return std::exchange(m_persistent.handshake, {});
+}
+
+QCCurlMultiTransferRecord::RevokeHandler QCCurlMultiTransferRecord::takeRevokeHandler() noexcept
+{
+    return std::exchange(m_persistent.revoke, {});
 }
 
 bool QCCurlMultiTransferRecord::bindPrivate(QString *errorMessage)

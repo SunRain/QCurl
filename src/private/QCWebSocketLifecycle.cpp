@@ -141,10 +141,12 @@ Internal::SignalEmissionResult handleOpenFailure(CURL *curl,
 {
     const QString message = QString::fromUtf8(curl_easy_strerror(code));
     setFailureCloseCode(d, code);
+    const auto generation = d->connectionGeneration;
     if (reportSslError(curl, code, message, q) == Internal::SignalEmissionResult::Destroyed) {
         return Internal::SignalEmissionResult::Destroyed;
     }
-    return d->handleError(message);
+    return d->connectionGeneration == generation ? d->handleError(message)
+                                                 : Internal::SignalEmissionResult::Alive;
 }
 
 Internal::SignalEmissionResult finishOpen(QCWebSocketPrivate *d, QCWebSocket *q)
@@ -154,14 +156,20 @@ Internal::SignalEmissionResult finishOpen(QCWebSocketPrivate *d, QCWebSocket *q)
     d->lastWireCloseCode     = static_cast<int>(d->lastCloseCode);
     d->hasRetriableCloseCode = false;
 
+    const auto token = d->transferToken;
     if (d->setState(QCWebSocket::State::Connected) == Internal::SignalEmissionResult::Destroyed) {
         return Internal::SignalEmissionResult::Destroyed;
+    }
+    if (d->transferToken != token || !d->transportHandle()) {
+        return Internal::SignalEmissionResult::Alive;
     }
     if (Internal::emitWebSocketSignal(q, [](QCWebSocket *socket) { Q_EMIT socket->connected(); })
         == Internal::SignalEmissionResult::Destroyed) {
         return Internal::SignalEmissionResult::Destroyed;
     }
-    return d->enableEventDrivenReceive();
+    return d->transferToken == token && d->transportHandle()
+               ? d->enableEventDrivenReceive()
+               : Internal::SignalEmissionResult::Alive;
 }
 
 void performOpen(QCWebSocketPrivate *d, QCWebSocket *q)
@@ -171,52 +179,45 @@ void performOpen(QCWebSocketPrivate *d, QCWebSocket *q)
     }
 
     QPointer<QCWebSocket> safeSocket(q);
+    const auto generation                   = d->connectionGeneration;
     QCCurlMultiManager::TransferToken token = 0;
     QString addError;
-    const bool added = registerPersistentTransfer(
-        [safeSocket, d](CURL *curl, QString *error) {
-            if (!safeSocket) {
-                return false;
-            }
-            d->managedCurlHandle  = curl;
-            const bool configured = configureOpen(curl, d);
-            if (!safeSocket) {
-                return false;
-            }
-            if (!configured && error && d->errorString.isEmpty()) {
-                *error = QStringLiteral("WebSocket easy handle 配置失败");
-            }
-            return configured && safeSocket;
-        },
-        [safeSocket, d](quintptr readyToken, CURLcode result, long httpStatus) {
-            Q_UNUSED(httpStatus);
-            if (!safeSocket) {
-                return;
-            }
-            d->onHandshakeFinished(readyToken, result, httpStatus);
-        },
-        &token,
-        &addError);
+    auto borrow = std::make_shared<QCCurlPersistentTransferBorrow>();
+    const bool added
+        = registerPersistentTransfer([d](CURL *curl, QString *) { return configureOpen(curl, d); },
+                                     {borrow,
+                                      [safeSocket,
+                                       d](quintptr readyToken, CURLcode result, long httpStatus) {
+                                          if (safeSocket) {
+                                              d->onHandshakeFinished(readyToken, result, httpStatus);
+                                          }
+                                      },
+                                      [safeSocket, d](quintptr revokedToken, CURL *detachedHandle) {
+                                          if (safeSocket) {
+                                              d->onTransportRevoked(revokedToken, detachedHandle);
+                                          }
+                                      }},
+                                     &token,
+                                     &addError);
+    if (!safeSocket || d->connectionGeneration != generation) {
+        if (added) {
+            removePersistentTransfer(token);
+        }
+        return;
+    }
     if (!added) {
-        if (!safeSocket) {
-            return;
+        const QString error = !d->errorString.isEmpty() ? d->errorString
+                              : !addError.isEmpty()     ? addError
+                                                        : q->tr("无法注册 WebSocket multi 握手");
+        if (d->handleError(error) == Internal::SignalEmissionResult::Alive
+            && d->connectionGeneration == generation) {
+            Q_UNUSED(d->cleanupConnection());
         }
-        // Core owns and destroys the temporary easy handle when registration
-        // fails; clear the borrowed observer before any synchronously reentrant
-        // error signal can call cleanupConnection()/abort().
-        d->managedCurlHandle = nullptr;
-        if (d->errorString.isEmpty()) {
-            const auto result = d->handleError(
-                addError.isEmpty() ? q->tr("无法注册 WebSocket multi 握手") : addError);
-            if (result == Internal::SignalEmissionResult::Destroyed) {
-                return;
-            }
-        }
-        d->resetTransport();
         return;
     }
 
-    d->transferToken = token;
+    d->transportBorrow = std::move(borrow);
+    d->transferToken   = token;
 }
 
 } // namespace
@@ -227,9 +228,10 @@ Internal::SignalEmissionResult QCWebSocketPrivate::setState(QCWebSocket::State n
         return Internal::SignalEmissionResult::Alive;
     }
 
-    const bool wasValid = state == QCWebSocket::State::Connected;
-    state               = newState;
-    const bool valid    = state == QCWebSocket::State::Connected;
+    const auto generation = connectionGeneration;
+    const bool wasValid   = state == QCWebSocket::State::Connected;
+    state                 = newState;
+    const bool valid      = state == QCWebSocket::State::Connected;
 
     Q_Q(QCWebSocket);
     if (Internal::emitWebSocketSignal(q,
@@ -239,7 +241,7 @@ Internal::SignalEmissionResult QCWebSocketPrivate::setState(QCWebSocket::State n
         == Internal::SignalEmissionResult::Destroyed) {
         return Internal::SignalEmissionResult::Destroyed;
     }
-    if (wasValid != valid) {
+    if (connectionGeneration == generation && state == newState && wasValid != valid) {
         return Internal::emitWebSocketSignal(q, [valid](QCWebSocket *socket) {
             Q_EMIT socket->isValidChanged(valid);
         });
@@ -250,9 +252,6 @@ Internal::SignalEmissionResult QCWebSocketPrivate::setState(QCWebSocket::State n
 Internal::SignalEmissionResult QCWebSocketPrivate::handleError(const QString &error)
 {
     errorString = error;
-    if (setState(QCWebSocket::State::Unconnected) == Internal::SignalEmissionResult::Destroyed) {
-        return Internal::SignalEmissionResult::Destroyed;
-    }
     Q_Q(QCWebSocket);
     return Internal::emitWebSocketSignal(q, [error](QCWebSocket *socket) {
         Q_EMIT socket->errorOccurred(error);
@@ -262,49 +261,46 @@ Internal::SignalEmissionResult QCWebSocketPrivate::handleError(const QString &er
 void QCWebSocketPrivate::onHandshakeFinished(quintptr token, CURLcode result, long httpStatus)
 {
     Q_UNUSED(httpStatus);
-    if (token == 0 || transferToken != token) {
+    if (token == 0 || transferToken != token || !transportHandle()) {
         return;
     }
     static_cast<void>(clearRequestHeaders());
 
     Q_Q(QCWebSocket);
-    if (result == CURLE_ABORTED_BY_CALLBACK) {
-        transferToken = 0;
-        resetTransport();
-        if (setState(QCWebSocket::State::Closed) == Internal::SignalEmissionResult::Destroyed) {
-            return;
-        }
-        static_cast<void>(Internal::emitWebSocketSignal(q, [](QCWebSocket *socket) {
-            Q_EMIT socket->disconnected();
-        }));
-        return;
-    }
     if (result != CURLE_OK) {
-        if (handleOpenFailure(managedCurlHandle, result, this, q)
-            == Internal::SignalEmissionResult::Destroyed) {
+        if (handleOpenFailure(transportHandle(), result, this, q)
+                == Internal::SignalEmissionResult::Destroyed
+            || transferToken != token) {
             return;
         }
-        transferToken = 0;
-        resetTransport();
-        removePersistentTransfer(token);
-        if (options.reconnectPolicy().shouldRetry(lastCloseCode, reconnectAttemptCount + 1)) {
-            const auto reconnectResult = handleDisconnection(lastCloseCode);
-            Q_UNUSED(reconnectResult);
-        }
+        Q_UNUSED(cleanupConnection());
         return;
     }
 
     finishOpen(this, q);
 }
 
-CURL *QCWebSocketPrivate::transportHandle() const noexcept
+void QCWebSocketPrivate::onTransportRevoked(quintptr token, CURL *detachedHandle)
 {
-    return managedCurlHandle;
+    if (token == 0 || transferToken != token) {
+        return;
+    }
+    transferToken = 0;
+    cancelReconnect();
+    Q_UNUSED(cleanupConnection(detachedHandle));
 }
 
-Internal::SignalEmissionResult QCWebSocketPrivate::cleanupConnection()
+CURL *QCWebSocketPrivate::transportHandle() const noexcept
 {
-    static_cast<void>(clearRequestHeaders());
+    return transportBorrow ? transportBorrow->handle : nullptr;
+}
+
+Internal::SignalEmissionResult QCWebSocketPrivate::cleanupConnection(CURL *detachedHandle)
+{
+    if (state == QCWebSocket::State::Closed) {
+        return Internal::SignalEmissionResult::Alive;
+    }
+    ++connectionGeneration;
     const quintptr token = transferToken;
     transferToken        = 0;
     if (socketReadNotifier) {
@@ -335,39 +331,30 @@ Internal::SignalEmissionResult QCWebSocketPrivate::cleanupConnection()
     sendQueue.clear();
     closeFrameSent    = false;
     peerCloseReceived = false;
-    resetTransport();
+    resetTransport(detachedHandle);
 
     if (token != 0) {
         removePersistentTransfer(token);
     }
-    static_cast<void>(clearRequestHeaders());
 
-    if (hasRetriableCloseCode
-        && options.reconnectPolicy().shouldRetry(lastCloseCode, reconnectAttemptCount + 1)) {
-        const QCWebSocket::CloseCode closeCode = lastCloseCode;
-        if (setState(QCWebSocket::State::Unconnected) == Internal::SignalEmissionResult::Destroyed) {
-            return Internal::SignalEmissionResult::Destroyed;
-        }
-        return handleDisconnection(closeCode);
-    }
+    return handleDisconnection();
+}
 
-    if (setState(QCWebSocket::State::Closed) == Internal::SignalEmissionResult::Destroyed) {
-        return Internal::SignalEmissionResult::Destroyed;
+void QCWebSocketPrivate::startOpen()
+{
+    const auto generation = ++connectionGeneration;
+    errorString.clear();
+    if (setState(QCWebSocket::State::Connecting) == Internal::SignalEmissionResult::Destroyed
+        || connectionGeneration != generation) {
+        return;
     }
     Q_Q(QCWebSocket);
-    return Internal::emitWebSocketSignal(q, [](QCWebSocket *socket) {
-        Q_EMIT socket->disconnected();
+    QTimer::singleShot(0, q, [q, this, generation]() {
+        if (connectionGeneration == generation) {
+            performOpen(this, q);
+        }
     });
 }
-
-namespace Internal {
-
-Q_DECL_HIDDEN void scheduleWebSocketOpen(QCWebSocket *q, QCWebSocketPrivate *d)
-{
-    QTimer::singleShot(0, q, [q, d]() { performOpen(d, q); });
-}
-
-} // namespace Internal
 
 } // namespace QCurl
 

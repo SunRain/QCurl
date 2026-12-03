@@ -25,6 +25,14 @@ enum class FlushAction {
     Destroyed,
 };
 
+void recordAbnormalClosure(QCWebSocketPrivate *socket)
+{
+    socket->lastCloseCode         = QCWebSocket::CloseCode::AbnormalClosure;
+    socket->lastWireCloseCode     = static_cast<int>(socket->lastCloseCode);
+    socket->hasRetriableCloseCode = true;
+}
+
+
 [[nodiscard]] FlushAction handleFlushResult(
     QCWebSocketPrivate *socket, const Internal::QCWebSocketSendQueue::FlushResult &result)
 {
@@ -80,6 +88,20 @@ enum class FlushAction {
     return FlushAction::Return;
 }
 
+Internal::SignalEmissionResult handleReceiveError(QCWebSocketPrivate *socket, CURLcode result,
+                                                 quint64 generation)
+{
+    recordAbnormalClosure(socket);
+    const auto message = result == CURLE_GOT_NOTHING
+                             ? QStringLiteral("WebSocket peer closed without a close frame")
+                             : QString::fromUtf8(curl_easy_strerror(result));
+    if (socket->handleError(message) == Internal::SignalEmissionResult::Destroyed) {
+        return Internal::SignalEmissionResult::Destroyed;
+    }
+    return socket->connectionGeneration == generation ? socket->cleanupConnection()
+                                                       : Internal::SignalEmissionResult::Alive;
+}
+
 } // namespace
 
 Internal::SignalEmissionResult QCWebSocketPrivate::processIncomingData()
@@ -89,34 +111,21 @@ Internal::SignalEmissionResult QCWebSocketPrivate::processIncomingData()
     }
 
     Q_Q(QCWebSocket);
-    for (int i = 0; i < kReceiveDrainIterationLimit; ++i) {
+    const auto generation = connectionGeneration;
+    for (int i = 0; i < kReceiveDrainIterationLimit && generation == connectionGeneration; ++i) {
+        CURL *curl = transportHandle();
+        if (!curl) {
+            return Internal::SignalEmissionResult::Alive;
+        }
         char buffer[kReceiveBufferBytes];
         size_t received           = 0;
         const curl_ws_frame *meta = nullptr;
-        const CURLcode result     = curl_ws_recv(transportHandle(),
-                                                 buffer,
-                                                 sizeof(buffer),
-                                                 &received,
-                                                 &meta);
+        const CURLcode result     = curl_ws_recv(curl, buffer, sizeof(buffer), &received, &meta);
         if (result == CURLE_AGAIN) {
             return Internal::SignalEmissionResult::Alive;
         }
-        if (result == CURLE_GOT_NOTHING) {
-            lastCloseCode         = QCWebSocket::CloseCode::AbnormalClosure;
-            lastWireCloseCode     = static_cast<int>(lastCloseCode);
-            hasRetriableCloseCode = true;
-            if (handleError(QStringLiteral("WebSocket peer closed without a close frame"))
-                == Internal::SignalEmissionResult::Destroyed) {
-                return Internal::SignalEmissionResult::Destroyed;
-            }
-            return cleanupConnection();
-        }
         if (result != CURLE_OK) {
-            if (handleError(QString::fromUtf8(curl_easy_strerror(result)))
-                == Internal::SignalEmissionResult::Destroyed) {
-                return Internal::SignalEmissionResult::Destroyed;
-            }
-            return cleanupConnection();
+            return handleReceiveError(this, result, generation);
         }
         if (!meta) {
             return protocolError(QCWebSocket::CloseCode::ProtocolError,
@@ -162,11 +171,12 @@ QCWebSocketCommandResult QCWebSocketPrivate::enqueueFrame(const QByteArray &data
                                                           unsigned int flags,
                                                           bool closeFrame)
 {
-    if (state != QCWebSocket::State::Connected
-        && !(state == QCWebSocket::State::Closing && closeFrame)) {
-        return QCWebSocketCommandResult::rejected(
-            QCWebSocketCommandResult::Status::InvalidState,
-            QStringLiteral("当前 WebSocket 状态不接受发送命令"));
+    if (!transportHandle()
+        || (state != QCWebSocket::State::Connected
+            && !(state == QCWebSocket::State::Closing && closeFrame))) {
+        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
+                                                  QStringLiteral(
+                                                      "当前 WebSocket 状态不接受发送命令"));
     }
     QString queueError;
     if (!sendQueue.enqueue(data, flags, closeFrame, options.maxPendingSendBytes(), &queueError)) {
@@ -221,7 +231,9 @@ QCWebSocketCommandResult QCWebSocketPrivate::queueCloseFrame(QCWebSocket::CloseC
     payload.append(static_cast<char>((code >> WsClose::kCloseCodeByteShift) & 0xFF));
     payload.append(static_cast<char>(code & 0xFF));
     payload.append(WsClose::truncateReason(reason));
-    if (setState(QCWebSocket::State::Closing) == Internal::SignalEmissionResult::Destroyed) {
+    const auto generation = connectionGeneration;
+    if (setState(QCWebSocket::State::Closing) == Internal::SignalEmissionResult::Destroyed
+        || connectionGeneration != generation) {
         return QCWebSocketCommandResult::accepted(payload.size());
     }
     return queueClosePayload(payload);
@@ -247,21 +259,16 @@ QCWebSocketCommandResult QCWebSocketPrivate::queueClosePayload(const QByteArray 
 Internal::SignalEmissionResult QCWebSocketPrivate::protocolError(QCWebSocket::CloseCode closeCode,
                                                                  const QString &message)
 {
-    errorString = message;
-    Q_Q(QCWebSocket);
-    if (Internal::emitWebSocketSignal(q,
-                                      [message](QCWebSocket *socket) {
-                                          Q_EMIT socket->errorOccurred(message);
-                                      })
-        == Internal::SignalEmissionResult::Destroyed) {
+    const auto generation = connectionGeneration;
+    if (handleError(message) == Internal::SignalEmissionResult::Destroyed) {
         return Internal::SignalEmissionResult::Destroyed;
+    }
+    if (connectionGeneration != generation) {
+        return Internal::SignalEmissionResult::Alive;
     }
     if (state == QCWebSocket::State::Connected || state == QCWebSocket::State::Closing) {
         static_cast<void>(queueCloseFrame(closeCode, message.toUtf8()));
         return Internal::SignalEmissionResult::Alive;
-    }
-    if (setState(QCWebSocket::State::Unconnected) == Internal::SignalEmissionResult::Destroyed) {
-        return Internal::SignalEmissionResult::Destroyed;
     }
     return cleanupConnection();
 }

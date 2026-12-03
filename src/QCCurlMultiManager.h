@@ -66,8 +66,7 @@ public:
     /// 接收安全 detached handle；HTTP 隔离通知以无效 handle 表示不转移所有权。
     using TransferCompletionHandler
         = std::function<void(QCCurlHandleManager &&handle, CURLcode result, long httpStatus)>;
-    using TransferToken                       = QCCurlTransferToken;
-    using TransferPersistentCompletionHandler = QCCurlPersistentTransferCompletionHandler;
+    using TransferToken = QCCurlTransferToken;
 
     /// 仅组织本次 HTTP admission 的依赖；state 与 reply 共享，不复制请求快照。
     struct HttpAdmission
@@ -121,7 +120,7 @@ public:
      */
     [[nodiscard]] Q_DECL_HIDDEN bool addPersistentTransfer(
         QCCurlHandleManager &&handle,
-        TransferPersistentCompletionHandler completion,
+        QCCurlPersistentTransferCallbacks callbacks,
         TransferToken *token = nullptr,
         QString *error       = nullptr);
 
@@ -293,7 +292,8 @@ private:
         std::optional<QCCurlHandleManager> detachedHandle;
         TransferCompletionHandler completion;
         QSharedPointer<QCCurlMultiTransferRecord> persistentRecord;
-        TransferPersistentCompletionHandler persistentCompletion;
+        decltype(QCCurlPersistentTransferCallbacks::handshake) handshake;
+        decltype(QCCurlPersistentTransferCallbacks::revoke) revokePersistentBorrow;
         CURLcode curlCode   = CURLE_OK;
         long httpStatusCode = 0;
     };

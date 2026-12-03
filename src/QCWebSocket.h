@@ -102,7 +102,7 @@ public:
      * @brief WebSocket 连接状态
      */
     enum class State {
-        Unconnected, ///< 未连接（初始状态）
+        Unconnected, ///< 初始状态或等待自动重连
         Connecting,  ///< 连接中
         Connected,   ///< 已连接（可以收发消息）
         Closing,     ///< 关闭中（正在执行关闭握手）
@@ -162,7 +162,8 @@ public:
      * @brief 打开 WebSocket 连接
      *
      * 异步建立到服务器的连接。连接成功后发射 connected() 信号。
-     * 如果连接失败，发射 errorOccurred() 信号。
+     * 如果连接失败，发射 errorOccurred() 信号。最终握手失败进入 Closed，
+     * 已安排的自动重连等待使用 Unconnected。
      * @return 同步命令接受结果；`Accepted` 只表示连接流程已启动，不表示握手完成。
      *         wrong-thread 或状态拒绝不会改变连接状态和连接错误。
      *
@@ -191,10 +192,9 @@ public:
     /**
      * @brief 中止 WebSocket 连接
      *
-     * 立即关闭连接，不执行关闭握手。
-     * 适用于紧急情况或错误恢复。
+     * 立即关闭连接，不执行关闭握手，并取消已安排的自动重连。可随后显式调用 open()。
      *
-     * @note 此方法不发送关闭帧，可能导致服务器认为连接异常中断
+     * @note 仅在 socket owner thread 调用。此方法不发送关闭帧。
      */
     void abort();
 

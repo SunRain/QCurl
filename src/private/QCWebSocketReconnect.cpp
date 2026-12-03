@@ -2,67 +2,69 @@
 
 #ifdef QCURL_WEBSOCKET_SUPPORT
 
-#include "QCWebSocketCloseCode_p.h"
-
-#include <QDebug>
-
 namespace QCurl {
 
-namespace WsClose = Internal::WebSocketCloseCode;
-
-Internal::SignalEmissionResult QCWebSocketPrivate::handleDisconnection(
-    QCWebSocket::CloseCode closeCode)
+void QCWebSocketPrivate::cancelReconnect()
 {
-    lastCloseCode         = closeCode;
-    lastWireCloseCode     = static_cast<int>(closeCode);
-    hasRetriableCloseCode = true;
+    if (reconnectTimer) {
+        reconnectTimer->stop();
+    }
+    reconnectAttemptCount = 0;
+    hasRetriableCloseCode = false;
+}
 
-    if (options.reconnectPolicy().shouldRetry(closeCode, reconnectAttemptCount + 1)) {
-        ++reconnectAttemptCount;
-        const auto delay = options.reconnectPolicy().delayForAttempt(reconnectAttemptCount);
-        qDebug() << "QCWebSocket: Scheduling reconnect attempt" << reconnectAttemptCount << "in"
-                 << delay.count() << "ms, close code:" << WsClose::toWire(closeCode);
-
-        Q_Q(QCWebSocket);
-        const int attemptCount = reconnectAttemptCount;
-        if (Internal::emitWebSocketSignal(q,
-                                          [attemptCount, closeCode](QCWebSocket *socket) {
-                                              Q_EMIT socket->reconnectAttempt(attemptCount,
-                                                                              closeCode);
-                                          })
-            == Internal::SignalEmissionResult::Destroyed) {
+Internal::SignalEmissionResult QCWebSocketPrivate::handleDisconnection()
+{
+    const auto policy     = options.reconnectPolicy();
+    const auto generation = connectionGeneration;
+    Q_Q(QCWebSocket);
+    if (!hasRetriableCloseCode || reconnectAttemptCount >= policy.maxRetries()
+        || !policy.shouldRetry(lastCloseCode, reconnectAttemptCount + 1)) {
+        cancelReconnect();
+        if (setState(QCWebSocket::State::Closed) == Internal::SignalEmissionResult::Destroyed) {
             return Internal::SignalEmissionResult::Destroyed;
         }
-        if (!reconnectTimer) {
-            reconnectTimer = new QTimer(q);
-            reconnectTimer->setSingleShot(true);
-            QObject::connect(reconnectTimer, &QTimer::timeout, q, [this]() { attemptReconnect(); });
+        if (connectionGeneration != generation) {
+            return Internal::SignalEmissionResult::Alive;
         }
-        reconnectTimer->start(delay.count());
-        return Internal::SignalEmissionResult::Alive;
+        return Internal::emitWebSocketSignal(q, [](QCWebSocket *socket) {
+            Q_EMIT socket->disconnected();
+        });
     }
 
-    qDebug() << "QCWebSocket: Not reconnecting, close code:" << WsClose::toWire(closeCode)
-             << "attempts:" << reconnectAttemptCount;
-    reconnectAttemptCount = 0;
-    lastCloseCode         = QCWebSocket::CloseCode::AbnormalClosure;
-    lastWireCloseCode     = static_cast<int>(lastCloseCode);
-    hasRetriableCloseCode = false;
-    if (setState(QCWebSocket::State::Closed) == Internal::SignalEmissionResult::Destroyed) {
+    const auto closeCode   = lastCloseCode;
+    const int attemptCount = ++reconnectAttemptCount;
+    const auto delay       = policy.delayForAttempt(attemptCount);
+    if (setState(QCWebSocket::State::Unconnected) == Internal::SignalEmissionResult::Destroyed) {
         return Internal::SignalEmissionResult::Destroyed;
     }
-
-    Q_Q(QCWebSocket);
-    return Internal::emitWebSocketSignal(q, [](QCWebSocket *socket) {
-        Q_EMIT socket->disconnected();
-    });
+    if (connectionGeneration != generation) {
+        return Internal::SignalEmissionResult::Alive;
+    }
+    if (Internal::emitWebSocketSignal(q,
+                                      [attemptCount, closeCode](QCWebSocket *socket) {
+                                          Q_EMIT socket->reconnectAttempt(attemptCount, closeCode);
+                                      })
+        == Internal::SignalEmissionResult::Destroyed) {
+        return Internal::SignalEmissionResult::Destroyed;
+    }
+    if (connectionGeneration != generation) {
+        return Internal::SignalEmissionResult::Alive;
+    }
+    if (!reconnectTimer) {
+        reconnectTimer = new QTimer(q);
+        reconnectTimer->setSingleShot(true);
+        QObject::connect(reconnectTimer, &QTimer::timeout, q, [this]() { attemptReconnect(); });
+    }
+    reconnectTimer->start(static_cast<int>(delay.count()));
+    return Internal::SignalEmissionResult::Alive;
 }
 
 void QCWebSocketPrivate::attemptReconnect()
 {
-    qDebug() << "QCWebSocket: Attempting reconnect, attempt" << reconnectAttemptCount;
-    Q_Q(QCWebSocket);
-    static_cast<void>(q->open());
+    if (state == QCWebSocket::State::Unconnected && reconnectAttemptCount > 0) {
+        startOpen();
+    }
 }
 
 } // namespace QCurl

@@ -70,6 +70,7 @@ private Q_SLOTS:
     // ========================================================================
 
     void testConnect();
+    void testRuntimeShutdownRevokesConnectedSocket();
     void testDestructorTeardownIsSilent();
     void testDeleteParentFromPublicSignal_data();
     void testDeleteParentFromPublicSignal();
@@ -117,6 +118,8 @@ private Q_SLOTS:
     void testReceiveBufferLimitClosesWith1009();
     void testCloseHandshakeTimeout();
     void testReconnectAfterRemoteClose();
+    void testAbortCancelsReconnect_data();
+    void testAbortCancelsReconnect();
     void testReconnectPolicyBounds_data();
     void testReconnectPolicyBounds();
     void testServerClosedWithCustomCloseCode();
@@ -257,6 +260,53 @@ void TestQCWebSocket::testConnect()
 }
 
 /// @brief 验证 Runtime 关闭先撤销持久借用，再销毁原生 handle。
+void TestQCWebSocket::testRuntimeShutdownRevokesConnectedSocket()
+{
+    constexpr auto kChild = "QCURL_TEST_WS_RUNTIME_SHUTDOWN";
+    if (!qEnvironmentVariableIsSet(kChild)) {
+        QProcess child;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QString::fromLatin1(kChild), QStringLiteral("1"));
+        child.setProcessEnvironment(environment);
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(), {QString::fromLatin1(__func__)});
+        QVERIFY2(child.waitForFinished(20000), qPrintable(child.errorString()));
+        const auto output = child.readAll();
+        QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+                 output.constData());
+        return;
+    }
+
+    QCurlRuntime runtime;
+    QCWebSocket socket{QUrl(m_testServerUrl), QCWebSocketOptions{}};
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy disconnected(&socket, &QCWebSocket::disconnected);
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(TestWaitUtils::waitForSpyCount(connected, 1, 5000));
+
+    const int cleanupBefore = QCCurlHandleManager::cleanupCountForTest();
+    int cleanupAtDisconnect = -1;
+    connect(&socket, &QCWebSocket::disconnected, this, [&]() {
+        cleanupAtDisconnect = QCCurlHandleManager::cleanupCountForTest();
+        for (const auto *notifier : socket.findChildren<QSocketNotifier *>()) {
+            QVERIFY(!notifier->isEnabled());
+        }
+        QCOMPARE(socket.sendTextMessage(QStringLiteral("closed")).status(),
+                 QCWebSocketCommandResult::Status::InvalidState);
+    });
+    QVERIFY(runtime.confirmExternalUsersStopped());
+    QCOMPARE(runtime.beginShutdown(), QCurlShutdownStartResult::Started);
+    QTRY_COMPARE_WITH_TIMEOUT(QCCurlHandleManager::cleanupCountForTest(), cleanupBefore + 1, 3000);
+    QCOMPARE(socket.state(), QCWebSocket::State::Closed);
+    QCOMPARE(cleanupAtDisconnect, cleanupBefore);
+    QCOMPARE(disconnected.count(), 1);
+    QVERIFY(!socket.isValid());
+    QCOMPARE(socket.ping().status(), QCWebSocketCommandResult::Status::InvalidState);
+    const auto result = std::async(std::launch::async, [&runtime]() {
+                            return runtime.shutdownAndWait(QDeadlineTimer(2000));
+                        }).get();
+    QCOMPARE(result, QCurlShutdownResult::Succeeded);
+}
 
 void TestQCWebSocket::testDestructorTeardownIsSilent()
 {
@@ -423,10 +473,11 @@ void TestQCWebSocket::testDeleteParentFromPublicSignal()
                                                        QStringLiteral("/close-once"),
                                                        caseId);
         QCWebSocketReconnectPolicy policy;
-        policy.setMaxRetries(1);
-        policy.setInitialDelay(std::chrono::milliseconds{10});
-        policy.setMaxDelay(std::chrono::milliseconds{10});
-        policy.setBackoffMultiplier(1.0);
+        const auto applied = QCWebSocketReconnectPolicy::UpdateResult::Applied;
+        QCOMPARE(policy.setMaxRetries(1), applied);
+        QCOMPARE(policy.setInitialDelay(std::chrono::milliseconds{10}), applied);
+        QCOMPARE(policy.setMaxDelay(std::chrono::milliseconds{10}), applied);
+        QCOMPARE(policy.setBackoffMultiplier(1.0), applied);
         policy.setRetriableCloseCodes({QCWebSocket::CloseCode::GoingAway});
         options.setReconnectPolicy(policy);
     } else if (signalCase == 10) {
@@ -722,7 +773,7 @@ void TestQCWebSocket::testConnectInvalidUrl()
     QVERIFY(TestWaitUtils::waitForSpyCount(errorSpy, 1, 10000));
     QVERIFY(errorSpy.count() >= 1);
     QVERIFY(!socket.errorString().isEmpty());
-    QCOMPARE(socket.state(), QCWebSocket::State::Unconnected);
+    QCOMPARE(socket.state(), QCWebSocket::State::Closed);
 
     qDebug() << "错误信息:" << socket.errorString();
     qDebug() << "Invalid URL error path verified";
@@ -847,15 +898,15 @@ void TestQCWebSocket::testCommandsRejectWrongThreadWithoutMutation()
     QCWebSocket socket{QUrl(m_testServerUrl), QCWebSocketOptions{}};
 
     const auto results = std::async(std::launch::async, [&socket]() {
-        return QList<QCWebSocketCommandResult>{
-            socket.open(),
-            socket.close(),
-            socket.sendTextMessage(QStringLiteral("wrong-thread")),
-            socket.sendBinaryMessage(QByteArrayLiteral("wrong-thread")),
-            socket.ping(),
-            socket.pong(),
-        };
-    }).get();
+                             return QList<QCWebSocketCommandResult>{
+                                 socket.open(),
+                                 socket.close(),
+                                 socket.sendTextMessage(QStringLiteral("wrong-thread")),
+                                 socket.sendBinaryMessage(QByteArrayLiteral("wrong-thread")),
+                                 socket.ping(),
+                                 socket.pong(),
+                             };
+                         }).get();
 
     for (const auto &result : results) {
         QCOMPARE(result.status(), QCWebSocketCommandResult::Status::WrongThread);
@@ -879,7 +930,7 @@ void TestQCWebSocket::testSendTextMessage()
              qPrintable(QStringLiteral("无法连接到本地 WebSocket 测试服务器：%1")
                             .arg(socket.errorString())));
 
-    QString testMessage = QStringLiteral("Hello WebSocket!");
+    QString testMessage   = QStringLiteral("Hello WebSocket!");
     const auto sendResult = socket.sendTextMessage(testMessage);
     QVERIFY(sendResult.isAccepted());
     QCOMPARE(sendResult.acceptedBytes(), testMessage.toUtf8().size());
@@ -909,7 +960,7 @@ void TestQCWebSocket::testSendBinaryMessage()
              qPrintable(QStringLiteral("无法连接到本地 WebSocket 测试服务器：%1")
                             .arg(socket.errorString())));
 
-    QByteArray testData = "Binary Data: \x01\x02\x03\x04";
+    QByteArray testData   = "Binary Data: \x01\x02\x03\x04";
     const auto sendResult = socket.sendBinaryMessage(testData);
     QVERIFY(sendResult.isAccepted());
     QCOMPARE(sendResult.acceptedBytes(), testData.size());
@@ -1598,10 +1649,11 @@ void TestQCWebSocket::testReconnectAfterRemoteClose()
     url.setQuery(query);
 
     QCWebSocketReconnectPolicy reconnectPolicy;
-    reconnectPolicy.setMaxRetries(1);
-    reconnectPolicy.setInitialDelay(std::chrono::milliseconds{50});
-    reconnectPolicy.setMaxDelay(std::chrono::milliseconds{50});
-    reconnectPolicy.setBackoffMultiplier(1.0);
+    const auto applied = QCWebSocketReconnectPolicy::UpdateResult::Applied;
+    QCOMPARE(reconnectPolicy.setMaxRetries(1), applied);
+    QCOMPARE(reconnectPolicy.setInitialDelay(std::chrono::milliseconds{50}), applied);
+    QCOMPARE(reconnectPolicy.setMaxDelay(std::chrono::milliseconds{50}), applied);
+    QCOMPARE(reconnectPolicy.setBackoffMultiplier(1.0), applied);
     reconnectPolicy.setRetriableCloseCodes({QCWebSocket::CloseCode::GoingAway});
 
     QCWebSocketOptions options;
@@ -1637,7 +1689,56 @@ void TestQCWebSocket::testReconnectAfterRemoteClose()
     static_cast<void>(socket.close());
 }
 
+void TestQCWebSocket::testAbortCancelsReconnect_data()
+{
+    QTest::addColumn<bool>("duringReconnect");
+    QTest::newRow("connected") << false;
+    QTest::newRow("from-reconnectAttempt") << true;
+}
 
+void TestQCWebSocket::testAbortCancelsReconnect()
+{
+    QFETCH(bool, duringReconnect);
+    const QString caseId = QStringLiteral("abort-%1")
+                               .arg(QString::fromLatin1(QTest::currentDataTag()));
+    const QUrl url = TestWebSocketEvidenceUtils::buildCaseUrl(m_testEvidenceServerUrl,
+                                                              duringReconnect
+                                                                  ? QStringLiteral("/close-once")
+                                                                  : QStringLiteral("/echo"),
+                                                              caseId);
+    auto policy    = QCWebSocketReconnectPolicy::standardReconnect();
+    constexpr std::chrono::milliseconds delay{80};
+    const auto applied = QCWebSocketReconnectPolicy::UpdateResult::Applied;
+    QCOMPARE(policy.setInitialDelay(delay), applied);
+    QCOMPARE(policy.setMaxRetries(1), applied);
+    QCWebSocketOptions options;
+    options.setReconnectPolicy(policy);
+    QCWebSocket socket(url, options);
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy disconnected(&socket, &QCWebSocket::disconnected);
+    QSignalSpy reconnect(&socket, &QCWebSocket::reconnectAttempt);
+    if (duringReconnect) {
+        connect(&socket, &QCWebSocket::reconnectAttempt, &socket, [&]() { socket.abort(); });
+    }
+    QVERIFY(socket.open().isAccepted());
+    QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 1, 2000);
+    if (duringReconnect) {
+        QTRY_COMPARE_WITH_TIMEOUT(reconnect.count(), 1, 2000);
+    } else {
+        socket.abort();
+    }
+    QCOMPARE(socket.state(), QCWebSocket::State::Closed);
+    QVERIFY(!TestWaitUtils::waitForSpyCount(connected, 2, 3 * delay.count()));
+    socket.abort();
+    QCOMPARE(disconnected.count(), 1);
+    QCOMPARE(TestWebSocketEvidenceUtils::readCaseEventsOnce(m_evidenceArtifactsPath,
+                                                            caseId,
+                                                            QStringLiteral("handshake_ok"))
+                 .size(),
+             1);
+    QVERIFY(socket.open().isAccepted());
+    QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 2, 2000);
+}
 
 void TestQCWebSocket::testReconnectPolicyBounds_data()
 {
@@ -1969,7 +2070,8 @@ void TestQCWebSocket::testHeaderUnbindFailureRetainsBackingStorage()
     QVERIFY(headers != nullptr);
     QCOMPARE(curl_easy_setopt(curlHandle.get(), CURLOPT_HTTPHEADER, headers.get()), CURLE_OK);
 
-    privateData.managedCurlHandle = curlHandle.get();
+    privateData.transportBorrow         = std::make_shared<QCCurlPersistentTransferBorrow>();
+    privateData.transportBorrow->handle = curlHandle.get();
     privateData.requestHeaders.reset(headers.release());
 
     const QByteArray previousFailure = qgetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
@@ -2005,7 +2107,8 @@ void TestQCWebSocket::testHeaderUnbindFailureDuringTeardownQuarantinesBackingSto
     QVERIFY(headers != nullptr);
     QCOMPARE(curl_easy_setopt(curlHandle.get(), CURLOPT_HTTPHEADER, headers.get()), CURLE_OK);
 
-    privateData.managedCurlHandle = curlHandle.get();
+    privateData.transportBorrow         = std::make_shared<QCCurlPersistentTransferBorrow>();
+    privateData.transportBorrow->handle = curlHandle.get();
     privateData.requestHeaders.reset(headers.release());
     const int initialCount = Internal::quarantinedWebSocketHeaderBackingCountForTest();
 
@@ -2040,7 +2143,8 @@ void TestQCWebSocket::testPersistentTransferHeaderCleanupExactlyOnce()
     QVERIFY(headers != nullptr);
     QCOMPARE(curl_easy_setopt(curlHandle.get(), CURLOPT_HTTPHEADER, headers.get()), CURLE_OK);
 
-    privateData.managedCurlHandle = curlHandle.get();
+    privateData.transportBorrow         = std::make_shared<QCCurlPersistentTransferBorrow>();
+    privateData.transportBorrow->handle = curlHandle.get();
     privateData.requestHeaders.reset(headers.release());
 
     QVERIFY(privateData.clearRequestHeaders());

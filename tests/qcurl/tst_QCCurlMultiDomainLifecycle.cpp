@@ -284,12 +284,12 @@ void TestQCCurlMultiDomains::persistentConnectionSurvivesIsolatedDomainReclamati
     ResolveTestServer server(QByteArrayLiteral("persistent"));
     QVERIFY(server.start(QStringLiteral("127.0.0.1")));
     const auto url = QUrl(QStringLiteral("http://127.0.0.1:%1/").arg(server.serverPort()));
-    CURL *easy     = nullptr;
+    const auto borrow = std::make_shared<QCCurlPersistentTransferBorrow>();
     QCCurlTransferToken token = 0;
     std::optional<CURLcode> completed;
+    int revocations = 0;
     QString error;
     const auto configure = [&](CURL *handle, QString *message) {
-        easy        = handle;
         auto result = curl_easy_setopt(handle, CURLOPT_URL, url.toEncoded().constData());
         if (result == CURLE_OK) {
             result = curl_easy_setopt(handle, CURLOPT_PROXY, "");
@@ -303,7 +303,14 @@ void TestQCCurlMultiDomains::persistentConnectionSurvivesIsolatedDomainReclamati
         return result == CURLE_OK;
     };
     const auto completion = [&](QCCurlTransferToken, CURLcode result, long) { completed = result; };
-    QVERIFY2(registerPersistentTransfer(configure, completion, &token, &error), qPrintable(error));
+    const auto revoke = [&](QCCurlTransferToken revoked, CURL *detachedHandle) {
+        QCOMPARE(revoked, token);
+        QVERIFY(detachedHandle);
+        QCOMPARE(borrow->handle, nullptr);
+        ++revocations;
+    };
+    QVERIFY2(registerPersistentTransfer(configure, {borrow, completion, revoke}, &token, &error),
+             qPrintable(error));
     const auto detach = qScopeGuard([&]() { removePersistentTransfer(token); });
     QTRY_VERIFY_WITH_TIMEOUT(completed.has_value(), 2000);
     QCOMPARE(completed.value(), CURLE_OK);
@@ -323,9 +330,11 @@ void TestQCCurlMultiDomains::persistentConnectionSurvivesIsolatedDomainReclamati
     Access::reclaimIdleDomains(engine);
     QVERIFY(disposableDomain.expired());
     // CURLMSG_DONE 不终结 CONNECT_ONLY lease；真正的收发比引用计数更能识别提前解绑。
-    verifyPersistentExchange(easy);
+    QVERIFY(borrow->handle);
+    verifyPersistentExchange(borrow->handle);
     QCOMPARE(server.requests().size(), 2);
     removePersistentTransfer(token);
+    QCOMPARE(revocations, 1);
     token = 0;
     QCOMPARE(engine->runningRequestsCount(), 0);
 }

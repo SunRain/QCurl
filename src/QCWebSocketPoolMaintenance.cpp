@@ -44,29 +44,11 @@ QCWebSocket *QCWebSocketPool::createNewConnection(const QUrl &url)
     connect(socket, &QCWebSocket::pongReceived, this, &QCWebSocketPool::onSocketPong);
     connect(socket, &QObject::destroyed, this, &QCWebSocketPool::onSocketDestroyed);
     const QPointer<QCWebSocket> safeSocket(socket);
-    const QPointer<QCWebSocketPool> safePool(this);
-    QTimer::singleShot(kConnectionTimeout, this, [this, safeSocket, safePool]() {
-        if (!safeSocket) {
-            return;
-        }
-        const auto it = d_ptr->socketToUrl.constFind(safeSocket.data());
-        if (it == d_ptr->socketToUrl.cend()) {
-            return;
-        }
-        const auto &pool = d_ptr->pools.value(*it);
-        for (const auto &conn : pool) {
-            if (conn.identity == safeSocket.data() && conn.acquirePromise) {
-                failPendingAcquire(safeSocket.data(),
-                                   QCWebSocketAcquireResult::Status::ConnectionFailed,
-                                   QStringLiteral("WebSocket connection timed out"));
-                if (safePool && safeSocket) {
-                    static_cast<void>(safeSocket->close());
-                }
-                if (safePool && safeSocket) {
-                    safeSocket->deleteLater();
-                }
-                return;
-            }
+    QTimer::singleShot(kConnectionTimeout, this, [this, safeSocket]() {
+        if (safeSocket) {
+            failPendingAcquire(safeSocket.data(),
+                               QCWebSocketAcquireResult::Status::ConnectionFailed,
+                               QStringLiteral("WebSocket connection timed out"));
         }
     });
     return socket;

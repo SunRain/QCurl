@@ -8,6 +8,7 @@
 
 #include "QCCurlHandleManager.h"
 #include "QCNetworkReply.h"
+#include "private/QCCurlPersistentTransferBridge_p.h"
 #include "private/QCNetworkReplyTransferState_p.h"
 
 #include <QPointer>
@@ -32,8 +33,8 @@ public:
     // 有效 handle 已 detach 并解除 record 回调；无效 handle 仅通知不可恢复的隔离失败。
     using CompletionHandler
         = std::function<void(QCCurlHandleManager &&handle, CURLcode result, long httpStatus)>;
-    using PersistentCompletionHandler
-        = std::function<void(quintptr token, CURLcode result, long httpStatus)>;
+    using HandshakeHandler = decltype(QCCurlPersistentTransferCallbacks::handshake);
+    using RevokeHandler    = decltype(QCCurlPersistentTransferCallbacks::revoke);
 
     explicit QCCurlMultiTransferRecord(QCCurlHandleManager &&handle);
     ~QCCurlMultiTransferRecord();
@@ -64,9 +65,10 @@ public:
     [[nodiscard]] bool hasCompletionHandler() const noexcept;
     [[nodiscard]] CompletionHandler takeCompletionHandler() noexcept;
 
-    void bindPersistentCompletionHandler(PersistentCompletionHandler handler);
-    [[nodiscard]] bool hasPersistentCompletionHandler() const noexcept;
-    [[nodiscard]] PersistentCompletionHandler takePersistentCompletionHandler() noexcept;
+    void bindPersistentTransfer(QCCurlPersistentTransferCallbacks callbacks);
+    [[nodiscard]] bool isPersistent() const noexcept;
+    [[nodiscard]] HandshakeHandler takeHandshakeHandler() noexcept;
+    [[nodiscard]] RevokeHandler takeRevokeHandler() noexcept;
 
     /// 从共享 state 读取配置，仅为实际启用的回调绑定本 record。
     [[nodiscard]] bool bindCallbacks(QString *errorMessage);
@@ -93,7 +95,7 @@ private:
     QSharedPointer<QCNetworkReplyTransferState> m_transferState;
     QPointer<QCNetworkReply> m_observer;
     CompletionHandler m_completionHandler;
-    PersistentCompletionHandler m_persistentCompletionHandler;
+    QCCurlPersistentTransferCallbacks m_persistent;
 };
 
 } // namespace QCurl

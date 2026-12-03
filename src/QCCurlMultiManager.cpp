@@ -190,11 +190,20 @@ void QCCurlMultiManager::poisonLocked(const char *context, CURLMcode code)
 
     const QString message = m_initializationError;
     for (const auto &transfer : std::as_const(m_activeTransfers)) {
-        if (transfer) {
-            // 隔离不转移 ownership，但必须撤销借用，阻止控制路径继续调用原生 handle。
-            transfer->clearActiveHandle();
+        if (!transfer) {
+            continue;
         }
-        if (transfer && transfer->observer() && transfer->hasCompletionHandler()) {
+        // 隔离不转移 ownership，但必须撤销借用，阻止控制路径继续调用原生 handle。
+        transfer->clearActiveHandle();
+        if (auto revoke = transfer->takeRevokeHandler()) {
+            QMetaObject::invokeMethod(
+                this,
+                [revoke = std::move(revoke), token = transfer->token()]() {
+                    revoke(token, nullptr);
+                },
+                Qt::QueuedConnection);
+        }
+        if (transfer->observer() && transfer->hasCompletionHandler()) {
             auto completion = transfer->takeCompletionHandler();
             // 不归还隔离的 handle；解锁并离开原生调用栈后交由 reply-side adapter 报错。
             QMetaObject::invokeMethod(
