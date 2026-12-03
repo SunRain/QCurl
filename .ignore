@@ -1,0 +1,163 @@
+# 此文件用于忽略不应提交到版本控制的临时文件、编译产物和本地配置
+# 按类别组织以提高可读性和维护性
+
+# =============================================================================
+# 编译产物 (Build Artifacts)
+# =============================================================================
+# C++ 对象文件和库文件
+*.slo
+*.lo
+*.o
+*.a
+*.la
+*.lai
+*.so
+*.so.*
+*.dll
+*.dylib
+
+# Qt 相关编译产物
+object_script.*.Release
+object_script.*.Debug
+*_plugin_import.cpp
+*.moc
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+*.qmlc
+*.jsc
+*.qm
+*.prl
+
+# Qt 单元测试产物
+target_wrapper.*
+
+# 构建目录和文件
+build*/
+
+# Arch makepkg 的本地工作目录与产物
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar.*
+/packaging/arch/*.log
+*build-*
+!docs/dev/build-and-test.md
+Makefile*
+
+# =============================================================================
+# IDE 和编辑器文件 (IDE and Editor Files)
+# =============================================================================
+# Qt Creator
+*.autosave
+.qmlls.ini
+*.qmlproject.user
+*.qmlproject.user.*
+*creator.user*
+
+# Qt 项目文件
+*.pro.user
+*.pro.user.*
+*.qbs.user
+*.qbs.user.*
+
+# Qt Creator CMake
+CMakeLists.txt.user*
+
+# Qt Creator 编译数据库
+compile_commands.json
+
+# Visual Studio Code
+.vscode/
+qwlroots.code-workspace
+
+# Kate / KWrite swap files
+*.kate-swp
+
+# =============================================================================
+# 操作系统文件 (Operating System Files)
+# =============================================================================
+# macOS
+*.DS_Store
+
+# =============================================================================
+# 开发工具和环境 (Development Tools and Environments)
+# =============================================================================
+# CMake
+/.qmake.cache
+/.qmake.stash
+
+# Nix
+.direnv/
+result
+result-*
+
+# Clangd (C/C++ 语言服务器)
+.cache/
+
+# CCLS (C/C++ 语言服务器)
+.ccls-cache
+
+# Debian 包构建
+debian/.debhelper/
+debian/tmp/
+debian/treeland*/
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+debian/*.debhelper.log
+obj-*-linux-gnu/
+
+# =============================================================================
+# AI 和代码编辑器工具 (AI and Code Editor Tools)
+# =============================================================================
+# Cursor AI 编辑器
+.cursor
+.specstory
+
+# Kilo Code
+.kilocode/
+
+# Claude - 临时文件和缓存（注意：CLAUDE.md 项目文档应被跟踪）
+claudecode-session-history
+.mcp.json
+
+# Codex CLI
+.codex
+dev.db
+.claude/
+.spec-workflow/
+.serena
+
+# AI context and documentation
+.claude/
+.spec-workflow/
+CLAUDE.md
+**/CLAUDE.md
+AGENTS.md
+
+# =============================================================================
+# Python / pytest
+# =============================================================================
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# tests/libcurl_consistency artifacts (local runs)
+download_*.data
+response_headers_*.data
+connect_headers_*.data
+
+*.bak
+tmp/*
+
+# Third-party / nested repository
+legendary-python/
+helloagents/
+helloagents_backup_*/
+Testing/
+.helloagents/
+# Added by code-review-graph
+.code-review-graph/
+.pi/
+.unipi/
