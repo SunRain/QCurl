@@ -399,6 +399,8 @@ private Q_SLOTS:
     void testPreferCacheMiss(); // PreferCache 未命中
     void testOnlyCacheHit();    // OnlyCache 命中
     void testOnlyCacheMiss();   // OnlyCache 未命中（错误）
+    void testOnlyCacheNeverUsesNetwork_data();
+    void testOnlyCacheNeverUsesNetwork();
     void testContentDecodingSeparatesCache_data();
     void testContentDecodingSeparatesCache();
     void testOnlyCacheHitWithZeroByteBody();
@@ -417,6 +419,8 @@ private Q_SLOTS:
     void testUnpartitionedAuthenticationIsNotStored();  // 未分区认证不存储
     void testNonGetAndNon200ResponsesAreNotStored();    // method/status 资格
     void testHeadDoesNotCreateBodyEntryAndUpdatesGet(); // HEAD 元数据语义
+    void testHeadMismatchInvalidatesCachedEntity_data();
+    void testHeadMismatchInvalidatesCachedEntity();
     void testDateAgeCanMakeMaxAgeResponseStale();             // freshness 使用 RFC 9111 current-age
     void testAgeInt64MaxIsStaleWithoutOverflow();             // Age 饱和边界
     void testCacheHitUpdatesObservableAgeHeader();            // 命中更新可观测 Age
@@ -441,6 +445,9 @@ private Q_SLOTS:
     void testCacheExpiration();    // 缓存过期处理
     void testNoCacheHeader();      // no-cache 头部
     void testConcurrentRequests(); // 并发请求
+    void testEmptyRawRefererSeparatesVariants();
+    void testHeadUsesFinalResponseFields_data();
+    void testHeadUsesFinalResponseFields();
 
 private:
     QCNetworkAccessManager *m_manager = nullptr;
@@ -1083,7 +1090,39 @@ void TestQCNetworkCacheIntegration::testHeadDoesNotCreateBodyEntryAndUpdatesGet(
     QCOMPARE(cached.body(), body.value());
 }
 
+void TestQCNetworkCacheIntegration::testOnlyCacheNeverUsesNetwork_data()
+{
+    QTest::addColumn<int>("cacheState");
+    QTest::newRow("no-backend") << 0;
+    QTest::newRow("miss") << 1;
+    QTest::newRow("hit") << 2;
+}
 
+void TestQCNetworkCacheIntegration::testOnlyCacheNeverUsesNetwork()
+{
+    QFETCH(int, cacheState);
+    CacheContractServer server;
+    QVERIFY(server.start());
+    m_manager->setCache(cacheState == 0 ? nullptr : m_cache);
+    const auto url = server.url("/only-cache");
+    if (cacheState == 2) {
+        QCNetworkCacheMetadata meta;
+        meta.setStatusCode(200);
+        meta.setExpirationDate(QDateTime::currentDateTimeUtc().addSecs(60));
+        m_cache->insert(requestKeyFor(url), "cached", meta);
+    }
+    QCNetworkRequest request(url);
+    request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    auto *reply = m_manager->get(request);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    QVERIFY(waitForFinished(reply));
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(server.requestCount(), 0);
+    QCOMPARE(reply->error(), cacheState == 2 ? NetworkError::NoError : NetworkError::InvalidRequest);
+    if (cacheState == 2) {
+        QCOMPARE(reply->readAll().value(), QByteArray("cached"));
+    }
+}
 
 void TestQCNetworkCacheIntegration::testContentDecodingSeparatesCache_data()
 {
@@ -1128,7 +1167,66 @@ void TestQCNetworkCacheIntegration::testContentDecodingSeparatesCache()
     QCOMPARE(server.requestCount(), 2);
 }
 
+void TestQCNetworkCacheIntegration::testHeadMismatchInvalidatesCachedEntity_data()
+{
+    QTest::addColumn<bool>("noStore");
+    QTest::newRow("cacheable") << false;
+    QTest::newRow("no-store") << true;
+}
 
+void TestQCNetworkCacheIntegration::testHeadMismatchInvalidatesCachedEntity()
+{
+    QFETCH(bool, noStore);
+    class RejectRemovalCache final : public QCNetworkMemoryCache
+    {
+    public:
+        bool reject = true;
+        bool remove(const QCNetworkCacheRequestKey &key) override
+        {
+            return !reject && QCNetworkMemoryCache::remove(key);
+        }
+    } cache;
+    CacheContractServer server;
+    server.setHeadMismatchNoStore(noStore);
+    QVERIFY(server.start());
+    m_manager->setCache(&cache);
+
+    const QUrl url = server.url(QStringLiteral("/head-mismatch"));
+    QCNetworkRequest getRequest(url);
+    getRequest.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    auto *getReply = m_manager->get(getRequest);
+    QVERIFY(waitForFinished(getReply));
+    QCOMPARE(getReply->readAll().value(), QByteArrayLiteral("old-body"));
+    getReply->deleteLater();
+
+    QCNetworkRequest headRequest(url);
+    headRequest.setCachePolicy(QCNetworkCachePolicy::PreferNetwork);
+    QTest::ignoreMessage(QtWarningMsg, "QCurl: HEAD cache invalidation failed");
+    auto *headReply = m_manager->head(headRequest);
+    QVERIFY(waitForFinished(headReply));
+    QCOMPARE(headReply->error(), NetworkError::NoError);
+    QCOMPARE(headReply->httpStatusCode(), 200);
+    QCOMPARE(headReply->rawHeader(QByteArrayLiteral("ETag")), QByteArrayLiteral("\"head-v2\""));
+    QCOMPARE(headReply->rawHeader(QByteArrayLiteral("Cache-Control")),
+             noStore ? QByteArrayLiteral("no-store") : QByteArrayLiteral("max-age=3600"));
+    QCOMPARE(server.requestCount(), 2);
+    headReply->deleteLater();
+
+    QCOMPARE(cache.lookup(requestKeyFor(url), QCNetworkCacheReadMode::AllowStale).body(),
+             QByteArrayLiteral("old-body"));
+    cache.reject    = false;
+    auto *retryHead = m_manager->head(headRequest);
+    QVERIFY(waitForFinished(retryHead));
+    QCOMPARE(retryHead->error(), NetworkError::NoError);
+    retryHead->deleteLater();
+    QVERIFY(!cache.lookup(requestKeyFor(url), QCNetworkCacheReadMode::AllowStale).hit());
+    auto *fresh = m_manager->get(getRequest);
+    QVERIFY(waitForFinished(fresh));
+    QCOMPARE(fresh->error(), NetworkError::NoError);
+    QCOMPARE(fresh->readAll().value(), QByteArrayLiteral("new-longer-head-body"));
+    QCOMPARE(server.requestCount(), 4);
+    fresh->deleteLater();
+}
 
 
 
@@ -1734,8 +1832,86 @@ void TestQCNetworkCacheIntegration::testConcurrentRequests()
 // 缓存键、HEAD 与验证交换的回归
 // ============================================================================
 
+void TestQCNetworkCacheIntegration::testEmptyRawRefererSeparatesVariants()
+{
+    CacheContractServer server;
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest configured(server.url(QStringLiteral("/vary-referer")));
+    configured.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    configured.setReferer(QStringLiteral("https://example.test/source"));
+    QCNetworkRequest suppressed(configured);
+    suppressed.setRawHeader("rEfErEr", "");
 
+    for (int i = 0; i < 4; ++i) {
+        const bool sendsReferer = (i % 2 == 0);
+        auto *reply             = m_manager->get(sendsReferer ? configured : suppressed);
+        QVERIFY(waitForFinished(reply));
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(reply->readAll().value(),
+                 sendsReferer ? QByteArray("referer:https://example.test/source")
+                              : QByteArray("referer:"));
+        QCOMPARE(server.requestCount(), qMin(2, i + 1));
+        reply->deleteLater();
+    }
+}
 
+void TestQCNetworkCacheIntegration::testHeadUsesFinalResponseFields_data()
+{
+    QTest::addColumn<QByteArray>("interim");
+    QTest::addColumn<QByteArray>("finalFields");
+    QTest::addColumn<bool>("retained");
+    const QByteArray v1("etag: \"v1\"\r\n");
+    const QByteArray v2("etag: \"v2\"\r\n");
+    const QByteArray early("HTTP/1.1 103 Early Hints\r\nETag: \"v1\"\r\n\r\n");
+    QTest::newRow("single-conflict") << QByteArray() << v2 << false;
+    QTest::newRow("interim-match-final-conflict") << early << v2 << false;
+    QTest::newRow("interim-conflict-final-match")
+        << QByteArray("HTTP/1.1 103 Early Hints\r\nETag: \"v2\"\r\n\r\n") << v1 << true;
+    QTest::newRow("no-store-final-conflict")
+        << early << (v2 + "Cache-Control: no-store\r\n") << false;
+    QTest::newRow("last-modified-conflict")
+        << QByteArray(
+               "HTTP/1.1 103 Early Hints\r\nLast-Modified: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\n")
+        << QByteArray("last-modified: Mon, 07 Nov 1994 08:49:37 GMT\r\n") << false;
+    QTest::newRow("length-conflict")
+        << QByteArray() << QByteArray("content-length: 4\r\n") << false;
+}
+
+void TestQCNetworkCacheIntegration::testHeadUsesFinalResponseFields()
+{
+    QFETCH(QByteArray, interim);
+    QFETCH(QByteArray, finalFields);
+    QFETCH(bool, retained);
+    const auto get = HttpScriptServer::response(200,
+                                                "abc",
+                                                "ETag: \"v1\"\r\nCache-Control: max-age=60\r\n"
+                                                "Last-Modified: Sun, 06 Nov 1994 08:49:37 GMT\r\n");
+    const HttpScriptServer::Response head{interim + "HTTP/1.1 200 OK\r\n" + finalFields
+                                              + "X-Head: final\r\nConnection: close\r\n\r\n",
+                                          {}};
+    HttpScriptServer server({get, head});
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(QCNetworkCachePolicy::PreferNetwork);
+    auto *first = m_manager->get(request);
+    QVERIFY(waitForFinished(first));
+    QCOMPARE(first->readAll().value(), QByteArray("abc"));
+    const auto key = requestKeyFor(request);
+    QVERIFY(m_cache->lookup(key, QCNetworkCacheReadMode::FreshOnly).hit());
+    auto *second = m_manager->head(request);
+    QVERIFY(waitForFinished(second));
+    QCOMPARE(second->error(), NetworkError::NoError);
+    QCOMPARE(second->httpStatusCode(), 200);
+    QCOMPARE(server.requests().size(), 2);
+    const auto result = m_cache->lookup(key, QCNetworkCacheReadMode::AllowStale);
+    QCOMPARE(result.hit(), retained);
+    if (retained) {
+        QCOMPARE(result.body(), QByteArray("abc"));
+        QCOMPARE(result.metadata().headers().value("x-head"), QByteArray("final"));
+    }
+}
 
 
 

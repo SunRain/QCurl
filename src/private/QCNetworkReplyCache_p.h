@@ -45,8 +45,7 @@ struct ReplyCacheStoreFacts
 {
     NetworkError error = NetworkError::NoError;
     int status         = 0;
-    QList<RawHeaderPair> rawHeaders;
-    QMap<QByteArray, QByteArray> parsedHeaders;
+    QList<RawHeaderPair> rawHeaders; // 最终响应块。
     bool candidateComplete = false;
     QByteArray candidate;
     qint64 durationMs = 0;

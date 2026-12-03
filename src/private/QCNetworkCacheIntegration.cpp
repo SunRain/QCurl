@@ -293,11 +293,11 @@ QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
     for (const QByteArray &name : request.rawHeaderList()) {
         key.setRequestHeader(name, request.rawHeader(name));
     }
-    if (!requestHasHeader(request, QByteArrayView(QCurl::httpheaders::kReferer.toLower()))
-        && !request.referer().isEmpty()) {
-        key.setRequestHeader(QCurl::httpheaders::kReferer, request.referer().toUtf8());
-    } else if (!requestHasHeader(request, QByteArrayView(QCurl::httpheaders::kReferer.toLower()))
-               && request.followLocation() && request.autoRefererEnabled()) {
+    // 编译器的 raw 字段覆盖判定包含显式空值。
+    if (policy.policy && policy.policy->headers.referer) {
+        key.setRequestHeader(QCurl::httpheaders::kReferer, *policy.policy->headers.referer);
+    } else if (policy.policy && policy.policy->redirect.autoReferer
+               && !key.requestHeaders().contains(QCurl::httpheaders::kReferer.toLower())) {
         key.markRequestHeaderUnavailable(QCurl::httpheaders::kReferer);
     }
     if (!requestHasHeader(request, QByteArrayView(QCurl::httpheaders::kAcceptEncoding.toLower()))) {

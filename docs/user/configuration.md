@@ -261,12 +261,13 @@ Core 与 Blocking Extras 的 `sendCustomRequest()` 都原样发送合法 HTTP me
 恢复可同步交付 `readyRead`；槽内再次暂停或取消有效，外层恢复不会覆盖该操作。
 终态后的暂停/恢复无效，取消后不继续发布正文或进度。
 
-缓存通过 `setCache()` 显式注入。
+缓存通过 `setCache()` 显式注入。`OnlyCache` 在后端缺失或未命中时异步返回 `InvalidRequest`，零网络请求。
 缓存请求键包含 method、规范化 URL、正文解码方式、参与 `Vary` 的请求头和 `cachePartitionKey`。自定义缓存也必须
 将 `responseBodyDecodingEnabled()` 纳入身份。该值取自实际生效的 `CURLOPT_ACCEPT_ENCODING` 策略，显式 raw
 `Accept-Encoding` 优先时为 false。带认证身份但没有分区的响应不得存储。
 
-GET 200 可保存完整正文，HEAD 只更新已有 GET 条目的元数据。
+GET 200 可保存完整正文。HEAD 200 的 validator 或线缆长度冲突时，删除匹配的旧变体，即使 HEAD 带有 `no-store`。
+响应可缓存且验证字段匹配时，更新 GET 元数据并保留正文。删除失败时发布诊断。
 `no-store` 禁止存储，`no-cache` / `max-age=0` 必须先条件重验证。磁盘格式使用 v5，v4 条目
 失效重建，目录清理只处理可识别的缓存文件。`remove()` 只有实际删除匹配条目且无删除失败时返回 true。
 淘汰不足时拒绝新增，保留待替换旧条目。`clear()` 返回删除/失败计数及残留字节。

@@ -41,7 +41,7 @@ ReplyCacheExecutionDecision QCReplyCache::lookupForExecution(const QCNetworkRequ
                                                              bool cacheAvailable)
 {
     if (!cacheAvailable) {
-        return {};
+        return {std::nullopt, request.cachePolicy() == QCNetworkCachePolicy::OnlyCache};
     }
     const bool requiresRevalidation = requestRequiresCacheRevalidation(request);
     switch (request.cachePolicy()) {

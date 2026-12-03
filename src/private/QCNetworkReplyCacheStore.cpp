@@ -8,35 +8,25 @@
 #include "private/QCNetworkCacheIntegration_p.h"
 #include "private/QCNetworkReplyCache_p.h"
 
+#include <QDebug>
+
+#include <algorithm>
+
 namespace QCurl::Internal {
 namespace {
 
-bool cachedHeaderMatchesIfPresent(const QMap<QByteArray, QByteArray> &cached,
-                                  const QMap<QByteArray, QByteArray> &current,
-                                  const QByteArray &name)
-{
-    const auto headerValue = [&name](const QMap<QByteArray, QByteArray> &headers) {
-        for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
-            if (QByteArrayView(it.key()).compare(name, Qt::CaseInsensitive) == 0) {
-                return it.value().trimmed();
-            }
-        }
-        return QByteArray();
-    };
-    const QByteArray currentValue = headerValue(current);
-    if (currentValue.isEmpty()) {
-        return true;
-    }
-    const QByteArray cachedValue = headerValue(cached);
-    return !cachedValue.isEmpty() && cachedValue == currentValue;
-}
-
 bool headMetadataMatchesCachedEntity(const QMap<QByteArray, QByteArray> &cached,
-                                     const QMap<QByteArray, QByteArray> &head)
+                                     const QList<RawHeaderPair> &head)
 {
-    return cachedHeaderMatchesIfPresent(cached, head, httpheaders::kETag.toLower())
-           && cachedHeaderMatchesIfPresent(cached, head, httpheaders::kLastModified.toLower())
-           && cachedHeaderMatchesIfPresent(cached, head, httpheaders::kContentLength.toLower());
+    return std::all_of(head.cbegin(), head.cend(), [&cached](const RawHeaderPair &header) {
+        const auto name = header.first.trimmed().toLower();
+        if (name != httpheaders::kETag.toLower() && name != httpheaders::kLastModified.toLower()
+            && name != httpheaders::kContentLength.toLower()) {
+            return true;
+        }
+        const auto value = header.second.trimmed();
+        return !value.isEmpty() && value == cached.value(name);
+    });
 }
 
 } // namespace
@@ -59,15 +49,24 @@ void QCReplyCache::updateGetFromHead(QCNetworkCache *cache,
                                      const QCNetworkCacheRequestKey &key,
                                      const ReplyCacheStoreFacts &facts) const
 {
-    if (facts.status != 200 || !responseHeadersAreCacheable(facts.rawHeaders)) {
+    if (facts.status != 200) {
         return;
     }
     auto existing = m_staleEntry;
     if (!existing.hit()) {
         existing = cache->lookup(key, QCNetworkCacheReadMode::AllowStale);
     }
-    if (!existing.hit()
-        || !headMetadataMatchesCachedEntity(existing.metadata().headers(), facts.parsedHeaders)) {
+    if (!existing.hit()) {
+        return;
+    }
+    if (!headMetadataMatchesCachedEntity(existing.metadata().headers(), facts.rawHeaders)) {
+        if (!cache->remove(key)) {
+            qWarning("QCurl: HEAD cache invalidation failed");
+        }
+        return;
+    }
+    // 不可存储的 HEAD 响应仍能判定旧正文已失效。
+    if (!responseHeadersAreCacheable(facts.rawHeaders)) {
         return;
     }
     const auto merged   = mergeRevalidatedRawHeaders(existing.metadata().rawHeaders(),

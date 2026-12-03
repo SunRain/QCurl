@@ -114,7 +114,6 @@ void Internal::QCNetworkReplyExecution::storeCacheResponse(QCNetworkReply *reply
     const ReplyCacheStoreFacts facts{holder->lifecycle.error(),
                                      response.status(),
                                      response.rawHeaders(),
-                                     response.parsedResponseHeaders(),
                                      response.cacheCandidateComplete(),
                                      response.cacheCandidate(),
                                      holder->lifecycle.durationMs()};
