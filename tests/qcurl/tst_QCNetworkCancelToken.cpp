@@ -45,6 +45,7 @@ private Q_SLOTS:
 
     // 取消功能测试
     void testCancelSignal();
+    void testCancelSurvivesTokenDestructionDuringReplyCancellation();
     void testCancelAttachedReplies();
     void testDestructorTeardownIsSilent();
     void testClearReplies();
@@ -289,6 +290,40 @@ void TestQCNetworkCancelToken::testCancelSignal()
 
     QCOMPARE(spy.count(), 1);
     QCOMPARE(m_token->isCancelled(), true);
+    QCOMPARE(m_token->cancel(), QCNetworkCancelToken::CommandResult::NoChange);
+}
+
+void TestQCNetworkCancelToken::testCancelSurvivesTokenDestructionDuringReplyCancellation()
+{
+    m_mock.setGlobalDelay(5000);
+    auto *firstReply  = m_manager->get(QCNetworkRequest(QUrl("http://example.com/1")));
+    auto *secondReply = m_manager->get(QCNetworkRequest(QUrl("http://example.com/2")));
+    QSignalSpy firstCancelled(firstReply, &QCNetworkReply::cancelled);
+    QSignalSpy secondCancelled(secondReply, &QCNetworkReply::cancelled);
+
+    QCOMPARE(m_token->attach(firstReply), QCNetworkCancelToken::AttachResult::Attached);
+    QCOMPARE(m_token->attach(secondReply), QCNetworkCancelToken::AttachResult::Attached);
+    connect(
+        firstReply,
+        &QCNetworkReply::cancelled,
+        this,
+        [this]() {
+            delete m_token;
+            m_token = nullptr;
+        },
+        Qt::DirectConnection);
+
+    QCOMPARE(m_token->cancel(), QCNetworkCancelToken::CommandResult::Applied);
+
+    QVERIFY(m_token == nullptr);
+    QCOMPARE(firstCancelled.count(), 1);
+    QCOMPARE(secondCancelled.count(), 1);
+    QCOMPARE(firstReply->error(), NetworkError::OperationCancelled);
+    QCOMPARE(secondReply->error(), NetworkError::OperationCancelled);
+
+    firstReply->deleteLater();
+    secondReply->deleteLater();
+    m_mock.setGlobalDelay(0);
 }
 
 /**

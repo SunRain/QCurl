@@ -2,6 +2,7 @@
 // Copyright (c) 2025 QCurl Project
 
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkCancelToken.h"
 #include "QCNetworkMockHandler.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
@@ -23,6 +24,7 @@ private Q_SLOTS:
     void busyLaneRemoval();
     void policyReentryKeepsLatestCommit();
     void cancellationCommitsOnce();
+    void tokenDestructionReleasesRunningSchedulerSlot();
     void maximumWeightStartsRequest();
     void managerSynchronousCancellationPreventsExecute();
 
@@ -119,6 +121,47 @@ void tst_QCNetworkSchedulerContract::cancellationCommitsOnce()
     QTRY_VERIFY(reply->isFinished());
     QCOMPARE(manager.schedulerStatistics().cancelledRequests(), 1);
     QCOMPARE(cancelled.count(), 1);
+}
+
+void tst_QCNetworkSchedulerContract::tokenDestructionReleasesRunningSchedulerSlot()
+{
+    QCNetworkMockHandler mock;
+    mock.setGlobalDelay(5000);
+    const QUrl firstUrl(QStringLiteral("http://cancel-token-scheduler.test/first"));
+    const QUrl secondUrl(QStringLiteral("http://cancel-token-scheduler.test/second"));
+    mock.mockResponse(HttpMethod::Get, firstUrl, QByteArrayLiteral("first"));
+    mock.mockResponse(HttpMethod::Get, secondUrl, QByteArrayLiteral("second"));
+
+    QCNetworkAccessManager manager;
+    TestSupport::setMockHandler(manager, &mock);
+    manager.enableRequestScheduler(true);
+    auto policy = QCNetworkSchedulerPolicy::defaultPolicy();
+    policy.setMaxConcurrentRequests(1);
+    QVERIFY(manager.setSchedulerPolicy(policy));
+
+    QSignalSpy startedSpy(&manager, &QCNetworkAccessManager::schedulerRequestStarted);
+    QSignalSpy cancelledSpy(&manager, &QCNetworkAccessManager::schedulerRequestCancelled);
+    auto *firstReply  = manager.get(QCNetworkRequest(firstUrl));
+    auto *secondReply = manager.get(QCNetworkRequest(secondUrl));
+    auto *token       = new QCNetworkCancelToken;
+    QCOMPARE(token->attach(firstReply), QCNetworkCancelToken::AttachResult::Attached);
+
+    QTRY_COMPARE_WITH_TIMEOUT(manager.schedulerStatistics().runningRequests(), 1, 1000);
+    QTRY_COMPARE_WITH_TIMEOUT(manager.schedulerStatistics().pendingRequests(), 1, 1000);
+    QTRY_COMPARE_WITH_TIMEOUT(firstReply->state(), ReplyState::Running, 1000);
+
+    mock.setGlobalDelay(0);
+    delete token;
+
+    QCOMPARE(firstReply->state(), ReplyState::Cancelled);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReply->isFinished(), 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(cancelledSpy.count(), 1, 1000);
+    QCOMPARE(startedSpy.count(), 2);
+    QCOMPARE(manager.schedulerStatistics().runningRequests(), 0);
+    QCOMPARE(manager.schedulerStatistics().pendingRequests(), 0);
+    QCOMPARE(manager.schedulerStatistics().cancelledRequests(), 1);
+    QCOMPARE(secondReply->error(), NetworkError::NoError);
+    QCOMPARE(secondReply->readAll().value(), QByteArrayLiteral("second"));
 }
 
 void tst_QCNetworkSchedulerContract::maximumWeightStartsRequest()

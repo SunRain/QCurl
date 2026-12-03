@@ -24,6 +24,7 @@ namespace QCurl {
 enum class QCNetworkDiagnosticQueryPolicy;
 class QCNetworkReply;
 class QCNetworkAccessManagerPrivate;
+class QCNetworkRequestScheduler;
 class QCNetworkRequest;
 
 namespace Internal {
@@ -379,6 +380,7 @@ private:
     // ==================
 
     friend class QCNetworkAccessManagerPrivate;
+    friend class QCNetworkRequestScheduler;
     friend class Internal::QCNetworkReplyExecution;
     friend class QCNetworkResumableDownloadJob;
 

@@ -32,6 +32,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
+
 class QFile;
 
 namespace QCurl {
@@ -100,6 +102,7 @@ public:
     Internal::QCReplyRetry retry;
     // 仅独占文件 writer 可恢复本次输出；通用消费者没有回滚合同。
     std::function<std::optional<QString>()> restoreResponseBeforeRetry;
+    std::function<void()> terminalCommitObserver;
 
     // 缓存集成
 

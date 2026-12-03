@@ -219,6 +219,7 @@ QCNetworkCancelToken::CommandResult QCNetworkCancelToken::cancel()
 
     const QList<QCNetworkCancelTokenPrivate::ReplyRegistration> registrationsToCancel
         = d->takeAllRegistrations();
+    const QPointer<QCNetworkCancelToken> safeToken(this);
     for (const auto &registration : registrationsToCancel) {
         QCNetworkReply *reply = registration.reply.data();
         if (reply) {
@@ -226,7 +227,9 @@ QCNetworkCancelToken::CommandResult QCNetworkCancelToken::cancel()
         }
     }
 
-    Q_EMIT cancelled();
+    if (safeToken) {
+        Q_EMIT cancelled();
+    }
     return CommandResult::Applied;
 }
 

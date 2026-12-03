@@ -81,7 +81,6 @@ private:
         std::optional<Internal::ReplyOutcome> outcome;
         qint64 lastBytesReceived = 0;
         qint64 lastBytesSent     = 0;
-        QMetaObject::Connection finishedConnection;
         QMetaObject::Connection destroyedConnection;
         QMetaObject::Connection downloadConnection;
         QMetaObject::Connection uploadConnection;

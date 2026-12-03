@@ -81,6 +81,10 @@ Internal::SignalEmissionResult QCNetworkReplyPrivate::setState(ReplyState newSta
     if (!lifecycle.transition(newState)) {
         return Internal::SignalEmissionResult::Alive;
     }
+    if (lifecycle.isTerminal() && terminalCommitObserver) {
+        const auto observer = terminalCommitObserver;
+        observer();
+    }
     if (lifecycle.isTerminal()) {
         holder->receiveIdle.stop();
         holder->trace.stop();

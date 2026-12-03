@@ -2,6 +2,7 @@
 // Copyright (c) 2025 QCurl Project
 
 #include "QCNetworkReply.h"
+#include "QCNetworkReply_p.h"
 #include "QCNetworkRequestScheduler_p.h"
 
 #include <QThread>
@@ -59,20 +60,28 @@ void QCNetworkRequestScheduler::bindReply(RequestId id, QCNetworkReply *reply)
     binding.destroyedConnection = connect(reply, &QObject::destroyed, this, [this, id]() {
         onReplyDestroyed(id);
     });
-    // 同步复制终态观测，再延后回收；用户 finished 槽立即销毁 reply 时也不会丢失记账。
-    binding.finishedConnection = connect(reply, &QCNetworkReply::finished, this, [this, id]() {
-        observeFinished(id);
-    });
+    const QPointer<QCNetworkRequestScheduler> schedulerObserver(this);
+    const QPointer<QCNetworkReply> replyObserver(reply);
+    reply->d_func()->terminalCommitObserver = [schedulerObserver, replyObserver, id]() {
+        if (!schedulerObserver || !replyObserver
+            || QThread::currentThread() != schedulerObserver->thread()
+            || replyObserver->thread() != schedulerObserver->thread()) {
+            return;
+        }
+        schedulerObserver->observeFinished(id);
+    };
     m_bindings.insert(id, binding);
 }
 
 QCNetworkRequestScheduler::ReplyBinding QCNetworkRequestScheduler::unbindReply(RequestId id)
 {
     const ReplyBinding binding = m_bindings.take(id);
-    QObject::disconnect(binding.finishedConnection);
     QObject::disconnect(binding.destroyedConnection);
     QObject::disconnect(binding.downloadConnection);
     QObject::disconnect(binding.uploadConnection);
+    if (binding.reply && binding.reply->thread() == thread()) {
+        binding.reply->d_func()->terminalCommitObserver = {};
+    }
     return binding;
 }
 
