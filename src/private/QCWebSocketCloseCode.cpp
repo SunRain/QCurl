@@ -30,6 +30,7 @@ bool tryFromWire(int code, QCWebSocket::CloseCode *out) noexcept
         case QCWebSocket::CloseCode::InternalError:
         case QCWebSocket::CloseCode::ServiceRestart:
         case QCWebSocket::CloseCode::TryAgainLater:
+        case QCWebSocket::CloseCode::BadGateway:
             if (out) {
                 *out = static_cast<QCWebSocket::CloseCode>(code);
             }

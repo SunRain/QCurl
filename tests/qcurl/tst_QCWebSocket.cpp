@@ -2,6 +2,7 @@
 #include "QCWebSocketTestServer.h"
 #include "QCWebSocket_p.h"
 #include "QCurlRuntime.h"
+#include "qcwebsocket_stalled_peer.h"
 #include "test_wait_utils.h"
 #include "test_websocket_evidence_utils.h"
 
@@ -97,6 +98,9 @@ private Q_SLOTS:
     void testReceiveTextMessage();
     void testReceiveBinaryMessage();
     void testLargeMessage();
+    void testCloseAfterRealZeroProgressSend();
+    void testNativeSendFailure_data();
+    void testNativeSendFailure();
 
     // ========================================================================
     // 协议测试
@@ -113,6 +117,8 @@ private Q_SLOTS:
     void testEmptyClosePayloadReports1005();
     void testCloseReasonTruncatesAtUtf8Boundary();
     void testInvalidUtf8ClosesWith1007();
+    void testUtf8PayloadDelivery_data();
+    void testUtf8PayloadDelivery();
     void testFrameLimitClosesWith1009();
     void testMessageLimitClosesWith1009();
     void testReceiveBufferLimitClosesWith1009();
@@ -122,7 +128,10 @@ private Q_SLOTS:
     void testAbortCancelsReconnect();
     void testReconnectPolicyBounds_data();
     void testReconnectPolicyBounds();
+    void testRegisteredCloseCodes_data();
+    void testRegisteredCloseCodes();
     void testServerClosedWithCustomCloseCode();
+    void testServerClosedWithReservedCloseCode_data();
     void testServerClosedWithReservedCloseCode();
     void testRejectReservedCloseCodeOnSend();
 
@@ -221,8 +230,134 @@ void TestQCWebSocket::cleanupTestCase()
 // 连接测试
 // ============================================================================
 
+void TestQCWebSocket::testCloseAfterRealZeroProgressSend()
+{
+    StalledWebSocketPeer server;
+    QVERIFY(server.start());
+    QCWebSocketOptions options;
+    QVERIFY(options.setMaxPendingSendBytes(64 * 1024 * 1024));
+    QVERIFY(options.setCloseHandshakeTimeout(std::chrono::seconds(10)));
+    QCWebSocket socket(server.url(), options);
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(connected.wait(3000));
+    static thread_local int zeroProgress;
+    static thread_local int badArgument;
+    static thread_local size_t blockedRemaining;
+    zeroProgress     = 0;
+    badArgument      = 0;
+    blockedRemaining = 0;
+    Internal::setWebSocketSendObserverForTest([](size_t requested, size_t sent, CURLcode code) {
+        if (code == CURLE_AGAIN && sent == 0) {
+            ++zeroProgress;
+            blockedRemaining = requested;
+        }
+        if (code == CURLE_BAD_FUNCTION_ARGUMENT)
+            ++badArgument;
+    });
+    const auto reset = qScopeGuard([] { Internal::setWebSocketSendObserverForTest(nullptr); });
+    QList<QByteArray> submitted;
+    for (int i = 0; i < 1024 * 1024 && zeroProgress == 0; ++i) {
+        const QByteArray payload(1, char('a' + i % 26));
+        QVERIFY(socket.sendBinaryMessage(payload).isAccepted());
+        submitted.append(payload);
+    }
+    QVERIFY2(zeroProgress > 0, "TCP send buffer did not produce zero-progress CURLE_AGAIN");
+    QCOMPARE(blockedRemaining, size_t(1));
+    QVERIFY(socket.close(QCWebSocket::CloseCode::Normal, {}).isAccepted());
+    server.resume();
+    QTRY_VERIFY_WITH_TIMEOUT(server.closed || server.malformed, 10000);
+    QVERIFY(!server.malformed);
+    QVERIFY(server.closed);
+    QCOMPARE(server.frames, submitted);
+    QCOMPARE(badArgument, 0);
+    QCOMPARE(errors.size(), 0);
+    qInfo() << "Real curl_ws_send zero-progress CURLE_AGAIN calls" << zeroProgress
+            << "complete frames before Close" << server.frames.size();
+}
 
+void TestQCWebSocket::testNativeSendFailure_data()
+{
+    QTest::addColumn<int>("nativeResult");
+    QTest::addColumn<bool>("retry");
+    QTest::addColumn<bool>("localClose");
+    QTest::addColumn<bool>("abortFromError");
+    QTest::newRow("fatal-retries") << int(CURLE_SEND_ERROR) << true << false << false;
+    QTest::newRow("fatal-without-retries") << int(CURLE_SEND_ERROR) << false << false << false;
+    QTest::newRow("error-handler-aborts") << int(CURLE_SEND_ERROR) << true << false << true;
+    QTest::newRow("active-close-does-not-retry") << int(CURLE_SEND_ERROR) << true << true << false;
+    QTest::newRow("would-block-with-policy") << int(CURLE_AGAIN) << true << false << false;
+    QTest::newRow("would-block-without-policy") << int(CURLE_AGAIN) << false << false << false;
+}
 
+void TestQCWebSocket::testNativeSendFailure()
+{
+    QFETCH(int, nativeResult);
+    QFETCH(bool, retry);
+    QFETCH(bool, localClose);
+    QFETCH(bool, abortFromError);
+    QCWebSocketReconnectPolicy policy;
+    const auto applied = QCWebSocketReconnectPolicy::UpdateResult::Applied;
+    QCOMPARE(policy.setMaxRetries(retry ? 1 : 0), applied);
+    QCOMPARE(policy.setInitialDelay(std::chrono::milliseconds{25}), applied);
+    QCOMPARE(policy.setMaxDelay(std::chrono::milliseconds{25}), applied);
+    policy.setRetriableCloseCodes({QCWebSocket::CloseCode::AbnormalClosure});
+    QCWebSocketOptions options;
+    options.setReconnectPolicy(policy);
+    QCWebSocket socket{QUrl(m_testServerUrl), options};
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
+    QSignalSpy reconnect(&socket, &QCWebSocket::reconnectAttempt);
+    QSignalSpy disconnected(&socket, &QCWebSocket::disconnected);
+    QSignalSpy text(&socket, &QCWebSocket::textMessageReceived);
+    if (abortFromError) {
+        connect(&socket, &QCWebSocket::errorOccurred, &socket, [&socket] { socket.abort(); });
+    }
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(TestWaitUtils::waitForSpyCount(connected, 1, 5000));
+    Internal::failNextWebSocketSendForTest(localClose ? CURLWS_CLOSE : CURLWS_TEXT,
+                                           static_cast<CURLcode>(nativeResult));
+    const auto command = localClose ? socket.close()
+                                    : socket.sendTextMessage(QStringLiteral("queued-before-error"));
+    QVERIFY(command.isAccepted());
+
+    if (nativeResult == CURLE_AGAIN) {
+        QCOMPARE(socket.state(), QCWebSocket::State::Connected);
+        QCOMPARE(errors.count(), 0);
+        QCOMPARE(reconnect.count(), 0);
+        QVERIFY(TestWaitUtils::waitForSpyCount(text, 1, 5000));
+        QCOMPARE(text.first().first().toString(), QStringLiteral("queued-before-error"));
+        QVERIFY(socket.close().isAccepted());
+        QVERIFY(TestWaitUtils::waitForSpyCount(disconnected, 1, 5000));
+        QCOMPARE(errors.count(), 0);
+    } else {
+        QCOMPARE(errors.count(), 1);
+        if (retry && !localClose && !abortFromError) {
+            QCOMPARE(reconnect.count(), 1);
+            QCOMPARE(reconnect.first().at(0).toInt(), 1);
+            QCOMPARE(reconnect.first().at(1).value<QCWebSocket::CloseCode>(),
+                     QCWebSocket::CloseCode::AbnormalClosure);
+            QCOMPARE(disconnected.count(), 0);
+            QVERIFY(TestWaitUtils::waitForSpyCount(connected, 2, 5000));
+            QVERIFY(socket.sendTextMessage(QStringLiteral("recovered-echo")).isAccepted());
+            QVERIFY(TestWaitUtils::waitForSpyCount(text, 1, 5000));
+            QCOMPARE(text.first().first().toString(), QStringLiteral("recovered-echo"));
+            QVERIFY(socket.close().isAccepted());
+            QVERIFY(TestWaitUtils::waitForSpyCount(disconnected, 1, 5000));
+            QCOMPARE(connected.count(), 2);
+        } else {
+            QCOMPARE(reconnect.count(), 0);
+            QCOMPARE(connected.count(), 1);
+        }
+        QCOMPARE(errors.count(), 1);
+    }
+    QCOMPARE(disconnected.count(), 1);
+    QCOMPARE(socket.state(), QCWebSocket::State::Closed);
+    const bool expectRetry = nativeResult != CURLE_AGAIN && retry && !localClose && !abortFromError;
+    QCOMPARE(reconnect.count(), expectRetry ? 1 : 0);
+    QVERIFY(TestWaitUtils::waitForNoAdditionalSignal(reconnect, 100));
+}
 
 
 
@@ -1530,7 +1665,68 @@ void TestQCWebSocket::testInvalidUtf8ClosesWith1007()
     QCOMPARE(socket.state(), QCWebSocket::State::Closed);
 }
 
+void TestQCWebSocket::testUtf8PayloadDelivery_data()
+{
+    QTest::addColumn<QByteArray>("wire");
+    QTest::addColumn<QString>("expectedText");
+    QTest::addColumn<int>("expectedCloseCode");
+    QTest::addColumn<int>("expectedClientClose");
+    const auto frame = &StalledWebSocketPeer::frame;
+    QTest::newRow("leading-bom-text")
+        << frame(QByteArray::fromHex("efbbbf61"), 1, true) << QStringLiteral("a") << 0 << 1000;
+    QTest::newRow("multibyte-fragments")
+        << (frame(QByteArray::fromHex("e2"), 1, false)
+            + frame(QByteArray::fromHex("82ac"), 0, true))
+        << QString(QChar(0x20AC)) << 0 << 1000;
+    QTest::newRow("leading-bom-close-reason")
+        << frame(QByteArray::fromHex("03e9efbbbf627965"), 8, true) << QStringLiteral("bye") << 1001
+        << 1001;
+    QTest::newRow("invalid-text")
+        << frame(QByteArray::fromHex("c328"), 1, true) << QString() << 1007 << 1007;
+    QTest::newRow("invalid-close-reason")
+        << frame(QByteArray::fromHex("03e8c328"), 8, true) << QString() << 1002 << 1002;
+    QTest::newRow("single-close-code-byte")
+        << frame(QByteArray::fromHex("03"), 8, true) << QString() << 1002 << 1002;
+}
 
+void TestQCWebSocket::testUtf8PayloadDelivery()
+{
+    QFETCH(QByteArray, wire);
+    QFETCH(QString, expectedText);
+    QFETCH(int, expectedCloseCode);
+    QFETCH(int, expectedClientClose);
+    StalledWebSocketPeer peer;
+    QVERIFY(peer.start());
+    QCWebSocket socket{peer.url(), QCWebSocketOptions{}};
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy text(&socket, &QCWebSocket::textMessageReceived);
+    QSignalSpy close(&socket, &QCWebSocket::closeReceived);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
+    QSignalSpy disconnected(&socket, &QCWebSocket::disconnected);
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(TestWaitUtils::waitForSpyCount(connected, 1, 5000));
+    peer.resume();
+    QVERIFY(peer.sendFrames(wire));
+    if (expectedCloseCode == 0) {
+        QVERIFY(TestWaitUtils::waitForSpyCount(text, 1, 5000));
+        QCOMPARE(text.count(), 1);
+        QCOMPARE(text.first().first().toString(), expectedText);
+        QVERIFY(socket.close().isAccepted());
+    }
+    QVERIFY(TestWaitUtils::waitForSpyCount(close, 1, 5000));
+    QVERIFY(TestWaitUtils::waitForSpyCount(disconnected, 1, 5000));
+    QCOMPARE(close.count(), 1);
+    QCOMPARE(close.first().at(0).toInt(), expectedClientClose);
+    QTRY_COMPARE_WITH_TIMEOUT(peer.receivedCloseCode, expectedClientClose, 5000);
+    if (expectedCloseCode == 1001) {
+        QCOMPARE(close.first().at(1).toString(), expectedText);
+    }
+    const bool invalidPayload = expectedCloseCode == 1002 || expectedCloseCode == 1007;
+    QCOMPARE(errors.count(), invalidPayload ? 1 : 0);
+    QCOMPARE(text.count(), expectedCloseCode == 0 ? 1 : 0);
+    QCOMPARE(disconnected.count(), 1);
+    QCOMPARE(socket.state(), QCWebSocket::State::Closed);
+}
 
 void TestQCWebSocket::testFrameLimitClosesWith1009()
 {
@@ -1995,15 +2191,69 @@ void TestQCWebSocket::testServerClosedWithCustomCloseCode()
     QCOMPARE(frames.last().value(QStringLiteral("close_code")).toInt(-1), 3001);
 }
 
+void TestQCWebSocket::testRegisteredCloseCodes_data()
+{
+    QTest::addColumn<int>("code");
+    QTest::addColumn<bool>("remote");
+    QTest::newRow("recv-1013") << 1013 << true;
+    QTest::newRow("recv-1014") << 1014 << true;
+    QTest::newRow("send-1013") << 1013 << false;
+    QTest::newRow("send-1014") << 1014 << false;
+}
 
+void TestQCWebSocket::testRegisteredCloseCodes()
+{
+    QFETCH(int, code);
+    QFETCH(bool, remote);
+    const QString caseId = QStringLiteral("registered-%1")
+                               .arg(QString::fromLatin1(QTest::currentDataTag()));
+    QUrl url = TestWebSocketEvidenceUtils::buildCaseUrl(m_testEvidenceServerUrl,
+                                                        remote ? QStringLiteral("/close")
+                                                               : QStringLiteral("/echo"),
+                                                        caseId);
+    QUrlQuery query(url);
+    query.addQueryItem(QStringLiteral("code"), QString::number(code));
+    url.setQuery(query);
 
+    QCWebSocket socket(url, QCWebSocketOptions{});
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy close(&socket, &QCWebSocket::closeReceived);
+    QSignalSpy disconnected(&socket, &QCWebSocket::disconnected);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
+    QVERIFY(socket.open().isAccepted());
+    QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 1, 2000);
+    if (!remote) {
+        QVERIFY(socket.close(static_cast<QCWebSocket::CloseCode>(code)).isAccepted());
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(disconnected.count(), 1, 2000);
+    QVERIFY2(errors.isEmpty(), qPrintable(socket.errorString()));
+    QCOMPARE(close.count(), 1);
+    QCOMPARE(close.first().at(0).toInt(), code);
+    const auto frames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                          caseId,
+                                                                          1,
+                                                                          2000,
+                                                                          QStringLiteral("recv"));
+    QCOMPARE(frames.size(), 1);
+    QCOMPARE(frames.first().value(QStringLiteral("opcode")).toInt(), 8);
+    QCOMPARE(frames.first().value(QStringLiteral("close_code")).toInt(), code);
+}
+
+void TestQCWebSocket::testServerClosedWithReservedCloseCode_data()
+{
+    QTest::addColumn<QString>("code");
+    QTest::newRow("no-status") << QStringLiteral("1005");
+    QTest::newRow("abnormal") << QStringLiteral("1006");
+    QTest::newRow("tls-handshake") << QStringLiteral("1015");
+}
 
 void TestQCWebSocket::testServerClosedWithReservedCloseCode()
 {
-    const QString caseId = QString::fromLatin1(QTest::currentTestFunction());
+    QFETCH(QString, code);
+    const QString caseId = QStringLiteral("reserved-%1").arg(code);
     QUrl url(m_testEvidenceServerUrl + QStringLiteral("/close"));
     QUrlQuery q;
-    q.addQueryItem(QStringLiteral("code"), QStringLiteral("1006"));
+    q.addQueryItem(QStringLiteral("code"), code);
     q.addQueryItem(QStringLiteral("reason"), QStringLiteral("reserved"));
     q.addQueryItem(QStringLiteral("case"), caseId);
     url.setQuery(q);
@@ -2022,7 +2272,7 @@ void TestQCWebSocket::testServerClosedWithReservedCloseCode()
     QVERIFY(TestWaitUtils::waitForSpyCount(errorSpy, 1, 10000));
     QCOMPARE(closeSpy.count(), 0);
     const QString observedError = errorSpy.first().at(0).toString();
-    QVERIFY2(observedError.contains(QStringLiteral("1006")),
+    QVERIFY2(observedError.contains(code),
              qPrintable(QStringLiteral("未观察到保留 close code 诊断，signal=%1 current=%2")
                             .arg(observedError, socket.errorString())));
     QVERIFY(TestWaitUtils::waitForSpyCount(disconnectedSpy, 1, 10000));

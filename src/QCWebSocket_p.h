@@ -42,6 +42,11 @@ template<typename EmitSignal>
 }
 
 #ifdef QCURL_ENABLE_TEST_HOOKS
+/// 观察真实原生发送结果，测试不得从观察回调修改 socket。
+using WebSocketSendObserver = void (*)(size_t requested, size_t sent, CURLcode result);
+void setWebSocketSendObserverForTest(WebSocketSendObserver observer);
+/// 让下一次带指定标志位的帧不调用 curl_ws_send，直接返回注入的原生失败；每次只消费一次。
+void failNextWebSocketSendForTest(unsigned int flags, CURLcode result);
 /// 返回进程期 WebSocket header backing quarantine 中的对象数量。
 [[nodiscard]] Q_DECL_HIDDEN int quarantinedWebSocketHeaderBackingCountForTest() noexcept;
 #endif

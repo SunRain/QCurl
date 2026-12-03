@@ -131,6 +131,7 @@ public:
         InternalError      = 1011, ///< 服务器内部错误
         ServiceRestart     = 1012, ///< 服务重启
         TryAgainLater      = 1013, ///< 稍后重试
+        BadGateway         = 1014, ///< 网关错误
         TlsHandshake       = 1015, ///< TLS 握手失败（保留，不应发送）
     };
     Q_ENUM(CloseCode)

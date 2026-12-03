@@ -13,18 +13,6 @@ namespace {
 
 namespace WsClose = WebSocketCloseCode;
 
-bool isValidUtf8(const QByteArray &data, QString *decoded = nullptr)
-{
-    const QString text = QString::fromUtf8(data);
-    if (text.toUtf8() != data) {
-        return false;
-    }
-    if (decoded) {
-        *decoded = text;
-    }
-    return true;
-}
-
 bool parseCloseFrame(QCWebSocketPrivate *d, const QByteArray &data, QString *reason, QString *error)
 {
     if (data.size() > WsClose::kControlFrameMaxPayloadBytes) {
@@ -67,15 +55,14 @@ bool parseCloseFrame(QCWebSocketPrivate *d, const QByteArray &data, QString *rea
     }
 
     const QByteArray reasonBytes = data.mid(WsClose::kCloseCodePayloadBytes);
-    QString decodedReason;
-    if (!isValidUtf8(reasonBytes, &decodedReason)) {
+    if (!reasonBytes.isValidUtf8()) {
         if (error) {
             *error = QStringLiteral("WebSocket close reason 不是有效 UTF-8");
         }
         return false;
     }
     if (reason) {
-        *reason = decodedReason;
+        *reason = QString::fromUtf8(reasonBytes);
     }
     return true;
 }
@@ -143,14 +130,15 @@ WebSocketFrameDisposition emitCompletedMessage(QCWebSocketPrivate *d, QCWebSocke
     d->currentFrameBytes           = 0;
 
     if (messageType == CURLWS_TEXT) {
-        QString text;
-        if (!isValidUtf8(payload, &text)) {
+        // A valid leading BOM is consumed by QString::fromUtf8, not a validation error.
+        if (!payload.isValidUtf8()) {
             return d->protocolError(QCWebSocket::CloseCode::InvalidPayload,
                                     QStringLiteral("WebSocket text message 不是有效 UTF-8"))
                            == SignalEmissionResult::Destroyed
                        ? WebSocketFrameDisposition::Destroyed
                        : WebSocketFrameDisposition::Stop;
         }
+        const auto text   = QString::fromUtf8(payload);
         const auto result = emitWebSocketSignal(q, [text](QCWebSocket *socket) {
             Q_EMIT socket->textMessageReceived(text);
         });

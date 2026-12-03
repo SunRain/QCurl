@@ -57,6 +57,7 @@ private:
         QByteArray payload;
         unsigned int flags = 0;
         qint64 offset      = 0;
+        bool submitted     = false;
         bool closeFrame    = false;
     };
 

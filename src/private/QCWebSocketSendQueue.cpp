@@ -73,6 +73,8 @@ QCWebSocketSendQueue::FlushResult QCWebSocketSendQueue::flushOne(const Sender &s
                 QStringLiteral("WebSocket send queue offset 超出 payload")};
     }
 
+    // libcurl can retain a frame header even when no payload bytes were sent.
+    frame.submitted       = true;
     size_t sent           = 0;
     const CURLcode result = sender(frame.payload.constData() + frame.offset,
                                    static_cast<size_t>(remaining),
@@ -91,7 +93,8 @@ QCWebSocketSendQueue::FlushResult QCWebSocketSendQueue::flushOne(const Sender &s
         return {FlushStatus::Error, result, {}};
     }
 
-    const bool frameCompleted = frame.offset == frame.payload.size();
+    const bool frameCompleted = frame.offset == frame.payload.size()
+                                && (!frame.payload.isEmpty() || result == CURLE_OK);
     if (frameCompleted) {
         const bool closeCompleted = frame.closeFrame;
         m_frames.dequeue();
@@ -142,7 +145,7 @@ void QCWebSocketSendQueue::prioritizeCloseFrame(const PendingFrame &closeFrame)
     QQueue<PendingFrame> prioritized;
     qint64 retainedBytes = 0;
 
-    if (!m_frames.isEmpty() && m_frames.head().offset > 0) {
+    if (!m_frames.isEmpty() && m_frames.head().submitted) {
         PendingFrame partial = std::move(m_frames.head());
         retainedBytes        = static_cast<qint64>(partial.payload.size()) - partial.offset;
         prioritized.enqueue(std::move(partial));

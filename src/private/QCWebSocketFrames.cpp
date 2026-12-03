@@ -7,7 +7,32 @@
 
 #include <QDebug>
 
+#include <optional>
+
 namespace QCurl {
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+namespace {
+// 由 failNextWebSocketSendForTest 预置，flushSendQueue 消费一次后清空。
+struct PendingSendFailure
+{
+    unsigned int flags;
+    CURLcode result;
+};
+thread_local std::optional<PendingSendFailure> pendingSendFailure;
+} // namespace
+namespace Internal {
+thread_local WebSocketSendObserver sendObserver = nullptr;
+void setWebSocketSendObserverForTest(WebSocketSendObserver observer)
+{
+    sendObserver = observer;
+}
+void failNextWebSocketSendForTest(unsigned int flags, CURLcode result)
+{
+    pendingSendFailure = PendingSendFailure{flags, result};
+}
+} // namespace Internal
+#endif
 
 namespace {
 
@@ -32,6 +57,29 @@ void recordAbnormalClosure(QCWebSocketPrivate *socket)
     socket->hasRetriableCloseCode = true;
 }
 
+[[nodiscard]] FlushAction handleFlushError(
+    QCWebSocketPrivate *socket, const Internal::QCWebSocketSendQueue::FlushResult &result)
+{
+    if (result.curlCode == CURLE_OK) {
+        return socket->protocolError(QCWebSocket::CloseCode::InternalError, result.error)
+                       == Internal::SignalEmissionResult::Destroyed
+                   ? FlushAction::Destroyed : FlushAction::Return;
+    }
+    const auto generation = socket->connectionGeneration;
+    if (socket->state == QCWebSocket::State::Connected) {
+        // errorOccurred() 可同步 abort()，须在通知前提交分类。
+        recordAbnormalClosure(socket);
+    }
+    if (socket->handleError(QString::fromUtf8(curl_easy_strerror(result.curlCode)))
+        == Internal::SignalEmissionResult::Destroyed) {
+        return FlushAction::Destroyed;
+    }
+    if (socket->connectionGeneration == generation
+        && socket->cleanupConnection() == Internal::SignalEmissionResult::Destroyed) {
+        return FlushAction::Destroyed;
+    }
+    return FlushAction::Return;
+}
 
 [[nodiscard]] FlushAction handleFlushResult(
     QCWebSocketPrivate *socket, const Internal::QCWebSocketSendQueue::FlushResult &result)
@@ -65,21 +113,7 @@ void recordAbnormalClosure(QCWebSocketPrivate *socket)
             return FlushAction::Continue;
         }
     } else if (result.status == FlushStatus::Error) {
-        if (result.curlCode != CURLE_OK) {
-            if (socket->handleError(QString::fromUtf8(curl_easy_strerror(result.curlCode)))
-                == Internal::SignalEmissionResult::Destroyed) {
-                return FlushAction::Destroyed;
-            }
-            if (socket->cleanupConnection() == Internal::SignalEmissionResult::Destroyed) {
-                return FlushAction::Destroyed;
-            }
-        } else {
-            if (socket->protocolError(QCWebSocket::CloseCode::InternalError, result.error)
-                == Internal::SignalEmissionResult::Destroyed) {
-                return FlushAction::Destroyed;
-            }
-        }
-        return FlushAction::Return;
+        return handleFlushError(socket, result);
     }
 
     if (socket->socketWriteNotifier) {
@@ -151,18 +185,18 @@ Internal::SignalEmissionResult QCWebSocketPrivate::processIncomingData()
 QCWebSocketCommandResult QCWebSocketPrivate::sendFrame(const QByteArray &data, unsigned int flags)
 {
     if (state != QCWebSocket::State::Connected) {
-        return QCWebSocketCommandResult::rejected(
-            QCWebSocketCommandResult::Status::InvalidState,
-            QStringLiteral("当前 WebSocket 状态不接受发送命令"));
+        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
+                                                  QStringLiteral(
+                                                      "当前 WebSocket 状态不接受发送命令"));
     }
 
     const bool controlFrame = flags & (CURLWS_PING | CURLWS_PONG | CURLWS_CLOSE);
     const qint64 maxFrame   = controlFrame ? WsClose::kControlFrameMaxPayloadBytes
                                            : options.maxFrameBytes();
     if (static_cast<qint64>(data.size()) > maxFrame) {
-        return QCWebSocketCommandResult::rejected(
-            QCWebSocketCommandResult::Status::InvalidArgument,
-            QStringLiteral("WebSocket send frame 超过配置上限"));
+        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidArgument,
+                                                  QStringLiteral(
+                                                      "WebSocket send frame 超过配置上限"));
     }
     return enqueueFrame(data, flags);
 }
@@ -180,9 +214,8 @@ QCWebSocketCommandResult QCWebSocketPrivate::enqueueFrame(const QByteArray &data
     }
     QString queueError;
     if (!sendQueue.enqueue(data, flags, closeFrame, options.maxPendingSendBytes(), &queueError)) {
-        return QCWebSocketCommandResult::rejected(
-            QCWebSocketCommandResult::Status::QueueLimitReached,
-            queueError);
+        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::QueueLimitReached,
+                                                  queueError);
     }
     const auto flushResult = flushSendQueue();
     Q_UNUSED(flushResult);
@@ -202,7 +235,20 @@ Internal::SignalEmissionResult QCWebSocketPrivate::flushSendQueue()
     for (int i = 0; i < kSendDrainIterationLimit && !sendQueue.isEmpty(); ++i) {
         const auto result = sendQueue.flushOne(
             [curl](const char *data, size_t size, size_t *sent, unsigned int flags) {
-                return curl_ws_send(curl, data, size, sent, 0, flags);
+#ifdef QCURL_ENABLE_TEST_HOOKS
+                if (pendingSendFailure && (flags & pendingSendFailure->flags)) {
+                    const auto injected = pendingSendFailure->result;
+                    pendingSendFailure.reset();
+                    *sent = 0;
+                    return injected;
+                }
+#endif
+                const auto result = curl_ws_send(curl, data, size, sent, 0, flags);
+#ifdef QCURL_ENABLE_TEST_HOOKS
+                if (Internal::sendObserver)
+                    Internal::sendObserver(size, *sent, result);
+#endif
+                return result;
             });
         const FlushAction action = handleFlushResult(this, result);
         if (action == FlushAction::Continue) {

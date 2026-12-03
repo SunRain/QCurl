@@ -347,7 +347,7 @@ WebSocket 的 public 配置入口集中在以下头文件注释：
 - `abort()` 立即结束连接并取消自动重连，之后可调用 `open()` 建立新连接
 - 握手失败且重连关闭或耗尽时进入 `Closed` 并发布一次 `disconnected()`。重连等待期间为 `Unconnected`，池保留原活动 lease 和容量占用
 - 重连数值 setter 返回 `UpdateResult`。次数必须非负，延迟可取 0 到 `INT_MAX` 毫秒，退避乘数必须有限且非负。`InvalidArgument` 表示保留原值
-- `close(reason)` 的 `reason` 最大 123 字节
+- `close(reason)` 的 `reason` 最大 123 字节。可发送和接收 `BadGateway`（1014），协议保留状态码不能发送
 - `ping(...)` / `pong(...)` 的 payload 最大 125 字节
 - `setOptions(...)` 必须在下一次 `open()` 前调用；`Closed` 状态可为重连前重新配置，`Connecting / Connected / Closing` 阶段会拒绝修改并保留旧值
 - `maxFrameBytes`、`maxMessageBytes`、`maxPendingSendBytes`、`maxReceiveBufferBytes` 必须为正值且不超过 256 MiB；非法设置返回 `false` 并保留旧值
