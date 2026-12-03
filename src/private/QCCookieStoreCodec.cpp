@@ -70,7 +70,10 @@ QByteArray encodeCookie(const QCCookie &cookie)
                                                                 : QByteArrayLiteral("FALSE");
     qint64 expires = cookie.expirationDate().isValid() ? cookie.expirationDate().toSecsSinceEpoch()
                                                        : 0;
-    expires        = qMax<qint64>(expires, 0);
+    // Netscape 0 denotes a session cookie. A positive past epoch removes the same key.
+    if (cookie.expirationDate().isValid() && expires <= 0) {
+        expires = 1;
+    }
     const QByteArray encodedDomain = cookie.isHttpOnly() ? QByteArray(kHttpOnlyPrefix) + domain
                                                          : domain;
     return encodedDomain + '\t' + includeSubdomainsValue + '\t' + path + '\t' + secure + '\t'

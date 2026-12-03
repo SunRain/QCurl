@@ -86,7 +86,7 @@ public:
     [[nodiscard]] ReplyCurlConfigurationResult applyHttpStateFiles(CURL *easy,
                                                                    const QString &hstsPath,
                                                                    const QString &altSvcPath);
-    /// 在原成功终态位置执行 FLUSH；失败只产生既有 capability warning。
+    /// 在 multi detach 后、share 解绑前 FLUSH 并撤销 cleanup 写盘。FLUSH 失败发布告警。
     [[nodiscard]] ReplyCurlConfigurationResult flushCookieJar(CURL *easy) const;
     /// mock 重复发布既有 encoding 冲突告警，和真实配置使用同一判断与文本。
     [[nodiscard]] ReplyCurlConfigurationResult mockConflictWarnings() const;

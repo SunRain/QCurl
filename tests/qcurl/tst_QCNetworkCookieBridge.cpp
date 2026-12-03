@@ -64,6 +64,8 @@ private Q_SLOTS:
     void testImportExportRoundTrip();
     void testExportFilter_HostAndPathIsolation();
     void testClearAllCookies();
+    void expiredImportsDeleteExisting_data();
+    void expiredImportsDeleteExisting();
     void testImportRejectsInvalidCookieBeforeMutation();
     void testRequiredSetupOptionFailureIsStructuredAndRedacted();
     void testRequiredEasyShareOptionFailure();
@@ -148,6 +150,39 @@ void TestQCNetworkCookieBridge::testExportFilter_HostAndPathIsolation()
     QVERIFY2(ex3.has_value(), qPrintable(err));
     QVERIFY(!hasCookie(ex3.value(), "hostonly", "1"));
     QVERIFY(!hasCookie(ex3.value(), "domain", "1"));
+}
+
+void TestQCNetworkCookieBridge::expiredImportsDeleteExisting_data()
+{
+    QTest::addColumn<qint64>("epoch");
+    QTest::newRow("epoch") << qint64(0);
+    QTest::newRow("before-epoch") << qint64(-1);
+    QTest::newRow("expired") << qint64(1);
+}
+
+void TestQCNetworkCookieBridge::expiredImportsDeleteExisting()
+{
+    QFETCH(qint64, epoch);
+    QCNetworkAccessManager manager;
+    QCNetworkAccessManager::ShareHandleConfig config;
+    config.setShareCookies(true);
+    manager.setShareHandleConfig(config);
+    const QUrl origin("https://example.com/");
+    QCCookie cookie("expires", "old");
+    QString error;
+    QVERIFY(manager.importCookies({cookie}, origin, &error));
+    cookie.setExpirationDate(QDateTime::fromSecsSinceEpoch(epoch, QTimeZone::utc()));
+    QVERIFY(manager.importCookies({cookie}, origin, &error));
+    auto result = manager.exportCookies(origin, &error);
+    QVERIFY(result);
+    QVERIFY(!hasCookie(*result, "expires", "old"));
+    QCCookie session("session-test", "valid");
+    cookie.setExpirationDate(QDateTime::currentDateTimeUtc().addDays(1));
+    QVERIFY(manager.importCookies({cookie, session}, origin, &error));
+    result = manager.exportCookies(origin, &error);
+    QVERIFY(result);
+    QVERIFY(hasCookie(*result, "expires", "old"));
+    QVERIFY(hasCookie(*result, "session-test", "valid"));
 }
 
 void TestQCNetworkCookieBridge::testClearAllCookies()

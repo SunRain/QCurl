@@ -114,6 +114,19 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::detachTr
     }
     record->clearActiveHandle();
 
+    if (const auto state = record->transferState(); state && result == CURLE_OK) {
+        const auto flushed = state->configuration.flushCookieJar(easy);
+        for (const auto &warning : flushed.warnings) {
+            if (warning.kind == Internal::ReplyCurlWarningKind::Capability) {
+                state->lifecycle.appendWarnings({warning.message});
+            }
+            qWarning().noquote() << warning.message;
+        }
+        if (flushed.failure) {
+            poisonLocked(context, CURLM_INTERNAL_ERROR);
+            return std::nullopt;
+        }
+    }
     if (!detachShareBindingLocked(easy, context)) {
         return std::nullopt;
     }

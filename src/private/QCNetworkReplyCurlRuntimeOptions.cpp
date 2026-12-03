@@ -5,6 +5,7 @@
 
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkTimeoutConfig.h"
+#include "private/QCCurlRequiredOptionAdapter_p.h"
 #include "private/QCReplyCurlConfiguration_p.h"
 
 namespace QCurl::Internal {
@@ -108,8 +109,21 @@ ReplyCurlConfigurationResult QCReplyCurlConfiguration::flushCookieJar(CURL *easy
         || m_cookiePathBytes.isEmpty()) {
         return result;
     }
-    // FLUSH 沿用真实原生调用，不改变 share/Cookie store 的事务或故障注入合同。
-    const CURLcode code = curl_easy_setopt(easy, CURLOPT_COOKIELIST, "FLUSH");
+    const CURLcode code = CurlOptions::setWithTestHook(easy,
+                                                       QCURL_CURL_OPTION(CURLOPT_COOKIELIST),
+                                                       "FLUSH");
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    if (code == CURLE_OK) {
+        recordShareCookieLifecycleForTest("http-cookie-flush");
+    }
+#endif
+    // Cleanup runs after share detachment and must not overwrite the flushed shared jar.
+    if (!requiredOption(easy,
+                        QCURL_CURL_OPTION(CURLOPT_COOKIEJAR),
+                        static_cast<const char *>(nullptr),
+                        result)) {
+        return result;
+    }
     if (code == CURLE_OK) {
         return result;
     }

@@ -80,10 +80,64 @@ private Q_SLOTS:
     void temporaryOperationFinishesBeforeShareChanges_data();
     void temporaryOperationFinishesBeforeShareChanges();
     void scopeIsLazyAndRetiredIdentityIsIsolated();
+    void sslTogglePreservesCookies_data();
+    void sslTogglePreservesCookies();
 
 private:
     Q_DISABLE_COPY_MOVE(TestQCCurlShareCookieStore)
 };
+
+void TestQCCurlShareCookieStore::sslTogglePreservesCookies_data()
+{
+    QTest::addColumn<bool>("busy");
+    QTest::addColumn<bool>("fail");
+    QTest::newRow("idle") << false << false;
+    QTest::newRow("pending") << true << false;
+    QTest::newRow("native-failure") << false << true;
+}
+
+void TestQCCurlShareCookieStore::sslTogglePreservesCookies()
+{
+    QFETCH(bool, busy);
+    QFETCH(bool, fail);
+    QCNetworkAccessManager manager;
+    QCCurlShareCookieStore store(QThread::currentThread());
+    QCCurlHandleManager transfer;
+    const auto finish = qScopeGuard([&] {
+        qunsetenv("QCURL_TEST_FORCE_SHARE_OPTION_ERROR");
+        static_cast<void>(store.unbindHttp(transfer.handle(), "test-cleanup"));
+        static_cast<void>(store.shutdownScopes());
+    });
+    QVERIFY(store.openScope(&manager));
+    const QUrl origin("https://example.com/");
+    QVERIFY(store.importCookies(&manager, config(1), {QCCookie("retained", "value")}, origin)
+                .store.isSuccess());
+    if (busy) {
+        QCOMPARE(store.bindHttp(&manager, config(1), transfer.handle(), false).state,
+                 ShareCallState::Callable);
+    }
+    if (fail)
+        qputenv("QCURL_TEST_FORCE_SHARE_OPTION_ERROR", "CURLSHOPT_SHARE:CURL_LOCK_DATA_SSL_SESSION");
+    const auto update = store.synchronizeScope(&manager, config(3));
+    if (busy) {
+        QVERIFY(!Access::snapshot(store, &manager).applied.shareSslSession());
+        QCOMPARE(store.unbindHttp(transfer.handle(), "test-last-user").state,
+                 ShareCallState::Callable);
+    }
+    if (fail)
+        QVERIFY(!update.message.isEmpty());
+    qunsetenv("QCURL_TEST_FORCE_SHARE_OPTION_ERROR");
+    auto snapshot = Access::snapshot(store, &manager);
+    QCOMPARE(snapshot.applied.shareSslSession(), !fail);
+    auto exported = store.exportCookies(&manager, snapshot.applied, origin);
+    QVERIFY(exported.store.isSuccess());
+    QCOMPARE(exported.store.cookies.size(), 1);
+    QCOMPARE(exported.store.cookies[0].value(), QByteArray("value"));
+    QCOMPARE(store.synchronizeScope(&manager, config(1)).state, ShareCallState::Callable);
+    exported = store.exportCookies(&manager, config(1), origin);
+    QVERIFY(exported.store.isSuccess());
+    QCOMPARE(exported.store.cookies.size(), 1);
+}
 
 void TestQCCurlShareCookieStore::cleanup()
 {

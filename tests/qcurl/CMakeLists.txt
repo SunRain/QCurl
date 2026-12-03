@@ -440,8 +440,10 @@ add_qcurl_test_with_preflight(
     SOURCES
     tst_QCNetworkShareHandle.cpp
     tst_QCNetworkShareHandle.h
+    qcurl_http_script_server.h
     tst_QCNetworkTlsSessions.cpp
 ) # multi share handle（M6+）
+target_compile_definitions(tst_QCNetworkShareHandle PRIVATE QCURL_ENABLE_TEST_HOOKS)
 
 # Logger / middleware / cookie / cancel token 相关测试
 add_qcurl_test(tst_QCNetworkLogger

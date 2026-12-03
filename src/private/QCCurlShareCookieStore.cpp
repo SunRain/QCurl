@@ -176,6 +176,26 @@ ShareCallResult QCCurlShareCookieStore::State::synchronize(Context &context, con
 
 ShareCallResult QCCurlShareCookieStore::State::apply(Context &context, const Config &desired)
 {
+    if (context.m_share && context.m_applied.shareCookies() == desired.shareCookies()) {
+        const bool enabled = desired.shareSslSession();
+        const auto option  = CookieOptionAdapter::setShare(context.m_share,
+                                                           enabled ? CURLSHOPT_SHARE
+                                                                   : CURLSHOPT_UNSHARE,
+                                                           enabled ? "CURLSHOPT_SHARE"
+                                                                   : "CURLSHOPT_UNSHARE",
+                                                           "CURL_LOCK_DATA_SSL_SESSION",
+                                                           CURL_LOCK_DATA_SSL_SESSION);
+        context.m_pending.reset();
+        if (!option.isSuccess()) {
+            ShareCallResult result;
+            result.curlCode  = option.curlCode;
+            result.shareCode = option.shareCode;
+            result.message   = option.message;
+            return result;
+        }
+        context.m_applied = desired;
+        return {};
+    }
     const auto released = cleanup(context, "share-reconfigure-cleanup");
     if (released.state != ShareCallState::Callable) {
         return released;

@@ -25,6 +25,10 @@ private Q_SLOTS:
     void testCookieShareWithinManager();
     void testCookieShareIsolationAcrossManagers();
     void testCookieShareConcurrencySmoke();
+    void cookieJarPersistsBeforeUnbind_data();
+    void cookieJarPersistsBeforeUnbind();
+    void expiredImportedCookiesAreNotSent_data();
+    void expiredImportedCookiesAreNotSent();
     void tlsSessionCachesMatchNative_data();
     void tlsSessionCachesMatchNative();
 

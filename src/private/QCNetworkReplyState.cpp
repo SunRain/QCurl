@@ -29,8 +29,6 @@ namespace {
 Internal::SignalEmissionResult completeFinishedReply(QCNetworkReplyPrivate *reply,
                                                      const QPointer<QCNetworkReply> &observer)
 {
-    Q_UNUSED(Internal::publishReplyCurlConfigurationResult(
-        reply, reply->transferState->configuration.flushCookieJar(reply->curlManager.handle())));
     Internal::QCNetworkReplyExecution::storeCacheResponse(reply->qObject());
     reply->transferState->response.releaseCacheCandidate();
     return Internal::emitReplySignal(observer, [](QCNetworkReply *q) { Q_EMIT q->finished(); });
