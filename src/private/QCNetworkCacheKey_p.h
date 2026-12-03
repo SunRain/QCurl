@@ -67,7 +67,7 @@ namespace QCurl::Internal {
     stream.setVersion(QDataStream::Qt_6_0);
     stream << static_cast<qint32>(key.method())
            << key.normalizedUrl().toString(QUrl::FullyEncoded).toUtf8()
-           << digestCacheIdentity(key.cachePartitionKey());
+           << digestCacheIdentity(key.cachePartitionKey()) << key.responseBodyDecodingEnabled();
     return digestCacheIdentity(payload);
 }
 

@@ -19,12 +19,16 @@
 #include "QCNetworkHttpMethod.h"
 #include "QCNetworkMemoryCache.h"
 #include "QCNetworkRequest.h"
+#include "private/QCHttpDate_p.h"
+#include "private/QCNetworkCacheIntegration_p.h"
 #include "private/QCNetworkCacheKey_p.h"
 
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QLocale>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <QtTest/QtTest>
@@ -82,7 +86,7 @@ void writeU64At(QByteArray &bytes, qsizetype offset, quint64 value)
 }
 
 QByteArray envelopeFor(const QByteArray &payload,
-                       quint16 version               = 4,
+                       quint16 version               = 5,
                        quint64 declaredPayloadLength = std::numeric_limits<quint64>::max())
 {
     QByteArray envelope(52, '\0');
@@ -183,6 +187,11 @@ private Q_SLOTS:
     void testMemoryCachePrefersMostRecentlyStoredMatchingVaryShape();
     void testMemoryCacheRejectsUnpartitionedAuthenticatedEntry();
     void testMemoryCacheReplacementKeepsExactCapacity();
+    void testMemoryCacheEmptyEntriesRespectCapacity();
+    void testDiskCacheRemoveFailureKeepsAccounting();
+    void testDiskCacheFailedEvictionRejectsInsertion();
+    void testDiskCacheMetadataBudget_data();
+    void testDiskCacheMetadataBudget();
 
     // ========== 磁盘缓存测试 ==========
     void testDiskCacheInsertAndRetrieve();
@@ -202,7 +211,8 @@ private Q_SLOTS:
     void testDiskCacheCleansLegacyAndCorruptEntries();
     void testDiskCacheMixedCorruptionKeepsExactSize();
     void testDiskCacheLookupRefreshesLruOrder();
-    void testDiskCacheEnvelopeV4RejectsMalformedLengths();
+    void testDiskCacheEnvelopeRejectsMalformedLengths();
+    void testDiskCacheRejectsV4AndSeparatesDecoding();
     void testManagerUsesExplicitDiskCacheInjection();
     void testManagerCachePointerClearsOnDestruction();
     void testCustomCacheSubclassCanImplementLookupOnly();
@@ -550,7 +560,7 @@ void TestQCNetworkCache::testDiskCachePersistence()
         const QByteArray fixedHeader = envelope.read(52);
         QCOMPARE(fixedHeader.size(), 52);
         QCOMPARE(qFromBigEndian<quint32>(fixedHeader.constData()), quint32(0x51434348U));
-        QCOMPARE(qFromBigEndian<quint16>(fixedHeader.constData() + 4), quint16(4));
+        QCOMPARE(qFromBigEndian<quint16>(fixedHeader.constData() + 4), quint16(5));
     }
 
     // 创建新实例，数据应该仍然存在
@@ -858,14 +868,18 @@ void TestQCNetworkCache::testDiskCacheCleansLegacyAndCorruptEntries()
     legacyMeta.close();
     QFile corrupt(QDir(cacheDir).filePath(QStringLiteral("corrupt.qce")));
     QVERIFY(corrupt.open(QIODevice::WriteOnly));
-    corrupt.write("not-an-envelope");
+    corrupt.write("QCCH-truncated");
     corrupt.close();
 
     QCNetworkDiskCache cache;
     cache.setCacheDirectory(cacheDir);
 
     QCOMPARE(cache.cacheSize(), qint64(0));
-    QVERIFY(QDir(cacheDir).entryList(QDir::Files).isEmpty());
+    QVERIFY(!QFileInfo::exists(corrupt.fileName()));
+    QVERIFY(legacyData.open(QIODevice::ReadOnly));
+    QCOMPARE(legacyData.readAll(), QByteArray("legacy"));
+    QVERIFY(legacyMeta.open(QIODevice::ReadOnly));
+    QCOMPARE(legacyMeta.readAll(), QByteArray("legacy"));
 }
 
 void TestQCNetworkCache::testDiskCacheMixedCorruptionKeepsExactSize()
@@ -893,7 +907,7 @@ void TestQCNetworkCache::testDiskCacheMixedCorruptionKeepsExactSize()
 
     QFile corruptFile(dir.filePath(QStringLiteral("corrupt.qce")));
     QVERIFY(corruptFile.open(QIODevice::WriteOnly));
-    QCOMPARE(corruptFile.write("not-an-envelope"), qint64(15));
+    QCOMPARE(corruptFile.write("QCCH-truncated"), qint64(14));
     corruptFile.close();
 
     QCNetworkDiskCache cache;
@@ -958,9 +972,9 @@ void TestQCNetworkCache::testDiskCacheLookupRefreshesLruOrder()
              QByteArrayLiteral("cccc"));
 }
 
-void TestQCNetworkCache::testDiskCacheEnvelopeV4RejectsMalformedLengths()
+void TestQCNetworkCache::testDiskCacheEnvelopeRejectsMalformedLengths()
 {
-    const QString cacheDir = uniqueCacheDir(m_tempDir, QStringLiteral("disk-envelope-v4-bounds"));
+    const QString cacheDir = uniqueCacheDir(m_tempDir, QStringLiteral("disk-envelope-bounds"));
     const QUrl url(QStringLiteral("https://example.com/hostile-envelope"));
     const auto key           = requestKeyFor(url);
     const QByteArray primary = Internal::cachePrimaryDigest(key);
@@ -969,7 +983,7 @@ void TestQCNetworkCache::testDiskCacheEnvelopeV4RejectsMalformedLengths()
     const QList<QByteArray> hostileEntries{
         envelopeFor({}, 3),
         envelopeFor({}, 99),
-        envelopeFor({}, 4, std::numeric_limits<quint64>::max()),
+        envelopeFor({}, 5, std::numeric_limits<quint64>::max()),
         envelopeFor(QByteArray(31, '\0')),
         envelopeFor(minimalPayload(primary, variant, 0, 65536)),
         envelopeFor(minimalPayload(primary, variant, 256 * 1024 * 1024ULL)),
@@ -989,6 +1003,172 @@ void TestQCNetworkCache::testDiskCacheEnvelopeV4RejectsMalformedLengths()
              QCNetworkCacheLookupStatus::Miss);
     QCOMPARE(cache.cacheSize(), qint64(0));
     QVERIFY(QDir(cacheDir).entryList({QStringLiteral("*.qce")}, QDir::Files).isEmpty());
+}
+
+void TestQCNetworkCache::testDiskCacheRejectsV4AndSeparatesDecoding()
+{
+    const auto dir = uniqueCacheDir(m_tempDir, QStringLiteral("disk-decoding-version"));
+    auto wire      = requestKeyFor(QUrl("https://example.com/encoded"),
+                                   HttpMethod::Get,
+                                   {{"accept-language", "en"}},
+                                   "tenant",
+                                   true);
+    auto decoded   = wire;
+    decoded.setResponseBodyDecodingEnabled(true);
+    auto meta = metadataFor(wire.normalizedUrl(), 60);
+    meta.setVaryHeaderNames({"accept-language"});
+    {
+        QCNetworkDiskCache cache;
+        cache.setCacheDirectory(dir);
+        cache.insert(wire, "encoded", meta);
+        cache.insert(decoded, "decoded", meta);
+    }
+    const auto oldPath = QDir(dir).filePath(Internal::cacheEntryId(wire, meta.varyHeaderNames())
+                                            + ".qce");
+    QFile old(oldPath);
+    QVERIFY(old.open(QIODevice::ReadWrite));
+    auto bytes = old.readAll();
+    writeU16At(bytes, 4, 4);
+    QVERIFY(old.seek(0));
+    QCOMPARE(old.write(bytes), bytes.size());
+    old.close();
+    QFile unrelated(QDir(dir).filePath("notes.qce"));
+    QVERIFY(unrelated.open(QIODevice::WriteOnly));
+    QCOMPARE(unrelated.write("not a cache"), 11);
+    unrelated.close();
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    QVERIFY(!cache.lookup(wire, QCNetworkCacheReadMode::FreshOnly).hit());
+    QCOMPARE(cache.lookup(decoded, QCNetworkCacheReadMode::FreshOnly).body(), QByteArray("decoded"));
+    QVERIFY(!QFileInfo::exists(oldPath));
+    cache.insert(wire, "encoded", meta);
+    QCOMPARE(cache.lookup(wire, QCNetworkCacheReadMode::FreshOnly).body(), QByteArray("encoded"));
+    auto french = decoded;
+    french.setRequestHeader("accept-language", "fr");
+    QVERIFY(!cache.lookup(french, QCNetworkCacheReadMode::FreshOnly).hit());
+    auto otherTenant = decoded;
+    otherTenant.setCachePartitionKey("other");
+    QVERIFY(!cache.lookup(otherTenant, QCNetworkCacheReadMode::FreshOnly).hit());
+    QVERIFY(cache.clear().isSuccess());
+    QVERIFY(unrelated.open(QIODevice::ReadOnly));
+    QCOMPARE(unrelated.readAll(), QByteArray("not a cache"));
+}
+
+void TestQCNetworkCache::testMemoryCacheEmptyEntriesRespectCapacity()
+{
+    QCNetworkMemoryCache cache;
+    const QUrl url(QStringLiteral("https://example.com/empty"));
+    const auto key  = requestKeyFor(url);
+    const auto meta = metadataFor(url, 60);
+    cache.setMaxCacheSize(8);
+    cache.insert(key, {}, meta);
+    QVERIFY(cache.lookup(key, QCNetworkCacheReadMode::FreshOnly).hit());
+    cache.setMaxCacheSize(0);
+    QVERIFY(!cache.lookup(key, QCNetworkCacheReadMode::FreshOnly).hit());
+    for (int i = 0; i < 5000; ++i) {
+        cache.insert(requestKeyFor(QUrl(url.toString() + QString::number(i))), {}, meta);
+    }
+    QVERIFY(!cache
+                 .lookup(requestKeyFor(QUrl(url.toString() + "4999")),
+                         QCNetworkCacheReadMode::FreshOnly)
+                 .hit());
+    cache.setMaxCacheSize(8);
+    for (int i = 0; i < 4096; ++i) {
+        cache.insert(requestKeyFor(QUrl(url.toString() + QString::number(i))), {}, meta);
+    }
+    const auto oldest = requestKeyFor(QUrl(url.toString() + "0"));
+    QVERIFY(cache.lookup(oldest, QCNetworkCacheReadMode::FreshOnly).hit());
+    cache.insert(key, {}, meta);
+    QVERIFY(cache.lookup(oldest, QCNetworkCacheReadMode::FreshOnly).hit());
+    QVERIFY(
+        !cache.lookup(requestKeyFor(QUrl(url.toString() + "1")), QCNetworkCacheReadMode::FreshOnly)
+             .hit());
+    QCOMPARE(cache.cacheSize(), 0);
+}
+
+void TestQCNetworkCache::testDiskCacheRemoveFailureKeepsAccounting()
+{
+    const auto dir = uniqueCacheDir(m_tempDir, QStringLiteral("remove-failure"));
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    auto key  = requestKeyFor(QUrl(QStringLiteral("https://example.com/remove")));
+    auto meta = metadataFor(key.normalizedUrl(), 60);
+    cache.insert(key, "1234", meta);
+    const auto file = QDir(dir).entryList({"*.qce"}, QDir::Files).constFirst();
+    meta.setVaryHeaderNames({"accept-language"});
+    cache.insert(key, "12345678", meta);
+    qputenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME", file.toUtf8());
+    const auto reset = qScopeGuard(
+        [] { qunsetenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME"); });
+    QVERIFY(!cache.remove(key));
+    QCOMPARE(cache.cacheSize(), 4);
+    QVERIFY(QFileInfo::exists(QDir(dir).filePath(file)));
+    qunsetenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME");
+    QVERIFY(cache.remove(key));
+    QCOMPARE(cache.cacheSize(), 0);
+    QVERIFY(!cache.remove(key));
+}
+
+void TestQCNetworkCache::testDiskCacheFailedEvictionRejectsInsertion()
+{
+    const auto dir = uniqueCacheDir(m_tempDir, QStringLiteral("eviction-failure"));
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    cache.setMaxCacheSize(8);
+    const auto a = requestKeyFor(QUrl(QStringLiteral("https://example.com/a")));
+    const auto b = requestKeyFor(QUrl(QStringLiteral("https://example.com/b")));
+    cache.insert(a, "12345678", metadataFor(a.normalizedUrl(), 60));
+    const auto file = QDir(dir).entryList({"*.qce"}, QDir::Files).constFirst();
+    qputenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME", file.toUtf8());
+    const auto reset = qScopeGuard(
+        [] { qunsetenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME"); });
+    cache.insert(b, "abcdefgh", metadataFor(b.normalizedUrl(), 60));
+    QCOMPARE(cache.cacheSize(), 8);
+    QVERIFY(!cache.lookup(b, QCNetworkCacheReadMode::FreshOnly).hit());
+    QCOMPARE(QDir(dir).entryList({"*.qce"}, QDir::Files).size(), 1);
+    qunsetenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME");
+    cache.insert(b, "abcdefgh", metadataFor(b.normalizedUrl(), 60));
+    QCOMPARE(cache.lookup(b, QCNetworkCacheReadMode::FreshOnly).body(), QByteArray("abcdefgh"));
+    QVERIFY(!cache.lookup(a, QCNetworkCacheReadMode::FreshOnly).hit());
+}
+
+void TestQCNetworkCache::testDiskCacheMetadataBudget_data()
+{
+    QTest::addColumn<int>("metadataBytes");
+    QTest::newRow("near-limit") << (1024 * 1024 - 7);
+    QTest::newRow("at-limit") << (1024 * 1024);
+    QTest::newRow("over-limit") << (1024 * 1024 + 1);
+}
+
+void TestQCNetworkCache::testDiskCacheMetadataBudget()
+{
+    QFETCH(int, metadataBytes);
+    const auto dir = uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag()));
+    const auto key = requestKeyFor(QUrl("https://example.com/budget"));
+    auto meta      = metadataFor(key.normalizedUrl(), 60);
+    // Fixed metadata: two digests, counts/URL, seven i64 values and status.
+    int remaining = metadataBytes - (136 + key.normalizedUrl().toEncoded().size());
+    QList<RawHeaderPair> headers;
+    while (remaining > 0) {
+        const int valueSize = qMin(60000, remaining - 9);
+        QVERIFY(valueSize >= 0);
+        headers.append({"x", QByteArray(valueSize, 'v')});
+        remaining -= 9 + valueSize;
+    }
+    meta.setRawHeaders(headers);
+    {
+        QCNetworkDiskCache cache;
+        cache.setCacheDirectory(dir);
+        cache.insert(key, "body", meta);
+    }
+    QCNetworkDiskCache reopened;
+    reopened.setCacheDirectory(dir);
+    const auto result = reopened.lookup(key, QCNetworkCacheReadMode::FreshOnly);
+    QCOMPARE(result.hit(), metadataBytes <= 1024 * 1024);
+    if (result.hit()) {
+        QCOMPARE(result.body(), QByteArray("body"));
+        QCOMPARE(result.metadata().rawHeaders(), headers);
+    }
 }
 
 void TestQCNetworkCache::testManagerUsesExplicitDiskCacheInjection()
@@ -1186,6 +1366,13 @@ void TestQCNetworkCache::testExpiresHeader()
     qint64 diff = expiration.secsTo(futureDate);
     QVERIFY(qAbs(diff) < 5); // 允许 5 秒误差
 }
+
+
+
+
+
+
+
 
 QTEST_MAIN(TestQCNetworkCache)
 #include "tst_QCNetworkCache.moc"

@@ -54,6 +54,11 @@ public:
     [[nodiscard]] QByteArray cachePartitionKey() const;
     void setCachePartitionKey(const QByteArray &partitionKey);
 
+    /// 是否由原生传输解码 Content-Encoding；默认 false 表示保留线缆正文。
+    [[nodiscard]] bool responseBodyDecodingEnabled() const noexcept;
+    /// 将实际生效的正文解码方式纳入缓存身份。
+    void setResponseBodyDecodingEnabled(bool enabled);
+
     [[nodiscard]] bool hasAuthenticationContext() const noexcept;
     void setAuthenticationContext(bool authenticated) noexcept;
 

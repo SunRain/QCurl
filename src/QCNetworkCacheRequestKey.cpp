@@ -39,7 +39,8 @@ public:
     QMap<QByteArray, QByteArray> requestHeaders;
     QSet<QByteArray> unavailableRequestHeaders;
     QByteArray cachePartitionKey;
-    bool authenticationContext = false;
+    bool authenticationContext       = false;
+    bool responseBodyDecodingEnabled = false;
 };
 
 QCNetworkCacheRequestKey::QCNetworkCacheRequestKey()
@@ -137,6 +138,16 @@ QByteArray QCNetworkCacheRequestKey::cachePartitionKey() const
 void QCNetworkCacheRequestKey::setCachePartitionKey(const QByteArray &partitionKey)
 {
     d->cachePartitionKey = partitionKey;
+}
+
+bool QCNetworkCacheRequestKey::responseBodyDecodingEnabled() const noexcept
+{
+    return d->responseBodyDecodingEnabled;
+}
+
+void QCNetworkCacheRequestKey::setResponseBodyDecodingEnabled(bool enabled)
+{
+    d->responseBodyDecodingEnabled = enabled;
 }
 
 bool QCNetworkCacheRequestKey::hasAuthenticationContext() const noexcept

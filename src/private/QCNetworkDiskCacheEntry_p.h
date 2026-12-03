@@ -8,9 +8,30 @@
 
 #include "QCNetworkCache.h"
 
+#include <limits>
 #include <optional>
 
 namespace QCurl::Internal {
+
+namespace DiskCacheEnvelope {
+inline constexpr quint32 kEnvelopeMagic       = 0x51434348U; // QCCH
+inline constexpr quint16 kEnvelopeVersion     = 5;
+inline constexpr quint16 kEnvelopeFlags       = 0;
+inline constexpr quint32 kEnvelopeHeaderSize  = 52;
+inline constexpr quint64 kMaxMetadataBytes    = 1024 * 1024;
+inline constexpr quint64 kMaxBodyBytes        = 64 * 1024 * 1024;
+inline constexpr quint64 kMaxPayloadBytes     = kMaxMetadataBytes + sizeof(quint64) + kMaxBodyBytes;
+inline constexpr quint32 kMaxVaryHeaderCount  = 128;
+inline constexpr quint32 kMaxRawHeaderCount   = 1024;
+inline constexpr quint32 kMaxUrlBytes         = 64 * 1024;
+inline constexpr quint32 kMaxHeaderNameBytes  = 8 * 1024;
+inline constexpr quint32 kMaxHeaderValueBytes = 64 * 1024;
+inline constexpr qint64 kNullDateTime         = std::numeric_limits<qint64>::min();
+inline constexpr qsizetype kDigestSize        = 32;
+} // namespace DiskCacheEnvelope
+
+/// Identify cache-owned entries by their envelope or structured digest filename.
+[[nodiscard]] bool isDiskCacheEntryFile(const QString &filePath);
 
 struct QCNetworkDiskCacheEntry
 {

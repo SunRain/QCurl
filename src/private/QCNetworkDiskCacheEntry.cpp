@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QtEndian>
 
@@ -11,20 +12,7 @@
 namespace QCurl::Internal {
 namespace {
 
-constexpr quint32 kEnvelopeMagic       = 0x51434348U; // QCCH
-constexpr quint16 kEnvelopeVersion     = 4;
-constexpr quint16 kEnvelopeFlags       = 0;
-constexpr quint32 kEnvelopeHeaderSize  = 52;
-constexpr quint64 kMaxMetadataBytes    = 1024 * 1024;
-constexpr quint64 kMaxBodyBytes        = 64 * 1024 * 1024;
-constexpr quint64 kMaxPayloadBytes     = kMaxMetadataBytes + sizeof(quint64) + kMaxBodyBytes;
-constexpr quint32 kMaxVaryHeaderCount  = 128;
-constexpr quint32 kMaxRawHeaderCount   = 1024;
-constexpr quint32 kMaxUrlBytes         = 64 * 1024;
-constexpr quint32 kMaxHeaderNameBytes  = 8 * 1024;
-constexpr quint32 kMaxHeaderValueBytes = 64 * 1024;
-constexpr qint64 kNullDateTime         = std::numeric_limits<qint64>::min();
-constexpr qsizetype kDigestSize        = 32;
+using namespace DiskCacheEnvelope;
 
 void appendU16(QByteArray &bytes, quint16 value)
 {
@@ -178,6 +166,16 @@ bool writeDiskCacheEntry(const QString &filePath, const QCNetworkDiskCacheEntry 
         return false;
     }
     return file.commit();
+}
+
+bool isDiskCacheEntryFile(const QString &filePath)
+{
+    static const QRegularExpression name(QStringLiteral("^[0-9a-f]{64}-[0-9a-f]{64}\\.qce$"));
+    if (name.match(QFileInfo(filePath).fileName()).hasMatch()) {
+        return true;
+    }
+    QFile file(filePath);
+    return file.open(QIODevice::ReadOnly) && file.read(4) == QByteArrayLiteral("QCCH");
 }
 
 bool removeDiskCacheFile(const QString &filePath)

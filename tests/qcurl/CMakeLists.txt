@@ -413,6 +413,7 @@ add_qcurl_test_with_preflight(
     REQUIRE_HTTPBIN
     SOURCES
     tst_QCNetworkCacheIntegration.cpp
+    qcurl_http_script_server.h
 ) # 缓存集成测试
 add_qcurl_test_with_preflight(
     tst_QCNetworkConnectionPool

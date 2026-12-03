@@ -70,7 +70,13 @@ public:
 
     void evictIfNeeded()
     {
-        while (currentSize > maxSize && !entries.isEmpty()) {
+        if (maxSize == 0) {
+            entries.clear();
+            currentSize = 0;
+            return;
+        }
+        constexpr qsizetype kMaxEntries = 4096;
+        while ((currentSize > maxSize || entries.size() > kMaxEntries) && !entries.isEmpty()) {
             auto oldest = entries.cbegin();
             for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
                 if (it.value()->lastAccess < oldest.value()->lastAccess) {
@@ -124,7 +130,8 @@ void QCNetworkMemoryCache::insert(const QCNetworkCacheRequestKey &key,
                                   const QCNetworkCacheMetadata &meta)
 {
     QMutexLocker locker(&d_ptr->mutex);
-    if (!Internal::cacheEntryMayBeStored(key, meta) || data.size() > d_ptr->maxSize) {
+    if (d_ptr->maxSize == 0 || !Internal::cacheEntryMayBeStored(key, meta)
+        || data.size() > d_ptr->maxSize) {
         return;
     }
 
@@ -157,6 +164,7 @@ bool QCNetworkMemoryCache::remove(const QCNetworkCacheRequestKey &key)
     for (auto it = d_ptr->entries.begin(); it != d_ptr->entries.end();) {
         const auto &entry = it.value();
         if (entry->primaryDigest == primary
+            && Internal::cacheVaryDimensionsAvailable(key, entry->varyHeaderNames)
             && entry->variantDigest == Internal::cacheVariantDigest(key, entry->varyHeaderNames)) {
             d_ptr->currentSize -= entry->size();
             it      = d_ptr->entries.erase(it);

@@ -15,6 +15,11 @@
 #include "QCNetworkMemoryCache.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
+#include "private/QCHttpDate_p.h"
+#include "private/QCNetworkCacheIntegration_p.h"
+#include "private/QCNetworkRetryPolicy_p.h"
+#include "qcnetwork_retry_policy_test_helper.h"
+#include "qcurl_http_script_server.h"
 #include "test_httpbin_env.h"
 
 #include <QCoreApplication>
@@ -23,9 +28,12 @@
 #include <QHash>
 #include <QHostAddress>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTimeZone>
 #include <QTimer>
 #include <QVector>
 #include <QtTest/QtTest>
@@ -91,7 +99,14 @@ public:
         return QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(path));
     }
 
+    static QByteArray gzipBody()
+    {
+        return QByteArray::fromHex("1f8b08000000000002ff4b4e4cce48d54dca4fa90400ca46fbef0a000000");
+    }
+
     int requestCount() const { return m_requests.size(); }
+
+    void setHeadMismatchNoStore(bool noStore) { m_headMismatchNoStore = noStore; }
 
 private:
     struct Request
@@ -184,7 +199,9 @@ private:
 
     void sendResponse(QTcpSocket *socket, const Request &request)
     {
-        const QByteArray route = routeOf(request.path);
+        const auto route        = routeOf(request.path);
+        const bool isHead       = request.method == QByteArrayLiteral("HEAD");
+        const bool headMismatch = route == QByteArrayLiteral("/head-mismatch");
         if (route == QByteArrayLiteral("/prefer-network-fallback") && m_requests.size() >= 2) {
             socket->disconnectFromHost();
             return;
@@ -203,19 +220,18 @@ private:
             socket->disconnectFromHost();
             return;
         }
-        const QByteArray etag        = route == QByteArrayLiteral("/revalidate")
-                                           ? QByteArrayLiteral("\"revalidate-v1\"")
-                                       : route == QByteArrayLiteral("/revalidate-raw")
-                                           ? QByteArrayLiteral("\"revalidate-raw-v1\"")
-                                       : route == QByteArrayLiteral("/nocache")
-                                           ? QByteArrayLiteral("\"nocache-v1\"")
-                                       : route == QByteArrayLiteral("/head")
-                                           ? QByteArrayLiteral("\"head-v1\"")
-                                       : route == QByteArrayLiteral("/head-mismatch")
-                                           ? (request.method == QByteArrayLiteral("HEAD")
-                                                  ? QByteArrayLiteral("\"head-v2\"")
-                                                  : QByteArrayLiteral("\"head-v1\""))
-                                           : QByteArray();
+        const QByteArray etag = route == QByteArrayLiteral("/revalidate")
+                                    ? QByteArrayLiteral("\"revalidate-v1\"")
+                                : route == QByteArrayLiteral("/revalidate-raw")
+                                    ? QByteArrayLiteral("\"revalidate-raw-v1\"")
+                                : route == QByteArrayLiteral("/nocache")
+                                    ? QByteArrayLiteral("\"nocache-v1\"")
+                                : route == QByteArrayLiteral("/head")
+                                    ? QByteArrayLiteral("\"head-v1\"")
+                                : headMismatch
+                                    ? (isHead || m_headChanged ? QByteArrayLiteral("\"head-v2\"")
+                                                               : QByteArrayLiteral("\"head-v1\""))
+                                    : QByteArray();
         const QByteArray ifNoneMatch = request.headers.value("if-none-match");
         const bool notModified       = !etag.isEmpty() && ifNoneMatch == etag
                                        && (route == QByteArrayLiteral("/revalidate")
@@ -253,10 +269,15 @@ private:
         } else if (route == QByteArrayLiteral("/head")) {
             cacheControl = QByteArrayLiteral("max-age=0");
             body         = QByteArrayLiteral("head-body");
-        } else if (route == QByteArrayLiteral("/head-mismatch")) {
-            body = request.method == QByteArrayLiteral("HEAD")
-                       ? QByteArrayLiteral("new-longer-head-body")
-                       : QByteArrayLiteral("old-body");
+        } else if (headMismatch) {
+            m_headChanged |= isHead;
+            if (isHead && m_headMismatchNoStore) {
+                cacheControl = QByteArrayLiteral("no-store");
+            }
+            body = m_headChanged ? QByteArrayLiteral("new-longer-head-body")
+                                 : QByteArrayLiteral("old-body");
+        } else if (route == QByteArrayLiteral("/gzip")) {
+            body = gzipBody();
         } else if (route == QByteArrayLiteral("/age-stale")) {
             cacheControl = QByteArrayLiteral("max-age=60");
             dateHeader   = httpDateSecsAgo(120);
@@ -295,9 +316,7 @@ private:
             body = QByteArrayLiteral("default");
         }
 
-        const QByteArray responseBody = request.method == QByteArrayLiteral("HEAD") ? QByteArray()
-                                        : notModified                               ? QByteArray()
-                                                                                    : body;
+        const QByteArray responseBody = isHead || notModified ? QByteArray() : body;
         QByteArray response = QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(status) + ' '
                               + statusText(status) + QByteArrayLiteral("\r\n");
         if (!notModified) {
@@ -322,6 +341,9 @@ private:
         }
         if (!vary.isEmpty()) {
             response += QByteArrayLiteral("Vary: ") + vary + QByteArrayLiteral("\r\n");
+        }
+        if (route == QByteArrayLiteral("/gzip")) {
+            response += QByteArrayLiteral("Content-Encoding: gzip\r\n");
         }
         if (route == QByteArrayLiteral("/raw-headers")) {
             response += QByteArrayLiteral("X-Dupe: first\r\nx-dupe: second\r\n");
@@ -349,6 +371,8 @@ private:
     QTcpServer m_server;
     QHash<QTcpSocket *, QByteArray> m_buffers;
     QList<Request> m_requests;
+    bool m_headChanged         = false;
+    bool m_headMismatchNoStore = false;
 };
 
 } // namespace
@@ -375,6 +399,8 @@ private Q_SLOTS:
     void testPreferCacheMiss(); // PreferCache 未命中
     void testOnlyCacheHit();    // OnlyCache 命中
     void testOnlyCacheMiss();   // OnlyCache 未命中（错误）
+    void testContentDecodingSeparatesCache_data();
+    void testContentDecodingSeparatesCache();
     void testOnlyCacheHitWithZeroByteBody();
     void testOnlyCacheHitWithZeroByteBodyAndNoHeaders();
     void testOnlyCacheHitWithExpiredBody();
@@ -383,15 +409,14 @@ private Q_SLOTS:
     void testAlwaysCache(); // AlwaysCache 策略
     void testAlwaysCacheHitWithExpiredBody();
     void testAlwaysCacheHitWithExpiredZeroByteBody();
-    void testPreferNetworkSuccess();                          // PreferNetwork 成功
-    void testAutoCacheWrite();                                // 自动缓存写入验证
-    void testStaleEntryRevalidatedWith304();                  // stale entry 条件重验证
-    void testVaryVariantsDoNotShare();                        // Vary 变体隔离
-    void testAuthenticatedPartitionsDoNotShare();             // 认证分区隔离
-    void testUnpartitionedAuthenticationIsNotStored();        // 未分区认证不存储
-    void testNonGetAndNon200ResponsesAreNotStored();          // method/status 资格
-    void testHeadDoesNotCreateBodyEntryAndUpdatesGet();       // HEAD 元数据语义
-    void testHeadMismatchDoesNotRefreshCachedMetadata();      // HEAD 不得组合旧 body 与新 validator
+    void testPreferNetworkSuccess();                    // PreferNetwork 成功
+    void testAutoCacheWrite();                          // 自动缓存写入验证
+    void testStaleEntryRevalidatedWith304();            // stale entry 条件重验证
+    void testVaryVariantsDoNotShare();                  // Vary 变体隔离
+    void testAuthenticatedPartitionsDoNotShare();       // 认证分区隔离
+    void testUnpartitionedAuthenticationIsNotStored();  // 未分区认证不存储
+    void testNonGetAndNon200ResponsesAreNotStored();    // method/status 资格
+    void testHeadDoesNotCreateBodyEntryAndUpdatesGet(); // HEAD 元数据语义
     void testDateAgeCanMakeMaxAgeResponseStale();             // freshness 使用 RFC 9111 current-age
     void testAgeInt64MaxIsStaleWithoutOverflow();             // Age 饱和边界
     void testCacheHitUpdatesObservableAgeHeader();            // 命中更新可观测 Age
@@ -1058,36 +1083,60 @@ void TestQCNetworkCacheIntegration::testHeadDoesNotCreateBodyEntryAndUpdatesGet(
     QCOMPARE(cached.body(), body.value());
 }
 
-void TestQCNetworkCacheIntegration::testHeadMismatchDoesNotRefreshCachedMetadata()
+
+
+void TestQCNetworkCacheIntegration::testContentDecodingSeparatesCache_data()
 {
+    QTest::addColumn<bool>("decodedFirst");
+    QTest::newRow("wire-first") << false;
+    QTest::newRow("decoded-first") << true;
+}
+
+void TestQCNetworkCacheIntegration::testContentDecodingSeparatesCache()
+{
+    QFETCH(bool, decodedFirst);
     CacheContractServer server;
     QVERIFY(server.start());
     m_manager->setCache(m_cache);
-
-    const QUrl url = server.url(QStringLiteral("/head-mismatch"));
-    QCNetworkRequest getRequest(url);
-    auto *getReply = m_manager->get(getRequest);
-    QVERIFY(waitForFinished(getReply));
-    QCOMPARE(getReply->readAll().value(), QByteArrayLiteral("old-body"));
-    getReply->deleteLater();
-
-    QCNetworkRequest headRequest(url);
-    headRequest.setCachePolicy(QCNetworkCachePolicy::PreferNetwork);
-    auto *headReply = m_manager->head(headRequest);
-    QVERIFY(waitForFinished(headReply));
-    QCOMPARE(headReply->error(), NetworkError::NoError);
-    QCOMPARE(headReply->rawHeader(QByteArrayLiteral("ETag")), QByteArrayLiteral("\"head-v2\""));
+    const auto url = server.url("/gzip");
+    for (bool decoded : {decodedFirst, !decodedFirst}) {
+        QCNetworkRequest request(url);
+        request.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+        request.setAutoDecompressionEnabled(decoded);
+        auto *reply = m_manager->get(request);
+        QVERIFY(waitForFinished(reply));
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        const auto expected = decoded ? QByteArray("cache-body") : CacheContractServer::gzipBody();
+        QCOMPARE(reply->readAll().value(), expected);
+        const int requests = server.requestCount();
+        request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+        auto *cached = m_manager->get(request);
+        QVERIFY(waitForFinished(cached));
+        QCOMPARE(cached->error(), NetworkError::NoError);
+        QCOMPARE(cached->readAll().value(), expected);
+        QCOMPARE(server.requestCount(), requests);
+    }
     QCOMPARE(server.requestCount(), 2);
-    headReply->deleteLater();
-
-    const auto cached = m_cache->lookup(requestKeyFor(url), QCNetworkCacheReadMode::AllowStale);
-    QVERIFY(cached.hit());
-    QCOMPARE(cached.body(), QByteArrayLiteral("old-body"));
-    QCOMPARE(cached.metadata().headers().value(QByteArrayLiteral("etag")),
-             QByteArrayLiteral("\"head-v1\""));
-    QCOMPARE(cached.metadata().headers().value(QByteArrayLiteral("content-length")),
-             QByteArray::number(QByteArrayLiteral("old-body").size()));
+    QCNetworkRequest explicitHeader(url);
+    explicitHeader.setAutoDecompressionEnabled(true);
+    explicitHeader.setRawHeader("Accept-Encoding", "gzip");
+    explicitHeader.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    auto *reply = m_manager->get(explicitHeader);
+    QVERIFY(waitForFinished(reply));
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(reply->readAll().value(), CacheContractServer::gzipBody());
+    QCOMPARE(server.requestCount(), 2);
 }
+
+
+
+
+
+
+
+
+
+
 
 void TestQCNetworkCacheIntegration::testDateAgeCanMakeMaxAgeResponseStale()
 {
@@ -1682,8 +1731,17 @@ void TestQCNetworkCacheIntegration::testConcurrentRequests()
 }
 
 // ============================================================================
-// Qt Test Main
+// 缓存键、HEAD 与验证交换的回归
 // ============================================================================
+
+
+
+
+
+
+
+
+
 
 QTEST_MAIN(TestQCNetworkCacheIntegration)
 #include "tst_QCNetworkCacheIntegration.moc"

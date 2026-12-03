@@ -261,10 +261,17 @@ Core 与 Blocking Extras 的 `sendCustomRequest()` 都原样发送合法 HTTP me
 恢复可同步交付 `readyRead`；槽内再次暂停或取消有效，外层恢复不会覆盖该操作。
 终态后的暂停/恢复无效，取消后不继续发布正文或进度。
 
-缓存仍是显式 `setCache()` 注入的 Core 能力，不默认启用。缓存请求键包含 method、规范化 URL、参与 `Vary` 的请求头和
-调用方提供的 `cachePartitionKey`；带认证身份但没有分区的响应不得存储。当前稳定存储范围是 GET 200，HEAD 只更新已有 GET
-条目的元数据；`no-store` 不落盘，`no-cache` / `max-age=0` 必须先条件重验证。磁盘缓存使用当前有界格式；旧版或未知格式不复用为有效命中。`clear()` 返回结构化状态、删除/失败
-计数和残留字节，调用方不得忽略部分失败。
+缓存通过 `setCache()` 显式注入。
+缓存请求键包含 method、规范化 URL、正文解码方式、参与 `Vary` 的请求头和 `cachePartitionKey`。自定义缓存也必须
+将 `responseBodyDecodingEnabled()` 纳入身份。该值取自实际生效的 `CURLOPT_ACCEPT_ENCODING` 策略，显式 raw
+`Accept-Encoding` 优先时为 false。带认证身份但没有分区的响应不得存储。
+
+GET 200 可保存完整正文，HEAD 只更新已有 GET 条目的元数据。
+`no-store` 禁止存储，`no-cache` / `max-age=0` 必须先条件重验证。磁盘格式使用 v5，v4 条目
+失效重建，目录清理只处理可识别的缓存文件。`remove()` 只有实际删除匹配条目且无删除失败时返回 true。
+淘汰不足时拒绝新增，保留待替换旧条目。`clear()` 返回删除/失败计数及残留字节。
+
+内存缓存的零预算清空并拒绝所有条目。正预算按正文字节和 LRU 管理，最多保存 4,096 条。`cacheSize()` 统计正文字节。
 
 无缓存或 `OnlyNetwork` 路径不保留已消费响应的缓存副本。允许缓存的 GET 响应使用现有
 `maxCacheSize()` 约束收集量；超过容量即放弃缓存，但网络数据交付不受影响。

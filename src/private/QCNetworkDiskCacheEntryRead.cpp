@@ -10,22 +10,9 @@
 namespace QCurl::Internal {
 namespace {
 
-constexpr quint32 kEnvelopeMagic        = 0x51434348U; // QCCH
-constexpr quint16 kEnvelopeVersion      = 4;
-constexpr quint16 kEnvelopeFlags        = 0;
-constexpr quint32 kEnvelopeHeaderSize   = 52;
-constexpr quint64 kMaxMetadataBytes     = 1024 * 1024;
-constexpr quint64 kMaxBodyBytes         = 64 * 1024 * 1024;
-constexpr quint64 kMaxPayloadBytes      = kMaxMetadataBytes + sizeof(quint64) + kMaxBodyBytes;
-constexpr quint32 kMaxVaryHeaderCount   = 128;
-constexpr quint32 kMaxRawHeaderCount    = 1024;
-constexpr quint32 kMaxUrlBytes          = 64 * 1024;
-constexpr quint32 kMaxHeaderNameBytes   = 8 * 1024;
-constexpr quint32 kMaxHeaderValueBytes  = 64 * 1024;
-constexpr qint64 kNullDateTime          = std::numeric_limits<qint64>::min();
+using namespace DiskCacheEnvelope;
 constexpr qsizetype kChecksumOffset     = 20;
 constexpr qsizetype kChecksumSize       = 32;
-constexpr qsizetype kDigestSize         = 32;
 constexpr qsizetype kChecksumChunkBytes = 64 * 1024;
 
 class PayloadReader
@@ -63,9 +50,9 @@ public:
                    : std::nullopt;
     }
 
-    [[nodiscard]] std::optional<quint64> readU64()
+    [[nodiscard]] std::optional<quint64> readBodyLength()
     {
-        const auto bytes = readBytes(sizeof(quint64), sizeof(quint64));
+        const auto bytes = readAllocated(sizeof(quint64));
         return bytes.has_value()
                    ? std::optional<quint64>(qFromBigEndian<quint64>(bytes->constData()))
                    : std::nullopt;
@@ -205,7 +192,7 @@ struct ParsedHeaders
     const auto correctedAge   = reader.readI64();
     const auto declaredSize   = reader.readI64();
     const auto statusCode     = reader.readU32();
-    const auto bodyLength     = reader.readU64();
+    const auto bodyLength     = reader.readBodyLength();
     if (!expirationDate.has_value() || !lastModified.has_value() || !creationDate.has_value()
         || !requestTime.has_value() || !responseTime.has_value() || !correctedAge.has_value()
         || !declaredSize.has_value() || !statusCode.has_value() || !bodyLength.has_value()
@@ -237,6 +224,9 @@ struct ParsedHeaders
 
 std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntry(const QString &filePath)
 {
+    if (!isDiskCacheEntryFile(filePath)) {
+        return std::nullopt;
+    }
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         return std::nullopt;

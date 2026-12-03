@@ -2,6 +2,7 @@
 #include "QCNetworkSslConfig.h"
 #include "private/QCHttpDate_p.h"
 #include "private/QCNetworkCacheIntegration_p.h"
+#include "private/QCNetworkRequestPolicy_p.h"
 
 #include <QHash>
 #include <QSet>
@@ -286,6 +287,9 @@ QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
 {
     const HttpMethod storageMethod = method == HttpMethod::Head ? HttpMethod::Get : method;
     QCNetworkCacheRequestKey key(storageMethod, request.url());
+    const auto policy = compileRequestPolicy(request);
+    key.setResponseBodyDecodingEnabled(policy.policy
+                                       && policy.policy->headers.acceptEncoding.has_value());
     for (const QByteArray &name : request.rawHeaderList()) {
         key.setRequestHeader(name, request.rawHeader(name));
     }

@@ -11,7 +11,7 @@
 #include <QMutexLocker>
 #include <QStandardPaths>
 
-#include <algorithm>
+#include <limits>
 
 namespace QCurl {
 
@@ -33,26 +33,20 @@ public:
 
     [[nodiscard]] QFileInfoList entryFiles(const QString &pattern = QStringLiteral("*.qce")) const
     {
-        return QDir(cacheDir).entryInfoList({pattern}, QDir::Files, QDir::Time | QDir::Reversed);
-    }
-
-    [[nodiscard]] QFileInfoList allCacheFiles() const
-    {
-        return QDir(cacheDir).entryInfoList({QStringLiteral("*.qce"),
-                                             QStringLiteral("*.data"),
-                                             QStringLiteral("*.meta")},
-                                            QDir::Files);
+        auto files = QDir(cacheDir).entryInfoList({pattern},
+                                                  QDir::Files,
+                                                  QDir::Time | QDir::Reversed);
+        files.removeIf(
+            [](const QFileInfo &file) { return !Internal::isDiskCacheEntryFile(file.filePath()); });
+        return files;
     }
 
     [[nodiscard]] bool ensureCacheDirectory() { return QDir().mkpath(cacheDir); }
 
-    void removeLegacyEntries()
+    void discardObsoleteEntries()
     {
-        const QFileInfoList legacyFiles = QDir(cacheDir).entryInfoList({QStringLiteral("*.data"),
-                                                                        QStringLiteral("*.meta")},
-                                                                       QDir::Files);
-        for (const QFileInfo &file : legacyFiles) {
-            (void)Internal::removeDiskCacheFile(file.filePath());
+        for (const QFileInfo &file : entryFiles()) {
+            (void)Internal::readDiskCacheEntry(file.filePath());
         }
     }
 
@@ -84,31 +78,35 @@ public:
         currentSize = scannedSize;
     }
 
-    void removeEntryFile(const QFileInfo &fileInfo)
+    [[nodiscard]] bool removeEntryFile(const QFileInfo &fileInfo)
     {
-        const auto entry  = Internal::readDiskCacheEntry(fileInfo.filePath());
-        const qint64 size = entry.has_value() ? entry->body.size() : 0;
-        if (Internal::removeDiskCacheFile(fileInfo.filePath()) && currentSize >= 0) {
-            currentSize = qMax<qint64>(0, currentSize - size);
+        const auto entry = Internal::readDiskCacheEntry(fileInfo.filePath());
+        if (!Internal::removeDiskCacheFile(fileInfo.filePath())) {
+            return false;
         }
+        if (currentSize >= 0 && entry) {
+            currentSize = qMax<qint64>(0, currentSize - entry->body.size());
+        }
+        return true;
     }
 
-    void evictIfNeeded(qint64 additionalSize, const QString &excludedPath = {})
+    [[nodiscard]] bool evictIfNeeded(qint64 additionalSize, const QString &excludedPath = {})
     {
         updateCacheSize();
-        if (currentSize + additionalSize <= maxSize) {
-            return;
+        if (currentSize <= maxSize - additionalSize) {
+            return true;
         }
 
         for (const QFileInfo &file : entryFiles()) {
             if (file.filePath() == excludedPath) {
                 continue;
             }
-            removeEntryFile(file);
-            if (currentSize + additionalSize <= maxSize) {
-                break;
+            (void)removeEntryFile(file);
+            if (currentSize <= maxSize - additionalSize) {
+                return true;
             }
         }
+        return false;
     }
 
     [[nodiscard]] std::optional<Internal::QCNetworkDiskCacheEntry> matchingEntry(
@@ -155,7 +153,7 @@ QCNetworkDiskCache::QCNetworkDiskCache(QObject *parent)
     if (!d_ptr->ensureCacheDirectory()) {
         qWarning() << "QCNetworkDiskCache: cannot create cache directory" << d_ptr->cacheDir;
     }
-    d_ptr->removeLegacyEntries();
+    d_ptr->discardObsoleteEntries();
 }
 
 QCNetworkDiskCache::~QCNetworkDiskCache() = default;
@@ -168,7 +166,7 @@ void QCNetworkDiskCache::setCacheDirectory(const QString &path)
     if (!d_ptr->ensureCacheDirectory()) {
         qWarning() << "QCNetworkDiskCache: cannot create cache directory" << d_ptr->cacheDir;
     }
-    d_ptr->removeLegacyEntries();
+    d_ptr->discardObsoleteEntries();
 }
 
 QString QCNetworkDiskCache::cacheDirectory() const
@@ -234,7 +232,9 @@ void QCNetworkDiskCache::insert(const QCNetworkCacheRequestKey &key,
     const QString path    = d_ptr->entryPath(entryId);
     const auto previous   = Internal::readDiskCacheEntry(path);
     const qint64 oldSize  = previous.has_value() ? previous->body.size() : 0;
-    d_ptr->evictIfNeeded(qMax<qint64>(0, data.size() - oldSize), path);
+    if (!d_ptr->evictIfNeeded(data.size() - oldSize, path)) {
+        return;
+    }
 
     if (!Internal::writeDiskCacheEntry(path, entry)) {
         return;
@@ -250,16 +250,21 @@ bool QCNetworkDiskCache::remove(const QCNetworkCacheRequestKey &key)
     const QByteArray primary = Internal::cachePrimaryDigest(key);
     const QString pattern    = QString::fromLatin1(primary.toHex()) + QStringLiteral("-*.qce");
     bool removed             = false;
+    bool failed              = false;
     for (const QFileInfo &file : d_ptr->entryFiles(pattern)) {
         const auto entry = d_ptr->readEntry(file);
-        if (!entry.has_value()
+        if (!entry.has_value() || entry->primaryDigest != primary
+            || !Internal::cacheVaryDimensionsAvailable(key, entry->varyHeaderNames)
             || entry->variantDigest != Internal::cacheVariantDigest(key, entry->varyHeaderNames)) {
             continue;
         }
-        d_ptr->removeEntryFile(file);
-        removed = true;
+        if (d_ptr->removeEntryFile(file)) {
+            removed = true;
+        } else {
+            failed = true;
+        }
     }
-    return removed;
+    return removed && !failed;
 }
 
 QCNetworkCacheClearResult QCNetworkDiskCache::clear()
@@ -280,7 +285,7 @@ QCNetworkCacheClearResult QCNetworkDiskCache::clear()
 
     qint64 removedCount = 0;
     qint64 failedCount  = 0;
-    for (const QFileInfo &file : d_ptr->allCacheFiles()) {
+    for (const QFileInfo &file : d_ptr->entryFiles()) {
         if (Internal::removeDiskCacheFile(file.filePath())) {
             ++removedCount;
         } else {
@@ -324,7 +329,9 @@ void QCNetworkDiskCache::setMaxCacheSize(qint64 size)
 {
     QMutexLocker locker(&d_ptr->mutex);
     d_ptr->maxSize = qMax<qint64>(0, size);
-    d_ptr->evictIfNeeded(0);
+    if (!d_ptr->evictIfNeeded(0)) {
+        qWarning("QCurl: disk cache could not evict entries to the requested capacity");
+    }
 }
 
 } // namespace QCurl
