@@ -4,6 +4,7 @@
 #include "private/QCCurlMultiTransferRecord_p.h"
 #include "private/QCCurlOptionAdapter_p.h"
 #include "private/QCNetworkLogRedaction_p.h"
+#include "private/QCNetworkReplyCallbacks_p.h"
 
 #include <QDebug>
 #include <QMetaObject>
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace QCurl {
 
@@ -188,6 +190,54 @@ bool QCCurlMultiManager::removeTransferHandleLocked(
     return true;
 }
 
+void QCCurlMultiManager::finishFailedDomain(QCCurlMultiDomain *domain)
+{
+    if (!domain->multi || m_isPoisoned.load(std::memory_order_relaxed)
+        || m_isShuttingDown.load(std::memory_order_relaxed)) {
+        return;
+    }
+    std::vector<FinishedTransfer> finished;
+    QMutexLocker locker(&m_mutex);
+    const auto records = m_activeTransfers.values();
+    for (const auto &record : records) {
+        if (record->domain().get() == domain) {
+            record->clearActiveHandle();
+        }
+    }
+    // 嵌套事件循环可在另一个域的原生回调中报告错误。先撤销借用，再延迟解绑和通知。
+    if (Internal::isInReplyCurlCallback()) {
+        QTimer::singleShot(1, this, [this, weakDomain = domain->weakSelf]() {
+            if (const auto retained = weakDomain.lock()) {
+                finishFailedDomain(retained.get());
+            }
+        });
+        return;
+    }
+    bool allDetached = true;
+    for (const auto &record : records) {
+        if (record->domain().get() != domain) {
+            continue;
+        }
+        auto transfer = detachTransferRecordLocked(record.data(),
+                                                   CURLE_FAILED_INIT,
+                                                   "curl_multi_socket_action");
+        if (!transfer) {
+            // 递归移除已排队重试，其余移除失败已进入 quarantine。
+            allDetached = false;
+            break;
+        }
+        finished.push_back(std::move(*transfer));
+    }
+    if (allDetached) {
+        retireDomain(domain);
+    }
+    locker.unlock();
+
+    for (auto &transfer : finished) {
+        dispatchFinishedTransfer(std::move(transfer));
+    }
+}
+
 void QCCurlMultiManager::retryDetachTransferRecord(
     const QSharedPointer<QCCurlMultiTransferRecord> &record, CURLcode result, const QString &context)
 {
@@ -196,6 +246,11 @@ void QCCurlMultiManager::retryDetachTransferRecord(
         return;
     }
 
+    const auto &domain = record->domain();
+    if (domain && domain->driverFailed) {
+        finishFailedDomain(domain.get());
+        return;
+    }
     std::optional<FinishedTransfer> detached;
     {
         QMutexLocker locker(&m_mutex);

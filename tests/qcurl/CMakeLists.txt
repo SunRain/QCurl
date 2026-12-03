@@ -119,6 +119,7 @@ set_target_properties(tst_QCCurlMultiDetachOwnership PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
 )
 set(_qcurl_multi_poison_cases
+    driver-detach-failure
     internal
     bad-easy
     bad-handle

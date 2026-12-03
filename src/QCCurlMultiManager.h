@@ -246,6 +246,7 @@ private:
     ~QCCurlMultiManager() override;
 
     void handleSocketAction(QCCurlMultiDomain *domain, curl_socket_t socketfd, int eventsBitmask);
+    void finishFailedDomain(QCCurlMultiDomain *domain);
     void checkMultiInfo(QCCurlMultiDomain *domain);
     void cleanupSocket(QCCurlMultiDomain *domain, curl_socket_t socketfd);
     int manageSocketNotifiers(QCCurlMultiDomain *domain,

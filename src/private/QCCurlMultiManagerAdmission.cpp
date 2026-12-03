@@ -57,7 +57,7 @@ QCCurlMultiManager::HttpAdmissionResult QCCurlMultiManager::admitHttpRecordLocke
     if (!domain) {
         domain = selectDomain(state.configuration.plan().normalized.request, &result.errorMessage);
     }
-    if (!domain || !domain->multi || domain->owner != this) {
+    if (!domain || !domain->multi || domain->driverFailed || domain->owner != this) {
         if (result.errorMessage.isEmpty()) {
             result.errorMessage = QStringLiteral("HTTP transfer 的 transport domain 不可用");
         }

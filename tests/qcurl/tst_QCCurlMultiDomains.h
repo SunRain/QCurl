@@ -18,6 +18,8 @@ private Q_SLOTS:
     void shareTransitions_data();
     void shareTransitions();
     void limitsAndAdmissionSnapshots();
+    void fatalSocketActionStopsDomain_data();
+    void fatalSocketActionStopsDomain();
     void idleDomainsAreBoundedAndAgeWithoutAdmission();
     void requiredResourceFailureDoesNotSend_data();
     void requiredResourceFailureDoesNotSend();

@@ -19,7 +19,7 @@ bool QCCurlMultiManager::applyLimitsConfig(QCCurlMultiDomain *domain,
                                            const QCNetworkConnectionPoolConfig &config,
                                            QString *error)
 {
-    if (QThread::currentThread() != thread() || !domain || !domain->multi
+    if (QThread::currentThread() != thread() || !domain || !domain->multi || domain->driverFailed
         || m_isPoisoned.load(std::memory_order_relaxed)
         || m_isShuttingDown.load(std::memory_order_relaxed)) {
         *error = QStringLiteral("multi 配置必须在可用引擎的所属线程应用");

@@ -4,6 +4,7 @@
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
 #include "QCurlRuntime.h"
+#include "private/QCCurlMultiDomain_p.h"
 #include "private/QCCurlMultiManagerTestAccess_p.h"
 #include "private/QCCurlRequiredOptionAdapter_p.h"
 #include "private/QCurlRuntimeState_p.h"
@@ -31,6 +32,7 @@ private Q_SLOTS:
 private:
     /// 通过真实 HTTP 工厂路径验证 share rollback poison 的 admission 合同。
     void verifyAddReplyRollbackPoison();
+    void verifyFatalDriverDetachPoison();
     /// 通过独立线程析构 manager 验证 quarantine registry 的并发追加合同。
     void verifyConcurrentQuarantineAppend();
     /// 验证临时 Cookie easy 解绑失败不会发布成功，也不会清理被借用的对象图。
@@ -138,6 +140,37 @@ void tst_QCCurlMultiDetachOwnership::verifyAddReplyRollbackPoison()
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void tst_QCCurlMultiDetachOwnership::verifyFatalDriverDetachPoison()
+{
+    QCurlRuntime runtime;
+    auto *engine = QCCurlMultiManager::instance();
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:1/driver-error")));
+    auto *reply = manager.get(request);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    reply->execute();
+    const auto domain = QCCurlMultiManagerTestAccess::domainForReply(engine, reply).lock();
+    QVERIFY(domain);
+    const int actions = engine->socketActionCountForTest();
+    qputenv("QCURL_TEST_FORCE_MULTI_REMOVE_ERROR", "internal");
+    domain->failNextSocketActionForTest = true;
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 1000);
+    QVERIFY(engine->isPoisonedForTest());
+    QCOMPARE(runtime.state(), QCurlRuntimeState::Failed);
+    QCOMPARE(Internal::runtimeCleanupCountForTest(), 0);
+    QCOMPARE(engine->runningRequestsCount(), 1);
+    QVERIFY(reply->error() != NetworkError::NoError);
+
+    QCCurlMultiManager::TransferToken token = 0;
+    QString error;
+    QVERIFY(!engine->addTransferForTest(&token, &error));
+    QVERIFY(error.contains(QStringLiteral("poisoned")));
+    engine->wakeup();
+    QCoreApplication::processEvents();
+    QCOMPARE(engine->socketActionCountForTest(), actions + 1);
+    QCOMPARE(finished.size(), 1);
+}
+
 void tst_QCCurlMultiDetachOwnership::verifyCookieOperationQuarantine()
 {
     QCurlRuntime runtime;
@@ -238,6 +271,10 @@ void tst_QCCurlMultiDetachOwnership::detachOwnershipContract()
     const QByteArray scenario = qgetenv("QCURL_TEST_MULTI_OWNERSHIP_CASE").trimmed();
     QVERIFY2(!scenario.isEmpty(), "QCURL_TEST_MULTI_OWNERSHIP_CASE is required");
 
+    if (scenario == "driver-detach-failure") {
+        verifyFatalDriverDetachPoison();
+        return;
+    }
     if (scenario == "cookie-unbind-failure") {
         verifyCookieOperationQuarantine();
         return;

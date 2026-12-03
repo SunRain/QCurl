@@ -47,6 +47,10 @@ QCCurlMultiManager::QCCurlMultiManager(QObject *parent)
 
     m_baseDomain = createDomain(&m_initializationError);
     if (!m_baseDomain) {
+        if (!m_isPoisoned.load(std::memory_order_relaxed)) {
+            // 安全清理后没有原生资源，也不会注册 shutdown participant。
+            m_runtimeLease.reset();
+        }
         qCritical().noquote() << "QCCurlMultiManager:" << m_initializationError;
         return;
     }

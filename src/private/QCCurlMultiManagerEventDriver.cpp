@@ -16,6 +16,20 @@
 #include <utility>
 
 namespace QCurl {
+namespace {
+
+CURLMcode driveSocket(QCCurlMultiDomain *domain, curl_socket_t socketfd, int events, int *running)
+{
+    Internal::ReplyCurlCallbackScope callbackScope;
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    if (std::exchange(domain->failNextSocketActionForTest, false)) {
+        return CURLM_INTERNAL_ERROR;
+    }
+#endif
+    return curl_multi_socket_action(domain->multi, socketfd, events, running);
+}
+
+} // namespace
 
 bool QCCurlMultiManager::configureMultiCallbacks(QCCurlMultiDomain *domain, const char *context)
 {
@@ -76,7 +90,7 @@ void QCCurlMultiManager::wakeup()
 
 void QCCurlMultiManager::wakeupDomain(const Domain &domain)
 {
-    if (!domain || !domain->multi || domain->wakeupQueued) {
+    if (!domain || !domain->multi || domain->driverFailed || domain->wakeupQueued) {
         return;
     }
     const auto code = Internal::CurlOptions::wakeupMultiHandle(domain->multi);
@@ -98,10 +112,10 @@ void QCCurlMultiManager::handleSocketAction(QCCurlMultiDomain *domain,
                                             int eventsBitmask)
 {
     if (m_isPoisoned.load(std::memory_order_relaxed)
-        || m_isShuttingDown.load(std::memory_order_relaxed) || !domain->multi) {
+        || m_isShuttingDown.load(std::memory_order_relaxed) || !domain->multi
+        || domain->driverFailed) {
         return;
     }
-
     qDebug() << "QCCurlMultiManager::handleSocketAction: socketfd=" << socketfd
              << "events=" << eventsBitmask;
 
@@ -109,17 +123,30 @@ void QCCurlMultiManager::handleSocketAction(QCCurlMultiDomain *domain,
     ++m_testSocketActionCount;
 #endif
     int runningHandles = 0;
-    CURLMcode ret;
-    {
-        // socket/timer/debug 回调也属于 libcurl 栈，嵌套事件循环不得在此移除 handle。
-        Internal::ReplyCurlCallbackScope callbackScope;
-        ret = curl_multi_socket_action(domain->multi, socketfd, eventsBitmask, &runningHandles);
+    const auto ret     = driveSocket(domain, socketfd, eventsBitmask, &runningHandles);
+    if (m_isPoisoned.load(std::memory_order_relaxed)
+        || m_isShuttingDown.load(std::memory_order_relaxed)) {
+        return;
     }
-
+    if (ret == CURLM_RECURSIVE_API_CALL) {
+        wakeupDomain(domain->weakSelf.lock());
+        return;
+    }
+    if (ret == CURLM_BAD_SOCKET) {
+        return; // 已移除 socket 的迟到通知。
+    }
     if (ret != CURLM_OK) {
+        domain->driverFailed = true;
+        stopDomainEvents(domain);
         qWarning() << "QCCurlMultiManager::handleSocketAction: curl_multi_socket_action failed:"
                    << ret;
-        // 不要直接返回，继续检查完成的请求
+        if (ret == CURLM_BAD_HANDLE || ret == CURLM_BAD_EASY_HANDLE) {
+            QMutexLocker locker(&m_mutex);
+            poisonLocked("curl_multi_socket_action", ret);
+        } else {
+            finishFailedDomain(domain);
+        }
+        return;
     }
 
     qDebug() << "QCCurlMultiManager::handleSocketAction: Running handles:" << runningHandles;
@@ -131,7 +158,8 @@ void QCCurlMultiManager::handleSocketAction(QCCurlMultiDomain *domain,
 void QCCurlMultiManager::checkMultiInfo(QCCurlMultiDomain *domain)
 {
     if (m_isPoisoned.load(std::memory_order_relaxed)
-        || m_isShuttingDown.load(std::memory_order_relaxed) || !domain->multi) {
+        || m_isShuttingDown.load(std::memory_order_relaxed) || !domain->multi
+        || domain->driverFailed) {
         return;
     }
 
@@ -146,7 +174,8 @@ void QCCurlMultiManager::checkMultiInfo(QCCurlMultiDomain *domain)
         if (finishedTransfer.has_value()) {
             dispatchFinishedTransfer(std::move(finishedTransfer.value()));
         }
-        if (m_isPoisoned.load(std::memory_order_relaxed)) {
+        if (m_isPoisoned.load(std::memory_order_relaxed)
+            || m_isShuttingDown.load(std::memory_order_relaxed) || domain->driverFailed) {
             break;
         }
     } while (messagesLeft > 0);
@@ -188,7 +217,7 @@ int QCCurlMultiManager::manageSocketNotifiers(QCCurlMultiDomain *domain,
                                               SocketInfo *socketInfo)
 {
     if (m_isPoisoned.load(std::memory_order_relaxed)
-        || m_isShuttingDown.load(std::memory_order_relaxed)) {
+        || m_isShuttingDown.load(std::memory_order_relaxed) || domain->driverFailed) {
         return 0;
     }
 
@@ -321,7 +350,7 @@ int QCCurlMultiManager::curlTimerCallback(CURLM *multi, long timeout_ms, void *u
     }
 
     if (manager->m_isPoisoned.load(std::memory_order_relaxed)
-        || manager->m_isShuttingDown.load(std::memory_order_relaxed)) {
+        || manager->m_isShuttingDown.load(std::memory_order_relaxed) || domain->driverFailed) {
         return 0;
     }
 

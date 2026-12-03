@@ -38,6 +38,10 @@ struct QCCurlMultiDomain final
     std::optional<long> multiplexing;
     std::optional<std::chrono::steady_clock::time_point> idleSince;
     bool wakeupQueued = false;
+    bool driverFailed = false; ///< 致命驱动错误后该域仅允许解绑和清理。
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    bool failNextSocketActionForTest = false;
+#endif
 };
 
 } // namespace QCurl

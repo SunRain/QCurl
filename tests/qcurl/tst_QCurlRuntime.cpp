@@ -4,6 +4,7 @@
  */
 
 #include "QCCurlHandleManager.h"
+#include "QCCurlMultiManager.h"
 #include "QCurlRuntime.h"
 #include "private/QCurlRuntimeState_p.h"
 
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <future>
 #include <memory>
 
@@ -114,6 +116,7 @@ private:
     void runWrongThreadScenario();
     void runTimeoutAndConcurrentShutdownScenario();
     void runParticipantFenceScenario();
+    void runDomainInitFailureScenario(const QByteArray &failurePoint);
     void runPoisonScenario();
 };
 
@@ -136,6 +139,8 @@ void tst_QCurlRuntime::runtimeShutdownContract()
         runTimeoutAndConcurrentShutdownScenario();
     } else if (scenario == QByteArrayLiteral("participant-fence")) {
         runParticipantFenceScenario();
+    } else if (scenario == "multi-init" || scenario == "multi-callbacks") {
+        runDomainInitFailureScenario(scenario == "multi-init" ? "init" : "callbacks");
     } else if (scenario == QByteArrayLiteral("poison")) {
         runPoisonScenario();
     } else {
@@ -153,6 +158,8 @@ void tst_QCurlRuntime::runParentScenarios()
         QByteArrayLiteral("wrong-thread"),
         QByteArrayLiteral("timeout-and-concurrent-shutdown"),
         QByteArrayLiteral("participant-fence"),
+        QByteArrayLiteral("multi-init"),
+        QByteArrayLiteral("multi-callbacks"),
         QByteArrayLiteral("poison"),
     };
 
@@ -314,6 +321,28 @@ void tst_QCurlRuntime::runParticipantFenceScenario()
 
     participantThread.quit();
     QVERIFY(participantThread.wait(1000));
+}
+
+void tst_QCurlRuntime::runDomainInitFailureScenario(const QByteArray &failurePoint)
+{
+    QCurlRuntime runtime;
+    QVERIFY(qputenv("QCURL_TEST_FORCE_MULTI_FAILURE", failurePoint));
+    auto *engine = QCCurlMultiManager::instance();
+    QVERIFY(!engine->isReady());
+    QVERIFY(!engine->initializationError().isEmpty());
+    QCOMPARE(runtime.state(), QCurlRuntimeState::Running);
+    QVERIFY(runtime.confirmExternalUsersStopped());
+    QCOMPARE(runtime.beginShutdown(), QCurlShutdownStartResult::Started);
+
+    // 等待在协调线程执行，owner thread 继续处理事件且其 thread_local manager 仍存活。
+    auto waiter = std::async(std::launch::async, [&runtime]() {
+        return runtime.shutdownAndWait(QDeadlineTimer(2000));
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(waiter.wait_for(std::chrono::milliseconds(0))
+                                 == std::future_status::ready,
+                             3000);
+    QCOMPARE(waiter.get(), QCurlShutdownResult::Succeeded);
+    QCOMPARE(Internal::runtimeCleanupCountForTest(), 1);
 }
 
 void tst_QCurlRuntime::runPoisonScenario()

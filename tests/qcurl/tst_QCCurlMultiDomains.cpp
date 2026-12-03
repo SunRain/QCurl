@@ -173,7 +173,95 @@ void TestQCCurlMultiDomains::limitsAndAdmissionSnapshots()
     QCOMPARE(domainB->maxTotalConnections.value(), 2);
 }
 
+void TestQCCurlMultiDomains::fatalSocketActionStopsDomain_data()
+{
+    QTest::addColumn<bool>("recursiveDetach");
+    QTest::addColumn<bool>("insideCallback");
+    QTest::newRow("safe-detach") << false << false;
+    QTest::newRow("deferred-detach") << true << false;
+    QTest::newRow("nested-callback") << false << true;
+}
 
+void TestQCCurlMultiDomains::fatalSocketActionStopsDomain()
+{
+    QFETCH(bool, recursiveDetach);
+    QFETCH(bool, insideCallback);
+    const auto previous = qgetenv("QCURL_TEST_FORCE_MULTI_REMOVE_ERROR");
+    const auto restore  = qScopeGuard([previous]() {
+        if (previous.isNull()) {
+            qunsetenv("QCURL_TEST_FORCE_MULTI_REMOVE_ERROR");
+        } else {
+            qputenv("QCURL_TEST_FORCE_MULTI_REMOVE_ERROR", previous);
+        }
+    });
+    ResolveTestServer server(QByteArrayLiteral("ok"));
+    QVERIFY(server.start(QStringLiteral("127.0.0.1")));
+    server.setHoldResponses(true);
+    QCNetworkAccessManager manager;
+    auto request = requestFor(server, QStringLiteral("127.0.0.1"));
+    request.setHttpVersion(QCNetworkHttpVersion::Http1_1);
+    auto *first  = manager.get(request);
+    auto *second = manager.get(request);
+    QSignalSpy firstDone(first, &QCNetworkReply::finished);
+    QSignalSpy secondDone(second, &QCNetworkReply::finished);
+    QTRY_COMPARE_WITH_TIMEOUT(server.requests().size(), 2, 2000);
+    auto *engine      = QCCurlMultiManager::instance();
+    const auto domain = Access::domainForReply(engine, first).lock();
+    QVERIFY(domain && Access::domainForReply(engine, second).lock() == domain);
+    const QPointer<QTimer> timer = domain->timer;
+    QList<QPointer<QSocketNotifier>> notifiers;
+    for (const auto &socket : std::as_const(domain->sockets)) {
+        if (socket->readNotifier) {
+            notifiers.append(socket->readNotifier);
+        }
+        if (socket->writeNotifier) {
+            notifiers.append(socket->writeNotifier);
+        }
+    }
+    QVERIFY(!notifiers.isEmpty());
+    if (recursiveDetach) {
+        qputenv("QCURL_TEST_FORCE_MULTI_REMOVE_ERROR", "recursive-once");
+    }
+    domain->failNextSocketActionForTest = true;
+    if (insideCallback) {
+        Internal::ReplyCurlCallbackScope callbackScope;
+        QVERIFY(QMetaObject::invokeMethod(timer.data(), "timeout", Qt::DirectConnection));
+        QCOMPARE(firstDone.size(), 0);
+        QCOMPARE(secondDone.size(), 0);
+        QVERIFY(!timer->isActive());
+        const int actions = engine->socketActionCountForTest();
+        QVERIFY(QMetaObject::invokeMethod(timer.data(), "timeout", Qt::DirectConnection));
+        QCOMPARE(engine->socketActionCountForTest(), actions);
+    } else {
+        timer->start(0);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(firstDone.size() == 1 && secondDone.size() == 1, 2000);
+    QCOMPARE(first->error(), fromCurlCode(CURLE_FAILED_INIT));
+    QCOMPARE(second->error(), first->error());
+    QCOMPARE(engine->runningRequestsCount(), 0);
+    QCOMPARE(domain->multi, nullptr);
+    QVERIFY(!timer || !timer->isActive());
+    for (const auto &notifier : std::as_const(notifiers)) {
+        QVERIFY(!notifier || !notifier->isEnabled());
+    }
+    QVERIFY(!engine->isPoisonedForTest());
+
+    auto *rejected = manager.get(request);
+    QTRY_VERIFY_WITH_TIMEOUT(rejected->isFinished(), 2000);
+    QCOMPARE(rejected->error(), NetworkError::InvalidRequest);
+    QCOMPARE(server.requests().size(), 2);
+
+    // 独立的健康域仍支持准入和正常完成。
+    server.releaseResponses();
+    auto url = request.url();
+    url.setHost(QStringLiteral("127.0.0.1"));
+    auto *healthy = manager.get(QCNetworkRequest(url));
+    QTRY_VERIFY_WITH_TIMEOUT(healthy->isFinished(), 2000);
+    QCOMPARE(healthy->error(), NetworkError::NoError);
+    QCOMPARE(healthy->readAll().value(), QByteArrayLiteral("ok"));
+    QCOMPARE(firstDone.size(), 1);
+    QCOMPARE(secondDone.size(), 1);
+}
 
 void TestQCCurlMultiDomains::idleDomainsAreBoundedAndAgeWithoutAdmission()
 {
