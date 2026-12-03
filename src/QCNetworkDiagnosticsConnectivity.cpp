@@ -189,10 +189,11 @@ private:
                   }
 
                   m_result.setSuccess(true);
+                  const QString displayUrl = redactDiagnosticUrl(m_url);
                   m_result.setSummary(
                       m_hasSslWarning
-                          ? QStringLiteral("综合诊断完成（SSL 警告）: %1").arg(m_url.toString())
-                          : QStringLiteral("综合诊断完成: %1").arg(m_url.toString()));
+                          ? QStringLiteral("综合诊断完成（SSL 警告）: %1").arg(displayUrl)
+                          : QStringLiteral("综合诊断完成: %1").arg(displayUrl));
                   m_result.setDetail(QStringLiteral("overallHealth"),
                                      m_hasSslWarning ? QStringLiteral("warning")
                                                      : QStringLiteral("excellent"));

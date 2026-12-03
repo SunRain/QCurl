@@ -68,6 +68,7 @@ set(QCURL_OTHER_EXTRAS_SOURCES
     QCNetworkDiagnostics.cpp        # Other Extras（Preview）: DNS 诊断工具
     QCNetworkDiagnosticsConnectivity.cpp # Other Extras（Preview）: 连接、SSL、HTTP 诊断工具
     QCNetworkDiagnosticsProcess.cpp # Other Extras（Preview）: 外部命令诊断工具
+    private/QCNetworkPing.cpp       # Ping 进程统计解析
     QCNetworkDiagnosticsValues.cpp  # Other Extras（Preview）: 诊断结果值类型
     private/QCNetworkDiagnosticsOperation.cpp # Diagnostics 异步完成状态
     QCNetworkMiddlewareExtras.cpp   # Middleware Extras opt-in 实现

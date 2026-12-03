@@ -10,6 +10,8 @@
 
 #include <functional>
 
+class QHostInfo;
+
 namespace QCurl {
 
 class QCNetworkCancelToken;
@@ -67,6 +69,11 @@ private:
 [[nodiscard]] QFuture<DiagResult> finishedDiagnosticsFuture(DiagResult result);
 /** 将公共 chrono timeout 饱和转换为 Qt timer 使用的毫秒值。 */
 [[nodiscard]] int diagnosticsTimeoutMs(const QCNetworkDiagnosticsOptions &options);
+
+[[nodiscard]] Q_DECL_HIDDEN DiagResult dnsLookupResult(const QString &target,
+                                                       const QHostInfo &info,
+                                                       bool reverse);
+
 /** 将子步骤结果转换为综合诊断 details。 */
 [[nodiscard]] QVariantMap diagResultToVariantMap(const DiagResult &result);
 

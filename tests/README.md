@@ -38,6 +38,8 @@
 - `scripts/check_skip_contract.py` 防止非 `external_*` 目标关闭 skip=fail。
 - `tests/test_coverage_maps.py` 校验 coverage map 与 CMake / libcurl consistency gate policy 对齐。
 
+`tst_QCNetworkDiagnosticsLocal` 的正向查询要求 localhost 可解析为回环地址。系统反向查询受本机 hosts/PTR 配置影响，验证超时内恰好一次完成及结果结构。成功结果须包含非数字名称，失败结果须包含诊断。名称与错误分类由 `reverseDnsLookupResult()` 的受控数据验证，CI 和 suite preflight 没有设置反向名称映射。
+
 ## Public API 安装面门禁
 
 Public API gate 覆盖：

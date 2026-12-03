@@ -6,16 +6,17 @@
 #include "QCNetworkDiagnostics.h"
 #include "private/QCNetworkDiagnosticKeys_p.h"
 #include "private/QCNetworkDiagnosticsOperation_p.h"
+#include "private/QCNetworkPing_p.h"
 
 #include <QAbstractEventDispatcher>
+#include <QHostAddress>
 #include <QHostInfo>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QThread>
 
-#include <algorithm>
 #include <limits>
-#include <numeric>
 #include <utility>
 
 namespace QCurl {
@@ -55,55 +56,6 @@ QFuture<DiagResult> dispatchFailure(const QString &operation, const QString &hos
     return Internal::finishedDiagnosticsFuture(std::move(result));
 }
 
-void parsePingOutput(DiagResult *result,
-                     const QString &host,
-                     const QString &resolvedIp,
-                     int count,
-                     const QString &output)
-{
-    QList<qint64> roundTripTimes;
-#ifdef Q_OS_WIN
-    const QRegularExpression expression(QStringLiteral("时间[=<]([0-9]+)ms"),
-                                        QRegularExpression::CaseInsensitiveOption);
-#else
-    const QRegularExpression expression(QStringLiteral("time=([0-9.]+)\\s*ms"));
-#endif
-    QRegularExpressionMatchIterator matches = expression.globalMatch(output);
-    while (matches.hasNext()) {
-        const QRegularExpressionMatch match = matches.next();
-        roundTripTimes.append(static_cast<qint64>(match.captured(1).toDouble()));
-    }
-
-    const int received    = roundTripTimes.size();
-    const int lost        = count - received;
-    const double lossRate = (lost * 100.0) / count;
-    result->setDetail(QStringLiteral("packetsSent"), count);
-    result->setDetail(QStringLiteral("packetsReceived"), received);
-    result->setDetail(QStringLiteral("packetsLost"), lost);
-    result->setDetail(QStringLiteral("lossRate"), lossRate);
-
-    if (roundTripTimes.isEmpty()) {
-        result->setSuccess(false);
-        result->setSummary(QStringLiteral("Ping 失败: %1, 100% 丢包").arg(host));
-        result->setErrorString(QStringLiteral("所有 ICMP 包均丢失"));
-        return;
-    }
-
-    const qint64 minimum = *std::min_element(roundTripTimes.cbegin(), roundTripTimes.cend());
-    const qint64 maximum = *std::max_element(roundTripTimes.cbegin(), roundTripTimes.cend());
-    const qint64 average = std::accumulate(roundTripTimes.cbegin(), roundTripTimes.cend(), 0LL)
-                           / roundTripTimes.size();
-    result->setDetail(QStringLiteral("minRTT"), minimum);
-    result->setDetail(QStringLiteral("maxRTT"), maximum);
-    result->setDetail(QStringLiteral("avgRTT"), average);
-    result->setDetail(QStringLiteral("rttList"), QVariant::fromValue(roundTripTimes));
-    result->setSuccess(true);
-    result->setSummary(QStringLiteral("Ping 成功: %1 (%2), 平均 %3ms, 丢包率 %4%")
-                           .arg(host, resolvedIp)
-                           .arg(average)
-                           .arg(lossRate, 0, 'f', 1));
-}
-
 QList<QVariantMap> parseTracerouteOutput(const QString &output,
                                          const QString &resolvedIp,
                                          bool *reachedDestination)
@@ -114,22 +66,26 @@ QList<QVariantMap> parseTracerouteOutput(const QString &output,
         QStringLiteral("^\\s*(\\d+)\\s+((?:<1 ms|[*]|\\d+ ms)\\s+){3}\\s*([\\d.]+|\\*)"));
 #else
     const QRegularExpression hopExpression(
-        QStringLiteral("^\\s*(\\d+)\\s+(?:([\\w.-]+)\\s+)?\\(([\\d.]+)\\)"));
+        QStringLiteral("^\\s*(\\d+)\\s+(?:([^\\s()]+)\\s+)?\\(([^()]+)\\)"));
 #endif
+    const QHostAddress destination(resolvedIp);
     for (const QString &line : output.split(QLatin1Char('\n'))) {
         const QRegularExpressionMatch match = hopExpression.match(line);
         if (!match.hasMatch()) {
             continue;
         }
 
+        const QString ip = match.captured(3).trimmed();
+        const QHostAddress hopAddress(ip);
         QVariantMap hop;
         hop.insert(QStringLiteral("hopNumber"), match.captured(1).toInt());
 #ifdef Q_OS_WIN
-        const QString ip = match.captured(3);
         hop.insert(QStringLiteral("ip"), ip == QStringLiteral("*") ? QStringLiteral("timeout") : ip);
         hop.insert(QStringLiteral("timeout"), ip == QStringLiteral("*"));
 #else
-        const QString ip = match.captured(3);
+        if (hopAddress.isNull()) {
+            continue;
+        }
         hop.insert(QStringLiteral("hostname"), match.captured(2));
         hop.insert(QStringLiteral("ip"), ip);
         hop.insert(QStringLiteral("timeout"), false);
@@ -147,7 +103,7 @@ QList<QVariantMap> parseTracerouteOutput(const QString &output,
                        (roundTripTimes.at(0) + roundTripTimes.at(1) + roundTripTimes.at(2)) / 3);
         }
 #endif
-        *reachedDestination = *reachedDestination || ip == resolvedIp;
+        *reachedDestination = *reachedDestination || hopAddress == destination;
         hops.append(std::move(hop));
     }
     return hops;
@@ -205,6 +161,11 @@ private:
     void startProcess()
     {
         m_process = new QProcess(this);
+#ifdef Q_OS_LINUX
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        m_process->setProcessEnvironment(environment);
+#endif
         QObject::connect(m_process,
                          &QProcess::errorOccurred,
                          this,
@@ -249,8 +210,8 @@ private:
         } else {
             *arguments << QStringLiteral("-c") << QString::number(m_options.pingCount());
         }
-        *arguments << QStringLiteral("-w") << QString::number(timeoutMs / 1000.0, 'f', 1)
-                   << m_resolvedIp;
+        *arguments << (m_traceroute ? QStringLiteral("-w") : QStringLiteral("-W"))
+                   << QString::number(timeoutMs / 1000.0, 'f', 3) << m_resolvedIp;
 #endif
     }
 
@@ -259,9 +220,14 @@ private:
         const QString output        = QString::fromLocal8Bit(m_process->readAllStandardOutput());
         const QString standardError = QString::fromLocal8Bit(m_process->readAllStandardError());
         DiagResult result;
+        if (!m_traceroute && exitStatus == QProcess::NormalExit) {
+            result = Internal::pingProcessResult(m_host, m_resolvedIp, output, exitCode);
+        }
         result.setDetail(QCurl::Internal::diagnostickeys::kHost, m_host);
         result.setDetail(QCurl::Internal::diagnostickeys::kResolvedIp, m_resolvedIp);
         result.setDetail(QStringLiteral("processExitCode"), exitCode);
+        result.setDetail(QStringLiteral("processExitStatus"), int(exitStatus));
+        result.setDetail(QStringLiteral("arguments"), m_process->arguments());
         if (!standardError.isEmpty()) {
             result.setDetail(QStringLiteral("standardError"), standardError);
         }
@@ -269,10 +235,13 @@ private:
             result.setSuccess(false);
             result.setSummary(QStringLiteral("%1 失败: %2").arg(m_operation, m_host));
             result.setErrorString(QStringLiteral("诊断进程异常退出"));
+        } else if (m_traceroute && exitCode != 0) {
+            result.setSuccess(false);
+            result.setSummary(QStringLiteral("%1 失败: %2").arg(m_operation, m_host));
+            result.setErrorString(
+                QStringLiteral("Traceroute 命令执行失败（退出码 %1）").arg(exitCode));
         } else if (m_traceroute) {
             finishTraceroute(&result, output);
-        } else {
-            parsePingOutput(&result, m_host, m_resolvedIp, m_options.pingCount(), output);
         }
         m_state->finish(std::move(result));
     }
@@ -319,7 +288,9 @@ QFuture<DiagResult> startProcessDiagnostics(const QString &operation,
     const int multiplier = traceroute ? options.tracerouteMaxHops() : options.pingCount();
     const int grace      = traceroute ? kTracerouteProcessGraceTimeoutMs : kProcessGraceTimeoutMs;
     int deadline         = 0;
-    if (!derivedTimeout(Internal::diagnosticsTimeoutMs(options), multiplier, grace, &deadline)) {
+    const int timeout    = traceroute ? Internal::diagnosticsTimeoutMs(options)
+                                      : qMax(1000, Internal::diagnosticsTimeoutMs(options));
+    if (!derivedTimeout(timeout, multiplier, grace, &deadline)) {
         return configurationFailure(operation, host);
     }
 

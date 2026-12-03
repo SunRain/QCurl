@@ -49,49 +49,14 @@ QFuture<DiagResult> startHostLookup(const QString &target,
     const QFuture<DiagResult> future = state->future();
 
     const int lookupId
-        = QHostInfo::lookupHost(target, state, [state, target, reverse](QHostInfo info) {
-              if (state->isFinished()) {
-                  return;
-              }
-
-              DiagResult result;
-              const bool valid = info.error() == QHostInfo::NoError
-                                 && (!reverse || !info.hostName().isEmpty());
-              result.setSuccess(valid);
-              result.setDetail(reverse ? QStringLiteral("ip") : QStringLiteral("hostname"), target);
-
-              if (!valid) {
-                  result.setSummary(QStringLiteral("%1失败: %2")
-                                        .arg(reverse ? QStringLiteral("反向 DNS 解析")
-                                                     : QStringLiteral("DNS 解析"),
-                                             target));
-                  result.setErrorString(info.errorString().isEmpty()
-                                            ? QStringLiteral("No host name")
-                                            : info.errorString());
-                  state->finish(std::move(result));
-                  return;
-              }
-
-              if (reverse) {
-                  result.setSummary(
-                      QStringLiteral("反向 DNS 解析成功: %1 -> %2").arg(target, info.hostName()));
-                  result.setDetail(QStringLiteral("hostname"), info.hostName());
-              } else {
-                  QStringList ipv4;
-                  QStringList ipv6;
-                  for (const QHostAddress &address : info.addresses()) {
-                      if (address.protocol() == QAbstractSocket::IPv4Protocol) {
-                          ipv4.append(address.toString());
-                      } else if (address.protocol() == QAbstractSocket::IPv6Protocol) {
-                          ipv6.append(address.toString());
-                      }
+        = QHostInfo::lookupHost(target, state, [state, target, reverse](const QHostInfo &info) {
+              if (!state->isFinished()) {
+                  auto result = Internal::dnsLookupResult(target, info, reverse);
+                  if (result.success()) {
+                      result.setDetail(QStringLiteral("resolveDuration"), state->elapsedMs());
                   }
-                  result.setSummary(QStringLiteral("DNS 解析成功: %1").arg(target));
-                  result.setDetail(QStringLiteral("ipv4"), ipv4);
-                  result.setDetail(QStringLiteral("ipv6"), ipv6);
+                  state->finish(std::move(result));
               }
-              result.setDetail(QStringLiteral("resolveDuration"), state->elapsedMs());
-              state->finish(std::move(result));
           });
 
     state->setCancelHandler([lookupId]() { QHostInfo::abortHostLookup(lookupId); });
@@ -99,6 +64,48 @@ QFuture<DiagResult> startHostLookup(const QString &target,
 }
 
 } // namespace
+
+DiagResult Internal::dnsLookupResult(const QString &target, const QHostInfo &info, bool reverse)
+{
+    DiagResult result;
+    result.setDetail(reverse ? QStringLiteral("ip") : QStringLiteral("hostname"), target);
+    const QString name = info.hostName();
+    // Qt 的反向查询在没有名称时也可能成功，并以数字地址作为结果。
+    const bool missingName = reverse && (name.isEmpty() || !QHostAddress(name).isNull());
+    if (info.error() != QHostInfo::NoError || missingName) {
+        result.setSuccess(false);
+        result.setSummary(
+            (reverse ? QStringLiteral("反向 DNS 解析失败: %1") : QStringLiteral("DNS 解析失败: %1"))
+                .arg(target));
+        if (info.error() != QHostInfo::NoError && !info.errorString().isEmpty()) {
+            result.setErrorString(info.errorString());
+        } else {
+            result.setErrorString(reverse ? QStringLiteral("No host name available for IP address")
+                                          : QStringLiteral("No host name"));
+        }
+        return result;
+    }
+
+    result.setSuccess(true);
+    if (reverse) {
+        result.setSummary(QStringLiteral("反向 DNS 解析成功: %1 -> %2").arg(target, name));
+        result.setDetail(QStringLiteral("hostname"), name);
+    } else {
+        QStringList ipv4;
+        QStringList ipv6;
+        for (const QHostAddress &address : info.addresses()) {
+            if (address.protocol() == QAbstractSocket::IPv4Protocol) {
+                ipv4.append(address.toString());
+            } else if (address.protocol() == QAbstractSocket::IPv6Protocol) {
+                ipv6.append(address.toString());
+            }
+        }
+        result.setSummary(QStringLiteral("DNS 解析成功: %1").arg(target));
+        result.setDetail(QStringLiteral("ipv4"), ipv4);
+        result.setDetail(QStringLiteral("ipv6"), ipv6);
+    }
+    return result;
+}
 
 QFuture<DiagResult> QCNetworkDiagnostics::resolveDNS(const QString &hostname,
                                                      const QCNetworkDiagnosticsOptions &options,
@@ -111,6 +118,15 @@ QFuture<DiagResult> QCNetworkDiagnostics::reverseDNS(const QString &ip,
                                                      const QCNetworkDiagnosticsOptions &options,
                                                      QCNetworkCancelToken *cancelToken)
 {
+    QHostAddress address;
+    if (!address.setAddress(ip)) {
+        DiagResult result;
+        result.setSuccess(false);
+        result.setSummary(QStringLiteral("反向 DNS 解析失败: %1").arg(ip));
+        result.setErrorString(QStringLiteral("Invalid IP address"));
+        result.setDetail(QStringLiteral("ip"), ip);
+        return Internal::finishedDiagnosticsFuture(std::move(result));
+    }
     return startHostLookup(ip, options, cancelToken, true);
 }
 
