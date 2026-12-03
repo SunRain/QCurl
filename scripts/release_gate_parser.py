@@ -13,7 +13,7 @@ def add_manifest_arguments(parser: argparse.ArgumentParser) -> None:
         "--stage",
         choices=("remediation", "final"),
         default="remediation",
-        help="manifest stage; final requires a clean candidate and full qualification",
+        help="manifest stage; final requires a clean candidate and full or release qualification",
     )
 
     parser.add_argument(
@@ -29,7 +29,7 @@ def add_manifest_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         action="append",
         default=[],
-        help="authority input; full requires only docs/dev/release/2.2.1-release-contract.md",
+        help="authority input; full/release require only docs/dev/release/2.3.0-release-contract.md",
     )
     parser.add_argument(
         "--snapshot-only",

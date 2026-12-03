@@ -4,18 +4,18 @@
 
 ## 当前版本与消费边界
 
-`v2.2.0` 是本线首版 tag，只有 tag、本地构建与消费验证，没有正式发布资产；**2.2.1 是当前开发候选**。既有 `v2.1.0` / `v2.1.1` / `v2.0.0` tag 保留历史原义。从 2.1 起，同 `major.minor` 的后续 patch 保证全部已发布 Public 组件的源码、受支持 shared ABI、安装消费与公开行为向后兼容，包括 Preview。跨 minor 不保证兼容，须核对迁移并重建；这是自定义政策，不是 SemVer 的 minor 兼容规则。
+**当前版本为 2.3.0，开启 2.3 兼容线。** 本版包含请求、缓存、下载和 WebSocket 修复，升级需按迁移说明调整并重建下游。同 `major.minor` 后续 patch 保护全部已发布 Public 组件，含 Preview。
 
-Linux 2.2 线使用 `SOVERSION 2.2` / `SameMinorVersion`；二进制承诺限于正式支持的 Linux x86_64 GCC/libstdc++ C++17、Release shared、相同 ABI 与功能配置，具体见[版本与兼容政策](docs/dev/release/versioning-and-compatibility.md)。2.2.0 首版使用 snapshot 捕获并自测参考，2.2.1 改用 `current` 与已核对的 v2.2.0 参考比较；在 2.2.1 的 fresh full/final 与独立 verify 完成前不能宣称发布资格通过，首版参考自测也不代表一次实际 patch 升级已验证。
+Linux 两个运行库使用 `SOVERSION 2.3`，包版本匹配采用 `SameMinorVersion`。本次发布执行 release-shared 与 release-static 两树验收，使用 snapshot 捕获并验证首版兼容参考。验证范围和实际交付条件见[发布合同](docs/dev/release/2.3.0-release-contract.md)。
 
 | 逻辑组件 | 消费方式与边界 |
 | --- | --- |
-| Core | `find_package(QCurl 2.2.0 CONFIG REQUIRED)` 默认只导入 `QCurl::QCurl`；异步 HTTP 与公共配置、调度、缓存和传输 API |
+| Core | `find_package(QCurl 2.3.0 CONFIG REQUIRED)` 默认只导入 `QCurl::QCurl`；异步 HTTP 与公共配置、调度、缓存和传输 API |
 | Blocking Extras | 显式 `COMPONENTS BlockingExtras` / `QCurl::BlockingExtras`；同步值结果，实现随 Core 物理库交付 |
 | Other Extras | 显式 `COMPONENTS OtherExtras` / `QCurl::OtherExtras`；Diagnostics、WebSocket 为 Preview，Middleware Extras 为 Stable，均非默认 Core |
 | Test Support | 显式 `COMPONENTS TestSupport` / `QCurl::TestSupport`；仅供开发测试的静态库，不是生产 Runtime |
 
-Preview 是成熟度，Internal 是可见性，不是额外组件；Preview 公共接口也受同线 patch 保护。精确安装面见[公共头边界](docs/dev/architecture/public-header-boundary.md)，发布承诺见[当前正式合同](docs/dev/release/2.2.1-release-contract.md)，从 2.1 升级见[迁移到 2.2](docs/user/migration-2.2.md)。
+Preview 是成熟度，Internal 是可见性，不是额外组件；Preview 公共接口也受同线 patch 保护。精确安装面见[公共头边界](docs/dev/architecture/public-header-boundary.md)，发布承诺见[当前正式合同](docs/dev/release/2.3.0-release-contract.md)，从 2.2 升级见[迁移到 2.3](docs/user/migration-2.3.md)。
 
 ## 依赖
 

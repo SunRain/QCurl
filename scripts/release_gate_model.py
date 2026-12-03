@@ -12,13 +12,14 @@ class GateTier(Enum):
     FAST = "fast"
     STRICT = "strict"
     FULL = "full"
+    RELEASE = "release"
 
     def __str__(self) -> str:
         return self.value
 
     @property
     def rank(self) -> int:
-        """返回从快速到完整检查的包含顺序。"""
+        """返回步骤过滤顺序，release 的步骤集合由独立计划选择。"""
         return tuple(GateTier).index(self)
 
 

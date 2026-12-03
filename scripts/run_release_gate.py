@@ -86,7 +86,7 @@ def _identity_build_dirs(args: argparse.Namespace) -> list[Path]:
 
 
 def _tree_registry(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
-    """返回当前参数对应的五树 registry。"""
+    """返回当前参数显式指定的 producer registry。"""
 
     return tree_registry(args)
 
@@ -214,7 +214,7 @@ def _authority_paths(args: argparse.Namespace, repo_root: Path) -> list[Path]:
         (path if path.is_absolute() else repo_root / path).resolve()
         for path in paths
     ]
-    if args.tier is GateTier.FULL:
+    if args.tier in {GateTier.FULL, GateTier.RELEASE}:
         expected = release_identity.default_authority_paths(repo_root)
         if (
             len(resolved) != len(expected)
@@ -237,7 +237,9 @@ def _authority_paths(args: argparse.Namespace, repo_root: Path) -> list[Path]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "QCurl no-git release gate. Full validates source/package, symbol, "
+            "QCurl no-git release gate. Release validates two OFF producers, "
+            "installed consumers, symbols, reference and documentation. "
+            "Full additionally validates source/package, symbol, "
             "capability, sanitizer, and documentation evidence; ABI compatibility "
             "evidence follows the major.minor patch compatibility policy."
         )
@@ -268,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.scan_metadata:
         return _scan_metadata(repo_root)
-    if args.tier is GateTier.FULL:
+    if args.tier in {GateTier.FULL, GateTier.RELEASE}:
         try:
             _validate_build_capabilities(args)
         except ValueError as exc:

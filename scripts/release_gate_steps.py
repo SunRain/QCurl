@@ -117,11 +117,7 @@ def _static_build_steps(args: argparse.Namespace) -> list[GateStep]:
 
 
 def _static_package_steps(args: argparse.Namespace) -> list[GateStep]:
-    """构造静态链接相关步骤。
-
-    静态链接的 public API 验证已被 shared_public_api 和 full_ctest 覆盖；
-    此处只保留 package evidence（install/consumer/lifecycle），它们确实读取静态构建目录。
-    """
+    """构造绑定静态 OFF producer 的安装、消费者和生命周期步骤。"""
     steps: list[GateStep] = []
     release_static_value = getattr(args, "release_static_build_dir", None)
     if release_static_value is None:
@@ -240,8 +236,6 @@ def _full_test_steps(args: argparse.Namespace) -> list[GateStep]:
 
 def _full_evidence_steps(args: argparse.Namespace) -> list[GateStep]:
     test_gcc = tree_path(args, "test-shared-gcc")
-    release_shared = tree_path(args, "release-shared")
-    doxygen_output = release_shared / "evidence" / "doxygen"
     return [
         _step(
             "capability_matrix_build",
@@ -260,20 +254,27 @@ def _full_evidence_steps(args: argparse.Namespace) -> list[GateStep]:
             ("capability_matrix_report",),
         ),
         _step(
-            "metadata_scan",
-            GateTier.FULL,
-            [args.python, "scripts/run_release_gate.py", "--scan-metadata"],
-            "scan release metadata without a build-dir fallback",
-            "release-shared",
-            (),
-        ),
-        _step(
             "uce_evidence",
             GateTier.FULL,
             [args.python, "scripts/run_uce_gate.py", "--tier", "nightly", "--build-dir", str(test_gcc), "--run-id", "release-gate"],
             "run UCE evidence from the GCC test tree",
             "test-shared-gcc",
             ("uce_report",),
+        ),
+    ] + _documentation_steps(args)
+
+
+def _documentation_steps(args: argparse.Namespace) -> list[GateStep]:
+    """复用 release producer 的元数据和公开文档检查。"""
+    doxygen_output = tree_path(args, "release-shared") / "evidence" / "doxygen"
+    return [
+        _step(
+            "metadata_scan",
+            GateTier.FULL,
+            [args.python, "scripts/run_release_gate.py", "--scan-metadata"],
+            "scan release metadata without a build-dir fallback",
+            "release-shared",
+            (),
         ),
         _step(
             "doxygen_report",
@@ -325,6 +326,14 @@ def build_steps(args: argparse.Namespace) -> list[GateStep]:
         steps.extend(_static_package_steps(args))
         steps.extend(_strict_steps(args))
         return [step for step in steps if step.tier in {GateTier.FAST, GateTier.STRICT}]
+    if tier is GateTier.RELEASE:
+        steps = _shared_steps(args)
+        steps.extend(_static_build_steps(args))
+        steps.extend(_static_package_steps(args))
+        steps.extend(_symbol_steps(args))
+        steps.extend(compatibility_steps(args))
+        steps.extend(_documentation_steps(args))
+        return steps
     steps = _shared_steps(args)
     steps.extend(_static_build_steps(args))
     steps.extend(_static_package_steps(args))

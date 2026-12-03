@@ -40,6 +40,8 @@ def _validate_required_trees(args: argparse.Namespace) -> None:
         raise ValueError(
             "release gate requires explicit tree path: " + ", ".join(missing)
         )
+    if str(args.tier) == "release" and set(registry) != set(required_tree_ids(args.tier)):
+        raise ValueError("release tier accepts only release-shared and release-static trees")
 
 
 def _resolve_common_paths(args: argparse.Namespace, repo_root: Path) -> None:

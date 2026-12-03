@@ -1,8 +1,8 @@
 # ABI 参考与比较操作
 
-从 2.1 起，本页说明已启用的版本线 ABI 工具操作，规范正文在[版本与兼容政策](versioning-and-compatibility.md)，当前资格输入在唯一 [2.2.1 发布合同](2.2.1-release-contract.md)。历史 2.0 的 Deferred 决策保留在[当时合同](2.0.0-hard-break-release-contract.md)，不再作为当前发布入口。
+从 2.1 起，本页说明已启用的版本线 ABI 工具操作，规范正文在[版本与兼容政策](versioning-and-compatibility.md)，当前资格输入在唯一 [2.3.0 发布合同](2.3.0-release-contract.md)。历史 2.0 的 Deferred 决策保留在[当时合同](2.0.0-hard-break-release-contract.md)，不再作为当前发布入口。
 
-完整发布由[发布操作](release-procedure.md)调用同一组工具，不需要手动重复 capture/check。本页的独立命令用于定位参考或兼容检查失败，不能代替五树 full/final。
+完整发布由[发布操作](release-procedure.md)调用同一组工具。2.3.0 采用两树 `release/final`，本页独立命令用于定位参考或兼容检查失败。
 
 ## 1. 准备真实参考
 
@@ -66,7 +66,7 @@ python3 scripts/qcurl_compatibility.py rebuild-source \
   --output-dir "$QCURL_SOURCE_OUTPUT"
 ```
 
-正式 patch 的 check / rebuild-source 均须 `--require-history`，拒绝同候选 round-trip 冒充升级；成功的历史 check 分类为 `PATCH_COMPATIBLE`、`patchCompatibility=true`，source 报告仍明确 `oldBinaryCompatibility=not-evaluated`。release gate 显式提供 first/latest：first 是正式 `vM.m.0`，latest 是同线候选之前最高正式 patch；v2.2.0 首版只执行 capture/round-trip，不使用 first/latest。本次 2.2.1 patch 的 first/latest 都指向已核对的 v2.2.0 参考；相同参考身份核对后去重。输出为 `evidence/compatibility/check-first/report.json`、`check-latest/report.json` 及 ABI 子报告；源码结果另写 `source-first/report.json` / `source-latest/report.json`。缺输入、错线、错 tuple、缺文件、内容替换或当前候选冒充历史均须失败。
+正式 patch 的 check / rebuild-source 均须 `--require-history`。成功的历史 check 分类为 `PATCH_COMPATIBLE`、`patchCompatibility=true`，source 报告仍标注 `oldBinaryCompatibility=not-evaluated`。release gate 显式提供 first/latest，分别指向本线正式首版和候选之前最高正式 patch，相同参考身份核对后去重。2.3.0 首版执行 capture/round-trip。历史比较输出为 `evidence/compatibility/check-first/report.json`、`check-latest/report.json` 及 ABI 子报告，源码结果另写 `source-first/report.json` / `source-latest/report.json`。缺输入、错线、错 tuple、缺文件、内容替换或当前候选冒充历史均须失败。
 
 ## 3. 解释两库 ABI 报告
 
@@ -111,9 +111,9 @@ Other Extras 另执行一次，使用 `--component other-extras`、对应的两�
 | --- | --- |
 | 版本文件 fixture | CMake 的版本匹配规则 |
 | ABI ELF 正负控制 | 工具在已测变化上的区分能力 |
-| 2.2.0 参考自测 | 本首版参考可供后续比较 |
+| 2.3.0 参考自测 | 本首版参考可供后续比较 |
 | 旧源码重建 | 已测源码与安装消费仍可用 |
 | 两库 ABI + 旧二进制 + 行为回归 | 对应参考、tuple、接口和行为的组合证据 |
-| clean C1 full/final + 独立 verify | 当前候选本地发布资格；仍不表示远端发布 |
+| 干净候选 release/final + 独立 verify | 当前候选的两树发布验收结果 |
 
 不能由这些结果外推任意平台、任意开关、降级或混装兼容。历史 v1 ABI 文件保留诊断意义；当前流程不更新固定 v2 baseline，也没有 promotion 发布阶段或旧 CLI alias。

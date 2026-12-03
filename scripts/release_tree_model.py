@@ -98,6 +98,8 @@ def required_tree_ids(tier: GateTier) -> tuple[str, ...]:
         return ("release-shared", "test-shared-gcc")
     if tier is GateTier.FULL:
         return TREE_IDS
+    if tier is GateTier.RELEASE:
+        return ("release-shared", "release-static")
     raise ValueError(f"unsupported release gate tier: {tier}")
 
 

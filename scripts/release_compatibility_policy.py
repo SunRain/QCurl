@@ -44,8 +44,8 @@ def validate_abi_arguments(args: argparse.Namespace, repo: Path) -> None:
             "current ABI mode requires --abi-reference-first and --abi-reference-latest"
         )
     if args.stage == "final":
-        if args.tier is not GateTier.FULL:
-            raise ValueError("final qualification requires --tier full")
+        if args.tier not in {GateTier.FULL, GateTier.RELEASE}:
+            raise ValueError("final qualification requires --tier full or --tier release")
         if mode == "none":
             raise ValueError(
                 "final qualification requires snapshot or current ABI mode"

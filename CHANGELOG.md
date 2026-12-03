@@ -1,9 +1,43 @@
 # QCurl Changelog
 
-记录当前 `2.2.1` patch 候选及历史版本。2.1 / 2.0 / 1.0 条目保留当时合同，不把历史 tag、参考或局部测试结果当作当前发布资格；旧审查证据从[维护者历史索引](docs/dev/archive/README.md)查阅。
+记录 QCurl 当前版本和历史版本。历史说明保留当时的交付与兼容范围，维护资料见[历史索引](docs/dev/archive/README.md)。
 
 <a id="current-release"></a>
-## [2.2.1] - Unreleased
+## [2.3.0] - 2026-12-03
+
+2.3.0 开启新兼容线，包含 `v2.2.1` 之后的 25 个请求、缓存、下载、WebSocket、日志与诊断主题修复。升级须调整受影响调用并重建下游，见[迁移到 2.3](docs/user/migration-2.3.md)。
+
+### 版本与公开接口
+
+- 两运行库采用 `VERSION 2.3.0`、`SOVERSION 2.3`，包使用 `SameMinorVersion`。最低依赖保持 Qt 6.10.3、libcurl 8.14.1、CMake 3.16、GCC 11 / C++17。
+- WebSocket 重连策略四个数值 setter 返回 `UpdateResult`，增加 `[[nodiscard]]` 并移除 `noexcept`。非法输入保留原值，延迟与关闭握手超时限制在 `INT_MAX` 毫秒内。
+- 缓存身份包含正文解码方式，磁盘格式为 v5，旧 v4 条目失效重建。
+
+### 请求、重试和缓存
+
+- 保留原始头字节，允许单字节 Range，在发送前拒绝非法请求字段、代理 host 结构及越界 multi 连接限制。
+- 阻塞流式 POST 对齐缓冲请求的重定向、最终响应头与 cookie 变化。Multipart 副本可并发编码，文件读取失败保留原表单。
+- Cookie 在解绑前持久化，SSL session 共享切换保留 cookie。取消重入和静默终止释放调度槽位。
+- 退避计算复杂度有界，覆盖递减与溢出。用户暂停跨重试保留，恢复中的重入操作继续生效。
+- OnlyCache 未命中直接失败，HEAD 按最终字段失效旧 GET。年龄和 304 新鲜度按本次 HTTP 交换计算。
+- 缓存后端回调可安全销毁相关对象，排队执行与显式执行只启动一次。下载成功前排空正文，续传失败恢复原输出长度。
+
+### WebSocket、日志和诊断
+
+- 撤销失效原生传输借用，统一重连终态并保留等待中的池 lease。致命 multi 驱动错误完成受影响域的清理。
+- 修正发送背压、零进展帧、原生失败、控制帧边界和 UTF-8 处理。接收预算耗尽后排队续读，任务绑定连接代次。
+- 握手复用端点 TLS 策略，连接池维护回调后重新检查连接资格、idle 代次和保活期限。
+- 自定义日志回调异常返回 `CallbackFailed`，队列继续处理后续记录。修正 Ping、Traceroute 和反向 DNS 分类，补齐诊断摘要 URL 脱敏。
+- 公共头说明隐式共享 `noexcept` 写入遇到分配失败时的终止行为。
+
+### 本次验证与交付范围
+
+- 发布验收采用 release-shared 与 release-static 两树，验证实际安装、四组件 consumer、生命周期、shared 动态符号、首版 snapshot 参考和文档。
+- 本次 sanitizer、ASan、UBSan、LSan、TSan 均未运行。完整测试树、libcurl consistency all+ext、HTTP/3 服务端验收与 UCE nightly 不在本次两树执行范围。
+- 真实结果、依赖环境和资产校验随发布材料提供，验收条件见[2.3.0 发布合同](docs/dev/release/2.3.0-release-contract.md)。
+
+<a id="2.2.1-release"></a>
+## [2.2.1]
 
 2.2.1 是 2.2 兼容线首个 patch 候选，只承载诊断档位与日志关联改动。`v2.2.0` 只有 tag、本地构建与消费验证，没有正式发布资产，因此本条目吸收 `v2.2.0` tag 之后的诊断默认输出调整；一旦 2.2.0 或 2.2.1 正式分发，同类默认输出改变须进入下一 minor。**本条目不是 tag、Release 或正式验收通过证明。**
 

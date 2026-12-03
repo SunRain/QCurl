@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
+from typing import cast
 
 if __package__:
     from . import release_identity
@@ -95,7 +96,7 @@ def prepare_artifact_parents(
     for artifact_id in step.required_artifact_ids:
         contract = ARTIFACT_CONTRACTS[artifact_id]
         tree = registry[contract.tree_id]
-        (Path(tree["path"]) / contract.relative_path).parent.mkdir(
+        (Path(cast(Path, tree["path"])) / contract.relative_path).parent.mkdir(
             parents=True,
             exist_ok=True,
         )
@@ -221,11 +222,11 @@ def _verification_inputs(
     recorded_registry = capabilities.get("tree_registry", {})
     current_registry = tree_registry(args)
     if args.stage == "final":
-        if args.tier is not GateTier.FULL or set(current_registry) != set(
-            required_tree_ids(GateTier.FULL)
+        if args.tier not in {GateTier.FULL, GateTier.RELEASE} or set(current_registry) != set(
+            required_tree_ids(args.tier)
         ):
             raise ValueError(
-                "final verification requires --tier full and all five explicit tree paths"
+                "final verification requires the selected release tier and all its explicit tree paths"
             )
         registry = current_registry
     else:
@@ -233,12 +234,12 @@ def _verification_inputs(
     if not isinstance(registry, dict):
         registry = {}
     authority_paths = list(args.authority)
-    if args.tier is GateTier.FULL:
+    if args.tier in {GateTier.FULL, GateTier.RELEASE}:
         expected = release_identity.default_authority_paths(repo_root)
         if len(authority_paths) != len(expected) or set(authority_paths) != set(
             expected
         ):
-            raise ValueError("full verification requires the unique current authority")
+            raise ValueError("release verification requires the unique current authority")
     return registry, authority_paths
 
 
@@ -341,7 +342,7 @@ def execute_gate(
         print("[release_gate] BLOCKED: " + "; ".join(check.reasons), file=sys.stderr)
         return next(
             (
-                int(item["returncode"])
+                cast(int, item["returncode"])
                 for item in gate_results.values()
                 if item["returncode"]
             ),

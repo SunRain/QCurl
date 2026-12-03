@@ -152,7 +152,7 @@ def _prepare_manifest_authority_repo(tmp_path: Path) -> tuple[Path, list[Path]]:
         repo
         / ".helloagents/plans/202609021948_qcurl_overdesign_compat_cleanup_remediation"
     )
-    authority = [repo / "docs/dev/release/2.2.1-release-contract.md"]
+    authority = [repo / "docs/dev/release/2.3.0-release-contract.md"]
     local_files = [
         package / name for name in ("requirements.md", "plan.md", "contract.json", "tasks.md")
     ]
@@ -184,7 +184,7 @@ def _prepare_manifest_authority_repo(tmp_path: Path) -> tuple[Path, list[Path]]:
     exclude = repo / ".git/info/exclude"
     exclude.write_text(
         exclude.read_text(encoding="utf-8")
-        + "\n.helloagents/\ndocs/dev/archive/reviews/\ndocs/dev/release/2.2.1-release-contract.md\n",
+        + "\n.helloagents/\ndocs/dev/archive/reviews/\ndocs/dev/release/2.3.0-release-contract.md\n",
         encoding="utf-8",
     )
     return repo, authority
@@ -202,7 +202,7 @@ def test_default_authority_paths_bind_versioned_release_contract(
     ]
 
     assert relative_paths == [
-        "docs/dev/release/2.2.1-release-contract.md",
+        "docs/dev/release/2.3.0-release-contract.md",
     ]
 
 
@@ -1313,17 +1313,18 @@ def _sanitizer_fixture_report(path: Path, build_dir: Path, repo: Path) -> str:
     })
 
 
-def _full_manifest_fixture(tmp_path: Path, *, repo: Path | None = None, historical: tuple[Path, Path] | None = None):
+def _full_manifest_fixture(
+    tmp_path: Path, *, repo: Path | None = None,
+    historical: tuple[Path, Path] | None = None,
+    tier: run_release_gate.GateTier = run_release_gate.GateTier.FULL,
+):
     repo = _init_identity_repo(tmp_path) if repo is None else repo
-    authority = repo / "docs/dev/release/2.2.1-release-contract.md"
+    authority = repo / "docs/dev/release/2.3.0-release-contract.md"
     authority.parent.mkdir(parents=True)
     authority.write_text("release authority fixture\n", encoding="utf-8")
     trees = {
-        "release-shared": repo / "build" / "release-shared",
-        "release-static": repo / "build" / "release-static",
-        "test-shared-gcc": repo / "build" / "test-shared-gcc",
-        "test-shared-clang": repo / "build" / "test-shared-clang",
-        "asan-ubsan-lsan": repo / "build" / "asan-ubsan-lsan",
+        tree_id: repo / "build" / tree_id
+        for tree_id in release_tree_model.required_tree_ids(tier)
     }
     from tests.release_compatibility_fixture import (
         bind_fixture_identity,
@@ -1337,17 +1338,11 @@ def _full_manifest_fixture(tmp_path: Path, *, repo: Path | None = None, historic
     for tree_id, path in trees.items():
         _write_tree_capability_cache(path, tree_id)
     reference = prepare_snapshot_fixture(repo, trees["release-shared"])
-    argv = ["--abi-mode", "current" if historical else "snapshot", "--authority", str(authority), "--tier", "full", "--stage", "final", "--manifest", str(repo / "artifacts" / "full.json")]
+    argv = ["--abi-mode", "current" if historical else "snapshot", "--authority", str(authority), "--tier", tier.value, "--stage", "final", "--manifest", str(repo / "artifacts" / "full.json")]
     if historical:
         argv.extend(["--abi-reference-first", str(historical[0]), "--abi-reference-latest", str(historical[1])])
-    for tree_id, flag in (
-        ("release-shared", "--release-shared-build-dir"),
-        ("release-static", "--release-static-build-dir"),
-        ("test-shared-gcc", "--test-shared-gcc-build-dir"),
-        ("test-shared-clang", "--test-shared-clang-build-dir"),
-        ("asan-ubsan-lsan", "--asan-ubsan-lsan-build-dir"),
-    ):
-        argv.extend((flag, str(trees[tree_id])))
+    for tree_id, path in trees.items():
+        argv.extend((f"--{tree_id}-build-dir", str(path)))
     args = run_release_gate.build_parser().parse_args(argv)
     run_release_gate._resolve_paths(args, repo)
     steps = run_release_gate._selected_steps(args)
