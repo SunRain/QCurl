@@ -664,6 +664,7 @@ function main() {
       safeJsonlAppend(artifactsStream, {
         ts: new Date().toISOString(),
         event: 'handshake_ok',
+        ...(cfg.tls ? { tlsVersion: socket.getProtocol() } : {}),
         connId,
         case: caseId,
         target: parsed.target,

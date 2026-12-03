@@ -80,6 +80,8 @@ set(QCURL_WEBSOCKET_PREVIEW_SOURCES
     QCWebSocketOptions.cpp
     QCWebSocket.cpp
     private/QCWebSocketLifecycle.cpp
+    private/QCTlsConfiguration.cpp
+    private/QCTlsConfigurationPolicy.cpp
     private/QCWebSocketTeardown.cpp
     private/QCWebSocketFrames.cpp
     private/QCWebSocketFrameAssembler.cpp

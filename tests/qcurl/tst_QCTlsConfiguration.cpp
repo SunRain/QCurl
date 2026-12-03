@@ -195,6 +195,11 @@ void tst_QCTlsConfiguration::unmappedMinimum()
         config.setUnsupportedSecurityPolicy(policy);
         result = applyEndpoint(configuration, easy.handle(), config);
     }
+    if (version == int(QCNetworkTlsVersion::Default)) {
+        QVERIFY(!result.failure);
+        QVERIFY(result.warnings.isEmpty());
+        return;
+    }
     const QString message = QStringLiteral("不支持的 TLS 版本配置（%1）")
                                 .arg(proxy ? QStringLiteral("proxy") : QStringLiteral("ssl"));
     QCOMPARE(result.warnings, warn ? QStringList{message} : QStringList{});

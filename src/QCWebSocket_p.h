@@ -145,17 +145,6 @@ public:
     bool destructionTeardownComplete = false;
 
     // ==================
-    // SSL/TLS 配置（v2.4.1）
-    // ==================
-
-    /// libcurl TLS 字符串选项需要在 easy handle 生命周期内保持有效。
-    QByteArray sslCaInfoUtf8;
-    QByteArray sslCertUtf8;
-    QByteArray sslKeyUtf8;
-    QByteArray sslKeyPasswordUtf8;
-
-    // ==================
-    // ==================
     // 事件驱动收发（v2.4.2）
     // ==================
 

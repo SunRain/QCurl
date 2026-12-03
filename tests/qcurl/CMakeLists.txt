@@ -514,6 +514,11 @@ if(QCURL_WEBSOCKET_SUPPORT)
     )
     target_link_libraries(tst_QCWebSocket PRIVATE ${QCURL_QTTEST_OTHER_EXTRAS_TARGET})
     target_compile_definitions(tst_QCWebSocket PRIVATE QCURL_ENABLE_TEST_HOOKS)
+    add_qcurl_test_with_preflight(tst_QCWebSocketEndpointTls
+        REQUIRE_LOCAL_PORT REQUIRE_NODE SOURCES tst_QCWebSocketEndpointTls.cpp)
+    target_link_libraries(tst_QCWebSocketEndpointTls PRIVATE ${QCURL_QTTEST_OTHER_EXTRAS_TARGET})
+    target_compile_definitions(tst_QCWebSocketEndpointTls PRIVATE QCURL_ENABLE_TEST_HOOKS)
+    set_tests_properties(tst_QCWebSocketEndpointTls PROPERTIES LABELS "env;local_port;node;websocket")
     add_qcurl_test_with_preflight(
         tst_QCWebSocketPool
         REQUIRE_LOCAL_PORT

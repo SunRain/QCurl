@@ -36,6 +36,7 @@ public:
     enum class Mode {
         Ws,
         Wss,
+        WssMaxTls12, ///< 仅限制本地服务进程，供最低 TLS 版本协商测试使用。
     };
 
     /// @brief 本地 server 实现类型。
@@ -72,7 +73,7 @@ public:
         if (m_port == 0) {
             return {};
         }
-        const QString scheme = (m_mode == Mode::Wss) ? QStringLiteral("wss") : QStringLiteral("ws");
+        const QString scheme = (m_mode == Mode::Ws) ? QStringLiteral("ws") : QStringLiteral("wss");
         return QStringLiteral("%1://localhost:%2").arg(scheme).arg(m_port);
     }
 
@@ -100,7 +101,7 @@ public:
     }
 
     /// @brief 启动指定模式和实现类型的本地 server。
-    /// @param mode `ws` 或 `wss`。
+    /// @param mode 明文 WS、WSS 或最高支持 TLS 1.2 的 WSS。
     /// @param kind 选择 evidence server（默认）或 fragment echo。
     /// @return 启动并就绪返回 `true`，否则返回 `false` 并设置 skipReason()。
     bool start(Mode mode, ServerKind kind = ServerKind::Evidence)
@@ -138,7 +139,10 @@ public:
         }
 
         QStringList args{scriptPath, QStringLiteral("--port"), QStringLiteral("0")};
-        if (m_mode == Mode::Wss) {
+        if (m_mode == Mode::WssMaxTls12) {
+            args.prepend(QStringLiteral("--tls-max-v1.2"));
+        }
+        if (m_mode != Mode::Ws) {
             const QString certPath =
                 testAssetPath(QStringLiteral("tests/qcurl/testdata/http2/localhost.crt"));
             const QString keyPath =

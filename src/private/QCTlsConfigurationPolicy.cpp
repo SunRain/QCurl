@@ -12,7 +12,7 @@ std::optional<long> curlMinimumVersion(QCNetworkTlsVersion version)
 {
     switch (version) {
         case QCNetworkTlsVersion::Default:
-            return std::nullopt;
+            return static_cast<long>(CURL_SSLVERSION_DEFAULT);
         case QCNetworkTlsVersion::Tls1_0:
             return static_cast<long>(CURL_SSLVERSION_TLSv1);
         case QCNetworkTlsVersion::Tls1_1:

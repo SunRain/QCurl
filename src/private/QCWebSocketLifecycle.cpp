@@ -4,6 +4,7 @@
 
 #include "QCCurlMultiManager.h"
 #include "QCCurlOptionAdapter_p.h"
+#include "QCTlsConfiguration_p.h"
 #include "QCWebSocketCurlOptions_p.h"
 #include "private/QCCurlRequiredOptionAdapter_p.h"
 
@@ -16,15 +17,6 @@ namespace {
 
 namespace CurlOptions = Internal::CurlOptions;
 namespace WsCurl      = Internal::WebSocketCurlOptions;
-
-bool applyStringOption(CURL *curl,
-                       QCWebSocketPrivate *d,
-                       CurlOptions::Option option,
-                       const QByteArray &value)
-{
-    const char *data = value.isEmpty() ? nullptr : value.constData();
-    return WsCurl::apply(CurlOptions::setString(curl, option.id, data), d, option.name);
-}
 
 bool configureBaseOptions(CURL *curl, QCWebSocketPrivate *d)
 {
@@ -49,47 +41,26 @@ bool configureBaseOptions(CURL *curl, QCWebSocketPrivate *d)
                          QCURL_CURL_OPTION(CURLOPT_CONNECTTIMEOUT_MS).name);
 }
 
-void loadTlsStrings(QCWebSocketPrivate *d, const QCNetworkSslConfig &config)
-{
-    d->sslCaInfoUtf8      = config.caCertPath().toUtf8();
-    d->sslCertUtf8        = config.clientCertPath().toUtf8();
-    d->sslKeyUtf8         = config.clientKeyPath().toUtf8();
-    d->sslKeyPasswordUtf8 = config.clientKeyPassword().toUtf8();
-}
-
-bool applyTlsStrings(CURL *curl, QCWebSocketPrivate *d)
-{
-    return applyStringOption(curl, d, QCURL_CURL_OPTION(CURLOPT_CAINFO), d->sslCaInfoUtf8)
-           && applyStringOption(curl, d, QCURL_CURL_OPTION(CURLOPT_SSLCERT), d->sslCertUtf8)
-           && applyStringOption(curl, d, QCURL_CURL_OPTION(CURLOPT_SSLKEY), d->sslKeyUtf8)
-           && applyStringOption(curl,
-                                d,
-                                QCURL_CURL_OPTION(CURLOPT_KEYPASSWD),
-                                d->sslKeyPasswordUtf8);
-}
-
 bool configureTlsOptions(CURL *curl, QCWebSocketPrivate *d)
 {
     if (d->url.scheme() != QStringLiteral("wss")) {
-        d->sslCaInfoUtf8.clear();
-        d->sslCertUtf8.clear();
-        d->sslKeyUtf8.clear();
-        d->sslKeyPasswordUtf8.clear();
-        return applyTlsStrings(curl, d);
+        return true;
     }
-
-    const QCNetworkSslConfig config = d->options.sslConfig();
-    if (!WsCurl::apply(CurlOptions::setSslVerifyPeer(curl, config.verifyPeer()),
-                       d,
-                       QCURL_CURL_OPTION(CURLOPT_SSL_VERIFYPEER).name)
-        || !WsCurl::apply(CurlOptions::setSslVerifyHost(curl, config.verifyHost()),
-                          d,
-                          QCURL_CURL_OPTION(CURLOPT_SSL_VERIFYHOST).name)) {
+    const auto config = d->options.sslConfig();
+    const Internal::RequestEndpointTlsPolicy endpoint{config.verifyPeer(),
+                                                      config.verifyHost(),
+                                                      config.caCertPath()};
+    // libcurl copies these string options into the easy handle during setup.
+    Internal::QCTlsConfiguration tls;
+    const auto result = tls.applyEndpoint(curl, endpoint, config);
+    for (const auto &warning : result.warnings) {
+        qWarning().noquote() << warning;
+    }
+    if (result.failure) {
+        d->errorString = result.failure->message;
         return false;
     }
-
-    loadTlsStrings(d, config);
-    return applyTlsStrings(curl, d);
+    return true;
 }
 
 bool configureOpen(CURL *curl, QCWebSocketPrivate *d)
@@ -100,7 +71,8 @@ bool configureOpen(CURL *curl, QCWebSocketPrivate *d)
 bool isSslError(CURLcode code)
 {
     return code == CURLE_SSL_CONNECT_ERROR || code == CURLE_PEER_FAILED_VERIFICATION
-           || code == CURLE_SSL_CERTPROBLEM || code == CURLE_SSL_CIPHER || code == CURLE_SSL_CACERT;
+           || code == CURLE_SSL_CERTPROBLEM || code == CURLE_SSL_CIPHER
+           || code == CURLE_SSL_PINNEDPUBKEYNOTMATCH;
 }
 
 Internal::SignalEmissionResult reportSslError(CURL *curl,
