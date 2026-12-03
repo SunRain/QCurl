@@ -182,10 +182,21 @@ QCNetworkLogResult writeRecord(const LoggerRecord &record)
     const QString formatted                = formatRecord(record);
     const QCNetworkLogResult consoleResult = writeRecordToConsole(record, formatted);
     const QCNetworkLogResult fileResult    = writeRecordToFile(record, formatted);
+    QCNetworkLogResult callbackResult;
     if (record.output.callback) {
-        record.output.callback(record.entry);
+        try {
+            record.output.callback(record.entry);
+        } catch (...) {
+            callbackResult
+                = QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::CallbackFailed,
+                                                 QStringLiteral(
+                                                     "Custom log callback threw an exception"));
+        }
     }
-    return consoleResult.isSuccess() ? fileResult : consoleResult;
+    if (!consoleResult.isSuccess()) {
+        return consoleResult;
+    }
+    return fileResult.isSuccess() ? callbackResult : fileResult;
 }
 
 } // namespace

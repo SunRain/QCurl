@@ -61,6 +61,8 @@ public:
      *
      * 回调由串行输出器在不持有 logger 状态锁时调用，可以同步重入本 logger。
      * 重入产生的日志会在当前记录完成后继续输出，避免递归执行外部代码。
+     * 回调异常返回 CallbackFailed 并继续处理队列，诊断文本不包含异常内容。
+     * 同条记录已有输出失败时保留该错误分类。
      */
     void setCustomCallback(std::function<void(const NetworkLogEntry &)> callback);
 
@@ -82,7 +84,7 @@ public:
     /**
      * @brief 记录一条结构化日志。
      * @param entry 要记录的日志值。
-     * @return 当前 entry 的过滤、成功或文件输出失败结果。
+     * @return 当前 entry 的过滤、排队、成功、输出失败或回调失败结果。
      *
      * entry 在接受后先写入有界内存记录，再按调用时配置快照串行执行 console、文件和
      * callback。函数不在 logger 状态锁内执行文件 I/O、Qt logging 或用户 callback。

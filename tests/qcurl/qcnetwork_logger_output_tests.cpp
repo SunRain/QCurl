@@ -30,6 +30,8 @@
 #include <QtTest>
 
 #include <atomic>
+#include <future>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -94,6 +96,41 @@ void reentrantQtMessageHandler(QtMsgType type,
 /**
  * @brief 验证 logger Core contract、默认实现与 manager wiring。
  */
+
+void TestQCNetworkLogger::testCallbackExceptionDoesNotStopWriter()
+{
+    if (!isReentrancyProbeChild("callback-exception")) {
+        verifyReentrancyProbeCompletes("callback-exception",
+                                       "testCallbackExceptionDoesNotStopWriter");
+        return;
+    }
+    QCNetworkDefaultLogger logger;
+    logger.enableConsoleOutput(false);
+    QStringList messages;
+    std::future<QCNetworkLogResult> crossThread;
+    logger.setCustomCallback([&](const NetworkLogEntry &entry) {
+        messages.append(entry.message());
+        if (entry.message() == "first") {
+            static_cast<void>(logger.log(NetworkLogLevel::Info, "test", "nested"));
+            crossThread = std::async(std::launch::async, [&] {
+                return logger.log(NetworkLogLevel::Info, "test", "cross-thread");
+            });
+            throw std::runtime_error("private exception detail");
+        }
+    });
+    const auto first = logger.log(NetworkLogLevel::Info, "test", "first");
+    QCOMPARE(first.status(), QCNetworkLogResult::Status::CallbackFailed);
+    QVERIFY(!first.error().contains("private"));
+    QVERIFY(crossThread.get().isSuccess());
+    QVERIFY(logger.log(NetworkLogLevel::Info, "test", "after").isSuccess());
+    QCOMPARE(messages, QStringList({"first", "nested", "cross-thread", "after"}));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QVERIFY(logger.enableFileOutput(directory.path()).isSuccess());
+    logger.setCustomCallback([](const NetworkLogEntry &) { throw 7; });
+    const auto failed = logger.log(NetworkLogLevel::Info, "test", "file-and-callback");
+    QCOMPARE(failed.status(), QCNetworkLogResult::Status::OpenFailed);
+}
 
 void TestQCNetworkLogger::testDefaultLoggerReportsBackupRemovalFailure()
 {

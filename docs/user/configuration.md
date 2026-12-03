@@ -139,6 +139,7 @@ manager.setLogger(logger);
 
 `implementation` 是非 owning 借用，只能在至少一个同控制块 handle 存活期间使用。文件输出配置和
 日志写入均返回 `[[nodiscard]] QCNetworkLogResult`，调用方必须检查失败或显式声明丢弃。
+自定义回调抛出的异常返回 `CallbackFailed`，队列继续处理后续记录。同条记录已有输出错误时保留该分类，诊断使用固定文本。
 
 内建 Qt 日志、request 调试输出、logger 与 trace 默认隐藏整个 query（`?[REDACTED]`）。
 若已确认初始 query 不含凭据，可对单个 request 显式设置 Full，查看路由/分页等参数：

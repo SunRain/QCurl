@@ -117,6 +117,7 @@ public:
         RemoveFailed,    ///< 轮转时无法删除当前或目标备份文件。
         RenameFailed,    ///< 轮转时无法重命名日志或备份文件。
         WriteFailed,     ///< 写入或 flush 日志文件失败。
+        CallbackFailed,  ///< 自定义日志回调抛出异常，队列继续处理后续记录。
     };
 
     /// 构造成功结果。
