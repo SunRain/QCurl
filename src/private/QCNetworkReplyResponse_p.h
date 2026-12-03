@@ -37,7 +37,8 @@ public:
     void resetForAttempt();
     /// 提交 completion 或回放的权威 status，后续头解析不得覆盖，包括 status=0。
     void commitStatus(int status);
-    void applyReplayHeaders(const QMap<QByteArray, QByteArray> &headers,
+    void applyReplayHeaders(int status,
+                            const QMap<QByteArray, QByteArray> &headers,
                             const std::optional<QByteArray> &rawHeaders);
     void applyResponseHeaders(int status, const QByteArray &headers);
     /// 按回放检查点追加或替换消费数据；候选内容替换，但不重新开启收集资格。

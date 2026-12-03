@@ -146,19 +146,22 @@ bool QCReplyResponse::rangeAlreadyComplete(qint64 existingSize) const
     return ok && total >= 0 && total == existingSize;
 }
 
-void QCReplyResponse::applyReplayHeaders(const QMap<QByteArray, QByteArray> &headers,
+void QCReplyResponse::applyReplayHeaders(int status,
+                                         const QMap<QByteArray, QByteArray> &headers,
                                          const std::optional<QByteArray> &rawHeaders)
 {
     if (rawHeaders) {
-        m_headerData = *rawHeaders;
+        applyResponseHeaders(status, *rawHeaders);
         return;
     }
+    QByteArray data;
     for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
-        m_headerData.append(it.key());
-        m_headerData.append(": ");
-        m_headerData.append(it.value());
-        m_headerData.append('\n');
+        data.append(it.key());
+        data.append(": ");
+        data.append(it.value());
+        data.append('\n');
     }
+    applyResponseHeaders(status, data);
 }
 
 void QCReplyResponse::applyResponseHeaders(int status, const QByteArray &headers)

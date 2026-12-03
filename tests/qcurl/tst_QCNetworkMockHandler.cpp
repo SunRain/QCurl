@@ -25,6 +25,21 @@
 
 using namespace QCurl;
 
+namespace {
+
+[[nodiscard]] auto restoreMockChaosOnExit()
+{
+    return qScopeGuard([previous = qgetenv("QCURL_TEST_MOCK_CHAOS")] {
+        if (previous.isNull()) {
+            qunsetenv("QCURL_TEST_MOCK_CHAOS");
+        } else {
+            qputenv("QCURL_TEST_MOCK_CHAOS", previous);
+        }
+    });
+}
+
+} // namespace
+
 /**
  * @brief MockHandler 单元测试
  *
@@ -49,6 +64,9 @@ private Q_SLOTS:
     void testMockError();
     void testMockHandlerIntegration();
     void testSequenceConsumption();
+    void appendedSequenceBecomesNext();
+    void readyReadHasResponseMetadata_data();
+    void readyReadHasResponseMetadata();
     void testGlobalDelayApplied();
     void testRequestCapture();
     void testRetryAfterMetadata_data();
@@ -68,10 +86,9 @@ private:
 void TestQCNetworkMockHandler::testStaleResumeDoesNotResumeRetry()
 {
     using namespace std::chrono_literals;
-    const auto previous = qgetenv("QCURL_TEST_MOCK_CHAOS");
-    const auto restore  = qScopeGuard([&] { qputenv("QCURL_TEST_MOCK_CHAOS", previous); });
-    qputenv("QCURL_TEST_MOCK_CHAOS",
-            "action=pause_recv;action_point=before_finish;resume_delay_ms=1000");
+    const auto restore = restoreMockChaosOnExit();
+    QVERIFY(qputenv("QCURL_TEST_MOCK_CHAOS",
+                    "action=pause_recv;action_point=before_finish;resume_delay_ms=1000"));
     TestSupport::setMockHandler(*m_manager, &m_mockHandler);
     const QUrl url(QStringLiteral("http://mock.invalid/stale-resume"));
     m_mockHandler.enqueueResponse(HttpMethod::Get, url, {}, 503);
@@ -101,6 +118,110 @@ void TestQCNetworkMockHandler::testStaleResumeDoesNotResumeRetry()
     reply->cancel();
     QTRY_COMPARE(done.size(), 1);
     QVERIFY(!reply->isReceiveIdleTimeout());
+}
+
+void TestQCNetworkMockHandler::appendedSequenceBecomesNext()
+{
+    TestSupport::setMockHandler(*m_manager, &m_mockHandler);
+    const QUrl url("http://mock.invalid/append");
+    m_mockHandler.enqueueResponse(HttpMethod::Get, url, "A");
+    const QList<QByteArray> expected{"A", "A", "B", "B", "C"};
+    for (int i = 0; i < expected.size(); ++i) {
+        if (i == 2)
+            m_mockHandler.enqueueResponse(HttpMethod::Get, url, "B");
+        if (i == 4)
+            m_mockHandler.mockResponse(HttpMethod::Get, url, "C");
+        auto *reply = m_manager->get(QCNetworkRequest(url));
+        QSignalSpy done(reply, &QCNetworkReply::finished);
+        QVERIFY(done.wait(2000));
+        QCOMPARE(reply->readAll().value(), expected[i]);
+        reply->deleteLater();
+    }
+}
+
+void TestQCNetworkMockHandler::readyReadHasResponseMetadata_data()
+{
+    QTest::addColumn<bool>("chaos");
+    QTest::addColumn<bool>("cancel");
+    QTest::addColumn<bool>("rawHeaders");
+    for (const bool rawHeaders : {false, true}) {
+        const QByteArray suffix = rawHeaders ? "-raw-headers" : "-header-map";
+        QTest::newRow(("ordinary-finish" + suffix).constData()) << false << false << rawHeaders;
+        QTest::newRow(("ordinary-cancel" + suffix).constData()) << false << true << rawHeaders;
+        QTest::newRow(("chaos-finish" + suffix).constData()) << true << false << rawHeaders;
+        QTest::newRow(("chaos-cancel" + suffix).constData()) << true << true << rawHeaders;
+    }
+}
+
+void TestQCNetworkMockHandler::readyReadHasResponseMetadata()
+{
+    QFETCH(bool, chaos);
+    QFETCH(bool, cancel);
+    QFETCH(bool, rawHeaders);
+    const auto restore = restoreMockChaosOnExit();
+    QVERIFY(qputenv("QCURL_TEST_MOCK_CHAOS",
+                    chaos
+                        ? QByteArrayLiteral("seed=7;max_chunk_bytes=1;chunk_delay_ms=1;action=none")
+                        : QByteArrayLiteral("0")));
+    TestSupport::setMockHandler(*m_manager, &m_mockHandler);
+    const QUrl url(QStringLiteral("http://mock.invalid/headers"));
+    const QByteArray payload("partial");
+    const QByteArray headerData("HTTP/1.1 100 Continue\r\nX-Mock: interim\r\n\r\n"
+                                "HTTP/1.1 206 Partial Content\r\nx-MoCk: yes\r\n\r\n");
+    if (rawHeaders) {
+        m_mockHandler.mockResponse(HttpMethod::Get, url, payload, 206, {}, headerData);
+    } else {
+        m_mockHandler.mockResponse(HttpMethod::Get, url, payload, 206, {{"X-Mock", "yes"}});
+    }
+    auto *reply = m_manager->get(QCNetworkRequest(url));
+    qsizetype ready           = 0;
+    int readyAfterFinished    = 0;
+    int progressAfterFinished = 0;
+    int firstStatus           = 0;
+    QByteArray firstHeader;
+    QByteArray received;
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QSignalSpy progress(reply, &QCNetworkReply::downloadProgress);
+    QObject context;
+    connect(reply, &QCNetworkReply::readyRead, &context, [&] {
+        if (!done.isEmpty()) {
+            ++readyAfterFinished;
+        }
+        if (++ready == 1) {
+            firstStatus = reply->httpStatusCode();
+            firstHeader = reply->rawHeader("X-Mock");
+        }
+        received += reply->readAll().value_or(QByteArray());
+        if (cancel && ready == 1) {
+            reply->cancel();
+        }
+    });
+    connect(reply, &QCNetworkReply::downloadProgress, &context, [&] {
+        if (!done.isEmpty()) {
+            ++progressAfterFinished;
+        }
+    });
+    QVERIFY(done.wait(2000));
+    if (cancel) {
+        QTest::qWait(30);
+    }
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(firstStatus, 206);
+    QCOMPARE(firstHeader, QByteArray("yes"));
+    QCOMPARE(ready, chaos && !cancel ? payload.size() : 1);
+    QCOMPARE(readyAfterFinished, 0);
+    QCOMPARE(progressAfterFinished, 0);
+    QCOMPARE(received, chaos && cancel ? payload.first(1) : payload);
+    QCOMPARE(reply->state(), cancel ? ReplyState::Cancelled : ReplyState::Finished);
+    QCOMPARE(reply->httpStatusCode(), 206);
+    QCOMPARE(reply->rawHeader("X-Mock"), QByteArray("yes"));
+    if (chaos && !cancel) {
+        QCOMPARE(progress.size(), payload.size());
+        QCOMPARE(progress.last().at(0).toLongLong(), qint64(payload.size()));
+        QCOMPARE(progress.last().at(1).toLongLong(), qint64(payload.size()));
+    } else if (cancel) {
+        QCOMPARE(progress.size(), 0);
+    }
 }
 
 void TestQCNetworkMockHandler::initTestCase() {}

@@ -71,7 +71,7 @@ SignalEmissionResult applyMockPayload(const QPointer<QCNetworkReply> &reply,
 {
     resetReplyForRetry(replyPrivate, false);
     auto &response = replyPrivate->transferState->response;
-    response.applyReplayHeaders(mockData.headers, mockData.rawHeaderData);
+    response.applyReplayHeaders(mockData.statusCode, mockData.headers, mockData.rawHeaderData);
     if (!mockData.headers.isEmpty()
         || (mockData.rawHeaderData && !mockData.rawHeaderData->isEmpty())
         || !mockData.response.isEmpty()) {
@@ -97,7 +97,6 @@ void finishMockAttempt(const QPointer<QCNetworkReply> &reply,
         return;
     }
     replyPrivate->transferState->receiveIdle.stop();
-    replyPrivate->transferState->response.commitStatus(mockData.statusCode);
     const bool expired = replyPrivate->transferState->receiveIdle.expired();
     const auto info = lifecycle.classifyMockResult(mockData.isError || expired,
                                                    expired ? NetworkError::ConnectionTimeout

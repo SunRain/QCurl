@@ -199,7 +199,7 @@ bool QCNetworkMockHandler::consumeMock(HttpMethod method,
     // 序列耗尽后复用最后一条，便于测试重复请求的稳定回放。
     const int index = std::min(seq.cursor, lastIndex);
     out             = seq.items.at(index);
-    if (seq.cursor < lastIndex) {
+    if (seq.cursor <= lastIndex) {
         seq.cursor += 1;
     }
     return true;

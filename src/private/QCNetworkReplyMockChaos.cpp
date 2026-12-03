@@ -189,6 +189,16 @@ void applyActionSetting(MockChaosConfig *config, const QByteArray &key, const QB
     return chunks;
 }
 
+[[nodiscard]] bool isCurrentReplay(const MockChaosReplayState &state)
+{
+    if (!state.reply || !state.replyPrivate) {
+        return false;
+    }
+    const auto &transfer = *state.replyPrivate->transferState;
+    return !transfer.lifecycle.isTerminal() && !transfer.receiveIdle.expired()
+           && transfer.receiveIdle.generation() == state.generation;
+}
+
 void scheduleReplayStep(const std::shared_ptr<MockChaosReplayState> &state, int delayMs);
 
 [[nodiscard]] bool triggerAction(const std::shared_ptr<MockChaosReplayState> &state,
@@ -208,7 +218,8 @@ void scheduleReplayStep(const std::shared_ptr<MockChaosReplayState> &state, int 
 
     state->replyPrivate->transferState->flow.pauseReplay(PauseMode::Recv);
     state->replyPrivate->transferState->receiveIdle.setReceivePaused(true);
-    if (state->replyPrivate->setState(ReplyState::Paused) == SignalEmissionResult::Destroyed) {
+    if (state->replyPrivate->setState(ReplyState::Paused) == SignalEmissionResult::Destroyed
+        || !isCurrentReplay(*state)) {
         return true;
     }
     if (reply->state() == ReplyState::Paused && state->config.resumeDelayMs > 0) {
@@ -239,7 +250,8 @@ void initializeReplay(const std::shared_ptr<MockChaosReplayState> &state)
     }
     resetReplyForRetry(state->replyPrivate, false);
     state->replyPrivate->transferState->lifecycle.beginReplay(state->totalBytes);
-    state->replyPrivate->transferState->response.applyReplayHeaders(state->mockData.headers,
+    state->replyPrivate->transferState->response.applyReplayHeaders(state->mockData.statusCode,
+                                                                    state->mockData.headers,
                                                                     state->mockData.rawHeaderData);
     if (!state->mockData.headers.isEmpty()
         || (state->mockData.rawHeaderData && !state->mockData.rawHeaderData->isEmpty())) {
@@ -262,9 +274,11 @@ SignalEmissionResult emitNextChunk(const std::shared_ptr<MockChaosReplayState> &
     state->replyPrivate->transferState->response.appendBody(chunk);
     state->replyPrivate->transferState->lifecycle.observeBodyChunk(chunk.size());
     const QPointer<QCNetworkReply> observer = state->reply;
-    if (emitReplySignal(observer, [](QCNetworkReply *reply) { Q_EMIT reply->readyRead(); })
-        == SignalEmissionResult::Destroyed) {
-        return SignalEmissionResult::Destroyed;
+    const auto emission = emitReplySignal(observer,
+                                          [](QCNetworkReply *reply) { Q_EMIT reply->readyRead(); });
+    // readyRead 槽可同步结束请求或开始新 attempt；存活并不代表本轮仍可发布进度。
+    if (emission == SignalEmissionResult::Destroyed || !isCurrentReplay(*state)) {
+        return emission;
     }
     const qint64 bytesDownloaded = state->replyPrivate->transferState->lifecycle.bytesDownloaded();
     const qint64 downloadTotal   = state->replyPrivate->transferState->lifecycle.downloadTotal();
@@ -280,7 +294,6 @@ void finishReplay(const std::shared_ptr<MockChaosReplayState> &state)
         return;
     }
     state->replyPrivate->transferState->receiveIdle.stop();
-    state->replyPrivate->transferState->response.commitStatus(state->mockData.statusCode);
     const auto info = lifecycle.classifyMockResult(
         state->mockData.isError || state->replyPrivate->transferState->receiveIdle.expired(),
         state->replyPrivate->transferState->receiveIdle.expired() ? NetworkError::ConnectionTimeout
@@ -308,18 +321,10 @@ void finishReplay(const std::shared_ptr<MockChaosReplayState> &state)
 
 void runReplayStep(const std::shared_ptr<MockChaosReplayState> &state)
 {
-    if (!state || !state->reply || !state->replyPrivate) {
+    if (!state || !isCurrentReplay(*state)) {
         return;
     }
-    const auto &idle = state->replyPrivate->transferState->receiveIdle;
-    if (idle.expired() || idle.generation() != state->generation) {
-        return;
-    }
-    const ReplyState current = state->replyPrivate->transferState->lifecycle.state();
-    if (state->replyPrivate->transferState->lifecycle.isTerminal()) {
-        return;
-    }
-    if (current == ReplyState::Paused) {
+    if (state->replyPrivate->transferState->lifecycle.state() == ReplyState::Paused) {
         scheduleReplayStep(state, 1);
         return;
     }
@@ -333,7 +338,7 @@ void runReplayStep(const std::shared_ptr<MockChaosReplayState> &state)
         return;
     }
 
-    if (emitNextChunk(state) == SignalEmissionResult::Destroyed) {
+    if (emitNextChunk(state) == SignalEmissionResult::Destroyed || !isCurrentReplay(*state)) {
         return;
     }
     if (state->nextChunkIndex == 1 && triggerAction(state, MockChaosActionPoint::AfterFirstChunk)) {
@@ -357,7 +362,7 @@ void runReplayStep(const std::shared_ptr<MockChaosReplayState> &state)
 
 void scheduleReplayStep(const std::shared_ptr<MockChaosReplayState> &state, int delayMs)
 {
-    if (!state || !state->reply) {
+    if (!state || !isCurrentReplay(*state)) {
         return;
     }
     QTimer::singleShot(qMax(0, delayMs), state->reply.data(), [state]() { runReplayStep(state); });
