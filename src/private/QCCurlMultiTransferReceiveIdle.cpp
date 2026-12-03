@@ -8,7 +8,7 @@ namespace QCurl {
 bool QCCurlMultiTransferRecord::bindPrerequisiteCallback(QString *errorMessage)
 {
     const bool receiveIdle = m_transferState->receiveIdle.enabled();
-    if (!receiveIdle
+    if (!receiveIdle && !m_transferState->response.needsExchangeTiming()
         && !m_transferState->flow.userPaused()) {
         return true;
     }
@@ -49,6 +49,7 @@ int QCCurlMultiTransferRecord::prerequisiteCallback(void *userdata, char *, char
     if (!Internal::applyReplyPauseBeforeRequest(state.data(), record->handle())) {
         return CURL_PREREQFUNC_ABORT;
     }
+    state->response.beginExchange();
     state->receiveIdle.beginRequest(record->handle());
     state->receiveIdle.setReceivePaused((state->flow.desiredMask() & CURLPAUSE_RECV) != 0);
     return CURL_PREREQFUNC_OK;

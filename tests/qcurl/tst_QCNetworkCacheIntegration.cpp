@@ -448,6 +448,12 @@ private Q_SLOTS:
     void testEmptyRawRefererSeparatesVariants();
     void testHeadUsesFinalResponseFields_data();
     void testHeadUsesFinalResponseFields();
+    void testRevalidatedAgeSurvivesDiskReopen_data();
+    void testRevalidatedAgeSurvivesDiskReopen();
+    void cacheTimingStopsAtFinalHeaders_data();
+    void cacheTimingStopsAtFinalHeaders();
+    void cachePrerequisiteFailure_data();
+    void cachePrerequisiteFailure();
 
 private:
     QCNetworkAccessManager *m_manager = nullptr;
@@ -1913,11 +1919,195 @@ void TestQCNetworkCacheIntegration::testHeadUsesFinalResponseFields()
     }
 }
 
+void TestQCNetworkCacheIntegration::testRevalidatedAgeSurvivesDiskReopen_data()
+{
+    QTest::addColumn<QByteArray>("age");
+    QTest::addColumn<int>("retryDelayMs");
+    QTest::newRow("omitted") << QByteArray() << -1;
+    QTest::newRow("zero") << QByteArray("0") << -1;
+    QTest::newRow("positive") << QByteArray("17") << -1;
+    QTest::newRow("retry-no-backoff") << QByteArray("0") << 0;
+    QTest::newRow("retry-with-backoff") << QByteArray("0") << 2500;
+}
 
+void TestQCNetworkCacheIntegration::testRevalidatedAgeSurvivesDiskReopen()
+{
+    QFETCH(QByteArray, age);
+    QFETCH(int, retryDelayMs);
+    Internal::setRetryJitterFractionForTest(1.0);
+    const auto resetJitter = qScopeGuard(
+        [] { Internal::setRetryJitterFractionForTest(std::nullopt); });
+    const int freshnessSeconds = retryDelayMs >= 0 ? 2 : 60;
+    const auto initial = HttpScriptServer::response(200,
+                                                    "abc",
+                                                    "Cache-Control: max-age="
+                                                        + QByteArray::number(freshnessSeconds)
+                                                        + "\r\nETag: \"v1\"\r\nAge: 120\r\n");
+    const QByteArray ageField = age.isEmpty() ? QByteArray() : "Age: " + age + "\r\n";
+    auto validation           = HttpScriptServer::response(304, {}, ageField);
+    validation.stampDate      = true;
+    QList<HttpScriptServer::Response> responses{initial};
+    if (retryDelayMs >= 0) {
+        responses.append(HttpScriptServer::response(503, {}));
+    }
+    responses.append(validation);
+    HttpScriptServer server(responses);
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    request.setRetryPolicy(
+        TestSupport::makeRetryPolicyOrFail(1, std::chrono::milliseconds(qMax(0, retryDelayMs))));
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    {
+        QCNetworkDiskCache disk;
+        disk.setCacheDirectory(dir.path());
+        m_manager->setCache(&disk);
+        for (int i = 1; i <= 2; ++i) {
+            auto *reply = m_manager->get(request);
+            QVERIFY(waitForFinished(reply));
+            QCOMPARE(reply->error(), NetworkError::NoError);
+            QCOMPARE(reply->httpStatusCode(), 200);
+            QCOMPARE(reply->readAll().value(), QByteArray("abc"));
+            QCOMPARE(server.requests().size(), i == 1 ? 1 : responses.size());
+            if (i == 2) {
+                bool ok                   = false;
+                const auto revalidatedAge = reply->rawHeader("Age").toLongLong(&ok);
+                const auto entry          = disk.lookup(requestKeyFor(request),
+                                                        QCNetworkCacheReadMode::AllowStale);
+                const auto meta           = entry.metadata();
+                const auto requestTimes   = server.requestTimes();
+                const auto actualBackoff  = retryDelayMs >= 0
+                                                ? requestTimes.last() - requestTimes.at(1)
+                                                : 0;
+                const auto exchangeMs     = meta.requestTime().msecsTo(meta.responseTime());
+                qInfo() << "validation date" << server.responseDates().last() << "wire Age"
+                        << revalidatedAge << "stored Age" << meta.correctedInitialAgeSeconds()
+                        << "backoff ms" << actualBackoff << "exchange ms" << exchangeMs
+                        << "reply elapsed ms" << reply->durationMs();
+                QVERIFY(ok && revalidatedAge >= age.toLongLong()
+                        && revalidatedAge < age.toLongLong() + 2);
+                QVERIFY(exchangeMs >= 0 && exchangeMs < 1500);
+                if (retryDelayMs > 0) {
+                    QVERIFY(actualBackoff >= retryDelayMs - 200);
+                    QVERIFY(reply->durationMs() >= retryDelayMs - 200);
+                }
+            }
+        }
+        QVERIFY(server.requests().last().toLower().contains("\r\nif-none-match: \"v1\"\r\n"));
+    }
+    QCNetworkDiskCache reopened;
+    reopened.setCacheDirectory(dir.path());
+    m_manager->setCache(&reopened);
+    const auto entry = reopened.lookup(requestKeyFor(request), QCNetworkCacheReadMode::AllowStale);
+    QVERIFY(entry.hit());
+    const auto meta       = entry.metadata();
+    const auto originDate = Internal::parseHttpDate(server.responseDates().last());
+    const qint64 expected = qMax(originDate.secsTo(meta.responseTime()),
+                                 age.toLongLong() + meta.requestTime().secsTo(meta.responseTime()));
+    QCOMPARE(meta.correctedInitialAgeSeconds(), expected);
+    QCOMPARE(meta.responseTime().secsTo(meta.expirationDate()), freshnessSeconds - expected);
+    QVERIFY(reopened.lookup(requestKeyFor(request), QCNetworkCacheReadMode::FreshOnly).hit());
+    auto *cached = m_manager->get(request);
+    QVERIFY(waitForFinished(cached));
+    QCOMPARE(cached->error(), NetworkError::NoError);
+    QCOMPARE(cached->readAll().value(), QByteArray("abc"));
+    QCOMPARE(server.requests().size(), responses.size());
+}
 
+void TestQCNetworkCacheIntegration::cacheTimingStopsAtFinalHeaders_data()
+{
+    QTest::addColumn<bool>("head");
+    QTest::addColumn<bool>("redirect");
+    QTest::newRow("get-slow-body") << false << false;
+    QTest::newRow("head-after-redirect") << true << true;
+}
 
+void TestQCNetworkCacheIntegration::cacheTimingStopsAtFinalHeaders()
+{
+    QFETCH(bool, head);
+    QFETCH(bool, redirect);
+    auto final = HttpScriptServer::response(200,
+                                            head ? QByteArray() : QByteArray("abc"),
+                                            "Cache-Control: max-age=60\r\nETag: \"v1\"\r\n");
+    final.headers.prepend("HTTP/1.1 103 Early Hints\r\nX-Early: yes\r\n\r\n");
+    final.stampDate    = true;
+    final.bodyDelayMs  = head ? 0 : 2200;
+    auto redirected    = HttpScriptServer::response(302, {}, "Location: /final\r\n");
+    redirected.delayMs = 2200;
+    HttpScriptServer server(redirect ? QList<HttpScriptServer::Response>{redirected, final}
+                                     : QList<HttpScriptServer::Response>{final});
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(QCNetworkCachePolicy::PreferNetwork);
+    const auto key = requestKeyFor(request);
+    if (head) {
+        auto metadata = Internal::buildCacheMetadata(key,
+                                                     200,
+                                                     {{"ETag", "\"v1\""},
+                                                      {"Cache-Control", "max-age=60"},
+                                                      {"Content-Length", "0"}});
+        m_cache->insert(key, "abc", metadata);
+    }
+    auto *reply = head ? m_manager->head(request) : m_manager->get(request);
+    QVERIFY(waitForFinished(reply));
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    const auto entry = m_cache->lookup(key, QCNetworkCacheReadMode::FreshOnly);
+    QVERIFY(entry.hit());
+    QCOMPARE(entry.body(), QByteArray("abc"));
+    const auto meta       = entry.metadata();
+    const auto exchangeMs = meta.requestTime().msecsTo(meta.responseTime());
+    const auto residentMs = meta.responseTime().msecsTo(QDateTime::currentDateTimeUtc());
+    qInfo() << "cache header timing" << "head" << head << "redirect" << redirect << "exchange ms"
+            << exchangeMs << "resident ms" << residentMs << "reply elapsed ms"
+            << reply->durationMs();
+    QVERIFY(exchangeMs >= 0 && exchangeMs < 1500);
+    QVERIFY(reply->durationMs() >= 2100);
+    QCOMPARE(server.requests().size(), redirect ? 2 : 1);
+    if (!head) {
+        QVERIFY(residentMs >= 2100);
+        QVERIFY(meta.currentAgeSeconds() >= 2);
+        QCOMPARE(reply->readAll().value(), QByteArray("abc"));
+    } else {
+        QVERIFY(residentMs < 1500);
+    }
+}
 
+void TestQCNetworkCacheIntegration::cachePrerequisiteFailure_data()
+{
+    QTest::addColumn<QByteArray>("option");
+    QTest::addColumn<bool>("head");
+    QTest::newRow("get-function") << QByteArray("CURLOPT_PREREQFUNCTION") << false;
+    QTest::newRow("head-data") << QByteArray("CURLOPT_PREREQDATA") << true;
+}
 
+void TestQCNetworkCacheIntegration::cachePrerequisiteFailure()
+{
+    QFETCH(QByteArray, option);
+    QFETCH(bool, head);
+    HttpScriptServer server({HttpScriptServer::response(200, "abc")});
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    const auto previous = qgetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
+    const auto restore  = qScopeGuard(
+        [previous] { qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", previous); });
+    qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", option);
+    QCNetworkRequest request(server.url());
+    auto *reply = head ? m_manager->head(request) : m_manager->get(request);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2000);
+    QVERIFY(reply->error() != NetworkError::NoError);
+    QVERIFY(reply->errorString().contains(QStringLiteral("PREREQ")));
+    QCOMPARE(server.requests().size(), 0);
+    QCOMPARE(server.connectionCount(), 0);
+    QVERIFY(!m_cache->lookup(requestKeyFor(request), QCNetworkCacheReadMode::AllowStale).hit());
+    qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", previous);
+    auto *control = m_manager->get(request);
+    QVERIFY(waitForFinished(control));
+    QCOMPARE(control->error(), NetworkError::NoError);
+    QCOMPARE(control->readAll().value(), QByteArray("abc"));
+}
 
 QTEST_MAIN(TestQCNetworkCacheIntegration)
 #include "tst_QCNetworkCacheIntegration.moc"

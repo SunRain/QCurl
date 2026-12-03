@@ -83,6 +83,8 @@ public:
         }
     }
 
+    [[nodiscard]] const QList<RawHeaderPair> &rawHeaders() const { return m_headers; }
+
     [[nodiscard]] QList<QByteArray> values(QByteArrayView wantedName) const
     {
         QList<QByteArray> result;
@@ -187,8 +189,9 @@ private:
     if (dateValues.size() > 1 || ageValues.size() > 1) {
         return std::numeric_limits<qint64>::max();
     }
-    const QDateTime date = dateValues.isEmpty() ? QDateTime()
-                                                : parseHttpDate(dateValues.constFirst());
+    const QDateTime date = dateValues.isEmpty()
+                               ? QDateTime()
+                               : parseHttpDate(dateValues.constFirst(), responseTime);
     if (!dateValues.isEmpty() && !date.isValid()) {
         return std::numeric_limits<qint64>::max();
     }
@@ -223,17 +226,43 @@ private:
     if (expiresValues.size() != 1 || dateValues.size() > 1) {
         return responseTime;
     }
-    const QDateTime expires = parseHttpDate(expiresValues.constFirst());
+    const QDateTime expires = parseHttpDate(expiresValues.constFirst(), responseTime);
     if (!expires.isValid()) {
         return responseTime;
     }
-    const QDateTime date  = dateValues.isEmpty() ? QDateTime()
-                                                 : parseHttpDate(dateValues.constFirst());
+    const QDateTime date  = dateValues.isEmpty()
+                                ? QDateTime()
+                                : parseHttpDate(dateValues.constFirst(), responseTime);
     const qint64 lifetime = date.isValid() ? qMax<qint64>(0, date.secsTo(expires))
                                            : qMax<qint64>(0, responseTime.secsTo(expires));
     return correctedInitialAge >= lifetime
                ? responseTime
                : saturatedDateAddSecs(responseTime, lifetime - correctedInitialAge);
+}
+
+[[nodiscard]] QCNetworkCacheMetadata buildMetadata(const QCNetworkCacheRequestKey &key,
+                                                   int statusCode,
+                                                   const ResponseHeaderIndex &representation,
+                                                   const ResponseHeaderIndex &exchange,
+                                                   qint64 responseDelayMs,
+                                                   const QDateTime &responseTime)
+{
+    const qint64 boundedDelay   = qMax<qint64>(0, responseDelayMs);
+    const QDateTime requestTime = boundedDelay > responseTime.toMSecsSinceEpoch()
+                                      ? QDateTime::fromMSecsSinceEpoch(0, QTimeZone::UTC)
+                                      : responseTime.addMSecs(-boundedDelay);
+    const qint64 initialAge     = correctedInitialAgeSeconds(exchange, requestTime, responseTime);
+    const auto &headers         = representation.rawHeaders();
+    QCNetworkCacheMetadata metadata;
+    metadata.setUrl(key.normalizedUrl());
+    metadata.setRawHeaders(headers);
+    metadata.setStatusCode(statusCode);
+    metadata.setVaryHeaderNames(QCNetworkCache::varyHeaderNames(headers));
+    metadata.setRequestTime(requestTime);
+    metadata.setResponseTime(responseTime);
+    metadata.setCorrectedInitialAgeSeconds(initialAge);
+    metadata.setExpirationDate(cacheExpirationDate(representation, responseTime, initialAge));
+    return metadata;
 }
 
 [[nodiscard]] QByteArray configuredAcceptEncoding(const QCNetworkRequest &request)
@@ -317,31 +346,35 @@ QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
     return key;
 }
 
-QCNetworkCacheMetadata buildCacheMetadata(
-    const QCNetworkCacheRequestKey &key,
-    int statusCode,
-    const QList<RawHeaderPair> &rawResponseHeaders,
-    qint64 responseDelayMs)
+QCNetworkCacheMetadata buildCacheMetadata(const QCNetworkCacheRequestKey &key,
+                                          int statusCode,
+                                          const QList<RawHeaderPair> &rawResponseHeaders,
+                                          qint64 responseDelayMs,
+                                          const QDateTime &responseTime)
 {
-    const QDateTime responseTime = QDateTime::currentDateTimeUtc();
-    const qint64 boundedDelay    = qMax<qint64>(0, responseDelayMs);
-    const QDateTime requestTime  = boundedDelay > responseTime.toMSecsSinceEpoch()
-                                       ? QDateTime::fromMSecsSinceEpoch(0,
-                                                                        QTimeZone(QByteArrayLiteral(
-                                                                            "UTC")))
-                                       : responseTime.addMSecs(-boundedDelay);
-    const ResponseHeaderIndex responseHeaders(rawResponseHeaders);
-    const qint64 initialAge = correctedInitialAgeSeconds(responseHeaders, requestTime, responseTime);
-    QCNetworkCacheMetadata metadata;
-    metadata.setUrl(key.normalizedUrl());
-    metadata.setRawHeaders(rawResponseHeaders);
-    metadata.setStatusCode(statusCode);
-    metadata.setVaryHeaderNames(QCNetworkCache::varyHeaderNames(rawResponseHeaders));
-    metadata.setRequestTime(requestTime);
-    metadata.setResponseTime(responseTime);
-    metadata.setCorrectedInitialAgeSeconds(initialAge);
-    metadata.setExpirationDate(cacheExpirationDate(responseHeaders, responseTime, initialAge));
-    return metadata;
+    const ResponseHeaderIndex response(rawResponseHeaders);
+    return buildMetadata(key, statusCode, response, response, responseDelayMs, responseTime);
+}
+
+QCNetworkCacheMetadata buildRevalidatedCacheMetadata(const QCNetworkCacheRequestKey &key,
+                                                     const QCNetworkCacheMetadata &cached,
+                                                     const QList<RawHeaderPair> &validationHeaders,
+                                                     qint64 responseDelayMs,
+                                                     const QDateTime &responseTime)
+{
+    const ResponseHeaderIndex validation(validationHeaders);
+    auto merged = mergeRevalidatedRawHeaders(cached.rawHeaders(), validationHeaders);
+    if (validation.values("age").isEmpty()) {
+        merged.removeIf([](const RawHeaderPair &header) {
+            return QByteArrayView(header.first).compare("Age", Qt::CaseInsensitive) == 0;
+        });
+    }
+    return buildMetadata(key,
+                         cached.statusCode(),
+                         ResponseHeaderIndex(merged),
+                         validation,
+                         responseDelayMs,
+                         responseTime);
 }
 
 bool responseHeadersAreCacheable(const QList<RawHeaderPair> &rawResponseHeaders)
@@ -373,9 +406,8 @@ QCNetworkRequest requestWithCacheValidators(const QCNetworkRequest &request,
     return conditioned;
 }
 
-QList<RawHeaderPair> mergeRevalidatedRawHeaders(
-    const QList<RawHeaderPair> &cachedHeaders,
-    const QList<RawHeaderPair> &validationHeaders)
+QList<RawHeaderPair> mergeRevalidatedRawHeaders(const QList<RawHeaderPair> &cachedHeaders,
+                                                const QList<RawHeaderPair> &validationHeaders)
 {
     QSet<QByteArray> replacementNames;
     for (const auto &[name, value] : validationHeaders) {

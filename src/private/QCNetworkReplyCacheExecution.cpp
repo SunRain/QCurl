@@ -4,8 +4,10 @@
  */
 
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkCachePolicy.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkReply_p.h"
+#include "private/QCNetworkCacheIntegration_p.h"
 #include "private/QCNetworkReplyCache_p.h"
 #include "private/QCNetworkReplyExecution_p.h"
 
@@ -43,6 +45,12 @@ void Internal::QCNetworkReplyExecution::prepareCacheCollection(QCNetworkReply *r
                                                 managerUsesCookies(manager),
                                                 manager ? manager->cache() : nullptr);
     d->transferState->response.beginCacheCollection(limit);
+    const bool collectTiming = manager && manager->cache()
+                               && (d->httpMethod == HttpMethod::Get
+                                   || d->httpMethod == HttpMethod::Head)
+                               && d->request.cachePolicy() != QCNetworkCachePolicy::OnlyNetwork
+                               && !requestForbidsCacheStorage(d->request);
+    d->transferState->response.collectExchangeTiming(collectTiming);
 }
 
 bool Internal::QCNetworkReplyExecution::completeFromCache(QCNetworkReply *reply,
@@ -89,7 +97,7 @@ Internal::SignalEmissionResult Internal::QCNetworkReplyExecution::restoreRevalid
     const auto replay = d->cache.revalidate(d->httpMethod,
                                             holder->response.status(),
                                             holder->response.rawHeaders(),
-                                            holder->lifecycle.durationMs());
+                                            holder->response.exchangeTiming());
     if (!replay) {
         return SignalEmissionResult::Alive;
     }
@@ -111,12 +119,15 @@ void Internal::QCNetworkReplyExecution::storeCacheResponse(QCNetworkReply *reply
     auto *manager        = qobject_cast<QCNetworkAccessManager *>(reply->parent());
     const auto holder    = d->transferState;
     const auto &response = holder->response;
+    if (!response.needsExchangeTiming() && !response.exchangeTiming()) {
+        return; // 纯缓存回放没有新的交换事实，不重复写回。
+    }
     const ReplyCacheStoreFacts facts{holder->lifecycle.error(),
                                      response.status(),
                                      response.rawHeaders(),
                                      response.cacheCandidateComplete(),
                                      response.cacheCandidate(),
-                                     holder->lifecycle.durationMs()};
+                                     response.exchangeTiming()};
     d->cache.store(d->request,
                    d->httpMethod,
                    managerUsesCookies(manager),
@@ -138,6 +149,7 @@ bool QCNetworkReply::loadFromCache(bool ignoreExpiry)
         return false;
     }
     d->transferState->lifecycle.acceptCachedResult();
+    d->transferState->response.collectExchangeTiming(false);
     d->transferState->response.applyResponseHeaders(replay->status, replay->rawHeaders);
     d->transferState->response.applyCachedBody(*replay->body, false);
 

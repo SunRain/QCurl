@@ -28,7 +28,16 @@ namespace QCurl::Internal {
 buildCacheMetadata(const QCNetworkCacheRequestKey &key,
                    int statusCode,
                    const QList<RawHeaderPair> &rawResponseHeaders,
-                   qint64 responseDelayMs = 0);
+                   qint64 responseDelayMs        = 0,
+                   const QDateTime &responseTime = QDateTime::currentDateTimeUtc());
+
+/// 304 更新表示字段，但年龄仅取本次验证交换。
+[[nodiscard]] Q_DECL_HIDDEN QCNetworkCacheMetadata
+buildRevalidatedCacheMetadata(const QCNetworkCacheRequestKey &key,
+                              const QCNetworkCacheMetadata &cached,
+                              const QList<RawHeaderPair> &validationHeaders,
+                              qint64 responseDelayMs,
+                              const QDateTime &responseTime = QDateTime::currentDateTimeUtc());
 
 /// ordered raw response headers 是 cache admission 的唯一输入事实。
 [[nodiscard]] Q_DECL_HIDDEN bool responseHeadersAreCacheable(
@@ -40,8 +49,7 @@ buildCacheMetadata(const QCNetworkCacheRequestKey &key,
                                                           const QCNetworkCacheMetadata &metadata);
 
 [[nodiscard]] QList<RawHeaderPair> mergeRevalidatedRawHeaders(
-    const QList<RawHeaderPair> &cachedHeaders,
-    const QList<RawHeaderPair> &validationHeaders);
+    const QList<RawHeaderPair> &cachedHeaders, const QList<RawHeaderPair> &validationHeaders);
 
 } // namespace QCurl::Internal
 

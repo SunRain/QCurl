@@ -10,6 +10,8 @@
 #include "qbytedata_p.h"
 
 #include <QByteArrayView>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QMap>
 
 #include <chrono>
@@ -17,6 +19,13 @@
 #include <optional>
 
 namespace QCurl::Internal {
+
+/** @brief 最终响应头到达时刻及从本次请求发送前起算的单调延迟。 */
+struct ReplyResponseTiming
+{
+    QDateTime responseTime;
+    qint64 responseDelayMs = 0;
+};
 
 /**
  * @brief 统一持有当前 attempt 的响应和已交付事实。
@@ -27,6 +36,11 @@ class Q_DECL_HIDDEN QCReplyResponse
 {
 public:
     void appendHeaders(QByteArrayView bytes);
+    /// 仅缓存网络请求收集交换时序，CONNECT 头早于 beginExchange。
+    void collectExchangeTiming(bool enabled);
+    void beginExchange();
+    [[nodiscard]] bool needsExchangeTiming() const { return m_collectTiming; }
+    [[nodiscard]] std::optional<ReplyResponseTiming> exchangeTiming() const { return m_timing; }
     void parseHeaders();
     void appendBody(QByteArrayView bytes);
     /// 消费现有数据并记录非空交付，不触碰独立的缓存候选。
@@ -60,6 +74,12 @@ public:
     [[nodiscard]] std::optional<std::chrono::milliseconds> retryAfterDelay(std::time_t now) const;
 
 private:
+    void observeHeaderTiming(QByteArrayView bytes);
+    bool m_collectTiming    = false;
+    bool m_headerBlockOpen  = false;
+    int m_headerBlockStatus = 0;
+    QElapsedTimer m_exchangeClock;
+    std::optional<ReplyResponseTiming> m_timing;
     QCByteDataBuffer m_bodyBuffer;
     QByteArray m_cacheBody;
     qint64 m_cacheLimit = -1;

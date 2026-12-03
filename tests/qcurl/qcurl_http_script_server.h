@@ -1,6 +1,8 @@
 #ifndef QCURL_HTTP_SCRIPT_SERVER_H
 #define QCURL_HTTP_SCRIPT_SERVER_H
 
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QSharedPointer>
 #include <QTcpServer>
@@ -20,6 +22,8 @@ public:
         QByteArray body;
         qint64 generatedBytes = 0;
         int delayMs           = 0;
+        bool stampDate        = false;
+        int bodyDelayMs       = 0;
     };
 
     explicit HttpScriptServer(QList<Response> responses, QObject *parent = nullptr)
@@ -39,6 +43,8 @@ public:
         return QUrl(QStringLiteral("http://127.0.0.1:%1/resource").arg(m_server.serverPort()));
     }
     QList<QByteArray> requests() const { return m_requests; }
+    QList<qint64> requestTimes() const { return m_requestTimes; }
+    QList<QByteArray> responseDates() const { return m_responseDates; }
     int connectionCount() const { return m_connectionCount; }
     int peakRequests() const { return m_peakRequests; }
     int activeRequests() const { return m_activeRequests; }
@@ -84,6 +90,7 @@ private:
             }
             disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
             m_requests.append(*buffer);
+            m_requestTimes.append(m_clock.elapsed());
             ++m_activeRequests;
             m_peakRequests = qMax(m_peakRequests, m_activeRequests);
             connect(socket, &QTcpSocket::disconnected, this, [this]() { --m_activeRequests; });
@@ -93,7 +100,7 @@ private:
             }
             const auto index     = qMin(m_requests.size() - 1, m_responses.size() - 1);
             const Response reply = m_responses.at(index);
-            QTimer::singleShot(reply.delayMs, socket, [this, socket, reply]() {
+            QTimer::singleShot(reply.delayMs, Qt::PreciseTimer, socket, [this, socket, reply]() {
                 sendResponse(socket, reply);
             });
         });
@@ -101,7 +108,26 @@ private:
 
     void sendResponse(QTcpSocket *socket, const Response &reply)
     {
-        socket->write(reply.headers);
+        QByteArray headers = reply.headers;
+        const auto date    = QDateTime::currentDateTimeUtc()
+                                 .toString(QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"))
+                                 .toLatin1();
+        m_responseDates.append(date);
+        if (reply.stampDate) {
+            headers.replace("\r\nConnection:", "\r\nDate: " + date + "\r\nConnection:");
+        }
+        socket->write(headers);
+        if (reply.bodyDelayMs > 0) {
+            QTimer::singleShot(reply.bodyDelayMs, Qt::PreciseTimer, socket, [socket, reply] {
+                sendBody(socket, reply);
+            });
+        } else {
+            sendBody(socket, reply);
+        }
+    }
+
+    static void sendBody(QTcpSocket *socket, const Response &reply)
+    {
         socket->write(reply.body);
         auto remaining = QSharedPointer<qint64>::create(reply.generatedBytes);
         connect(socket, &QTcpSocket::bytesWritten, socket, [socket, remaining](qint64) {
@@ -125,12 +151,19 @@ private:
         }
     }
 
+    QElapsedTimer m_clock = [] {
+        QElapsedTimer timer;
+        timer.start();
+        return timer;
+    }();
+    QList<qint64> m_requestTimes;
+    QList<QByteArray> m_responseDates;
     QTcpServer m_server;
     QList<Response> m_responses;
     QList<QByteArray> m_requests;
     int m_connectionCount = 0;
-    int m_activeRequests = 0;
-    int m_peakRequests   = 0;
+    int m_activeRequests  = 0;
+    int m_peakRequests    = 0;
 };
 
 #endif

@@ -229,6 +229,13 @@ private Q_SLOTS:
     void testConflictingOrInvalidDateAgeIsNotCacheable();
     void testAgeInt64MaxUsesSaturatedFreshnessArithmetic();
     void testExpiresHeader();
+    void testHttpDateFormats_data();
+    void testHttpDateFormats();
+    void testRfc850CenturyWindow();
+    void testHttpDateRejectsInvalid_data();
+    void testHttpDateRejectsInvalid();
+    void testRevalidatedAgeUsesValidationExchange_data();
+    void testRevalidatedAgeUsesValidationExchange();
 
 private:
     QTemporaryDir m_tempDir;
@@ -1367,12 +1374,121 @@ void TestQCNetworkCache::testExpiresHeader()
     QVERIFY(qAbs(diff) < 5); // 允许 5 秒误差
 }
 
+void TestQCNetworkCache::testHttpDateFormats_data()
+{
+    QTest::addColumn<QByteArray>("date");
+    QTest::addColumn<QByteArray>("expires");
+    QTest::newRow("IMF-fixdate") << QByteArray("Sun, 06 Nov 1994 08:49:37 GMT")
+                                 << QByteArray("Sun, 06 Nov 1994 08:50:37 GMT");
+    QTest::newRow("RFC850") << QByteArray("Sunday, 06-Nov-94 08:49:37 GMT")
+                            << QByteArray("Sunday, 06-Nov-94 08:50:37 GMT");
+    QTest::newRow("asctime") << QByteArray("Sun Nov  6 08:49:37 1994")
+                             << QByteArray("Sun Nov  6 08:50:37 1994");
+}
 
+void TestQCNetworkCache::testHttpDateFormats()
+{
+    QFETCH(QByteArray, date);
+    QFETCH(QByteArray, expires);
+    const auto previousLocale = QLocale();
+    const auto restoreLocale  = qScopeGuard(
+        [previousLocale]() { QLocale::setDefault(previousLocale); });
+    QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+    const auto received = QDateTime::fromString(QStringLiteral("1994-11-06T08:49:37Z"), Qt::ISODate);
+    QCOMPARE(Internal::parseHttpDate(date, received), received);
+    QCOMPARE(Internal::parseHttpDate(date, received).timeSpec(), Qt::UTC);
+    const QList<RawHeaderPair> headers{{"Date", date}, {"Expires", expires}};
+    QVERIFY(QCNetworkCache::isCacheable(headers));
+    const auto meta = Internal::buildCacheMetadata(requestKeyFor(QUrl("http://example.test/")),
+                                                   200,
+                                                   headers,
+                                                   0,
+                                                   received);
+    QCOMPARE(meta.correctedInitialAgeSeconds(), qint64(0));
+    QCOMPARE(meta.expirationDate(), received.addSecs(60));
+}
 
+void TestQCNetworkCache::testRfc850CenturyWindow()
+{
+    const auto now = QDateTime::fromString(QStringLiteral("2026-11-06T08:49:37Z"), Qt::ISODate);
+    QCOMPARE(Internal::parseHttpDate("Friday, 06-Nov-76 08:49:37 GMT", now), now.addYears(50));
+    QCOMPARE(Internal::parseHttpDate("Friday, 06-Nov-76 08:49:38 GMT", now),
+             now.addYears(-50).addSecs(1));
+    const auto lateCentury = now.addYears(73);
+    QCOMPARE(Internal::parseHttpDate("Saturday, 06-Nov-00 08:49:37 GMT", lateCentury).date(),
+             QDate(2100, 11, 6));
+    QVERIFY(!Internal::parseHttpDate("Sunday, 31-Feb-94 08:49:37 GMT", now).isValid());
+}
 
+void TestQCNetworkCache::testHttpDateRejectsInvalid_data()
+{
+    QTest::addColumn<QByteArray>("date");
+    QTest::newRow("invalid-day") << QByteArray("Sun, 31 Nov 1994 08:49:37 GMT");
+    QTest::newRow("invalid-month") << QByteArray("Sun, 06 Xyz 1994 08:49:37 GMT");
+    QTest::newRow("RFC850-invalid-time") << QByteArray("Sunday, 06-Nov-94 25:49:37 GMT");
+    QTest::newRow("RFC850-invalid-weekday") << QByteArray("Sundog, 06-Nov-94 08:49:37 GMT");
+    QTest::newRow("asctime-invalid-day") << QByteArray("Sun Nov 32 08:49:37 1994");
+    QTest::newRow("empty") << QByteArray();
+}
 
+void TestQCNetworkCache::testHttpDateRejectsInvalid()
+{
+    QFETCH(QByteArray, date);
+    QVERIFY(!Internal::parseHttpDate(date).isValid());
+    QVERIFY(!QCNetworkCache::isCacheable({{"Date", date}}));
+    QVERIFY(!QCNetworkCache::isCacheable({{"Expires", date}}));
+}
 
+void TestQCNetworkCache::testRevalidatedAgeUsesValidationExchange_data()
+{
+    QTest::addColumn<QByteArray>("age");
+    QTest::addColumn<QByteArray>("date");
+    QTest::addColumn<qint64>("expectedAge");
+    const QByteArray currentDate("Fri, 06 Nov 2026 08:49:37 GMT");
+    QTest::newRow("omitted") << QByteArray() << currentDate << qint64(2);
+    QTest::newRow("zero") << QByteArray("0") << currentDate << qint64(2);
+    QTest::newRow("positive") << QByteArray("17") << currentDate << qint64(19);
+    QTest::newRow("apparent-age") << QByteArray("17") << QByteArray("Fri, 06 Nov 2026 08:49:15 GMT")
+                                  << qint64(22);
+    QTest::newRow("no-Date-no-Age") << QByteArray() << QByteArray() << qint64(2);
+}
 
+void TestQCNetworkCache::testRevalidatedAgeUsesValidationExchange()
+{
+    QFETCH(QByteArray, age);
+    QFETCH(QByteArray, date);
+    QFETCH(qint64, expectedAge);
+    const auto time = QDateTime::fromString(QStringLiteral("2026-11-06T08:49:37Z"), Qt::ISODate);
+    const auto key  = requestKeyFor(QUrl("http://example.test/revalidate-age"));
+    const QList<RawHeaderPair> oldHeaders{{"Date", "Sun, 06 Nov 1994 08:49:37 GMT"},
+                                          {"Age", "120"},
+                                          {"Cache-Control", "max-age=60"},
+                                          {"ETag", "\"v1\""}};
+    const auto old = Internal::buildCacheMetadata(key, 200, oldHeaders, 0, time.addSecs(-10));
+    QList<RawHeaderPair> validationHeaders;
+    if (!date.isEmpty()) {
+        validationHeaders.append({"Date", date});
+    }
+    if (!age.isEmpty()) {
+        validationHeaders.append({"aGe", age});
+    }
+    const auto meta = Internal::buildRevalidatedCacheMetadata(key,
+                                                              old,
+                                                              validationHeaders,
+                                                              2000,
+                                                              time);
+    QCOMPARE(meta.correctedInitialAgeSeconds(), expectedAge);
+    QCOMPARE(meta.responseTime(), time);
+    QCOMPARE(meta.requestTime(), time.addSecs(-2));
+    QCOMPARE(meta.responseTime().secsTo(meta.expirationDate()), 60 - expectedAge);
+    QCOMPARE(meta.headers().value("etag"), QByteArray("\"v1\""));
+    QCOMPARE(meta.headers().value("age"), age);
+    auto resident       = meta;
+    const auto storedAt = QDateTime::currentDateTimeUtc().addSecs(-9);
+    resident.setResponseTime(storedAt);
+    QVERIFY(resident.currentAgeSeconds() >= expectedAge + 9);
+    QCOMPARE(resident.correctedInitialAgeSeconds(), expectedAge);
+}
 
 QTEST_MAIN(TestQCNetworkCache)
 #include "tst_QCNetworkCache.moc"

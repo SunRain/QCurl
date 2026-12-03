@@ -43,6 +43,7 @@ void QCReplyResponse::releaseCacheCandidate()
 
 void QCReplyResponse::resetForAttempt()
 {
+    collectExchangeTiming(false);
     m_bodyBuffer.clear();
     releaseCacheCandidate();
     m_headerData.clear();

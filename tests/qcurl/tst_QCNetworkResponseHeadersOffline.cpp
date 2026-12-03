@@ -35,6 +35,7 @@ private Q_SLOTS:
     void retryAfterParsing_data();
     void retryAfterParsing();
     void retryAfterHttpDateUsesQueryClock();
+    void exchangeTimingUsesFinalBlock();
 
 private:
     Q_DISABLE_COPY_MOVE(TestQCNetworkResponseHeadersOffline)
@@ -177,6 +178,40 @@ void TestQCNetworkResponseHeadersOffline::retryAfterHttpDateUsesQueryClock()
     QCOMPARE(response.retryAfterDelay(kDate - 1)->count(), 1000);
     QCOMPARE(response.retryAfterDelay(kDate)->count(), 0);
     QCOMPARE(response.retryAfterDelay(kDate + 1)->count(), 0);
+}
+
+void TestQCNetworkResponseHeadersOffline::exchangeTimingUsesFinalBlock()
+{
+    Internal::QCReplyResponse response;
+    response.collectExchangeTiming(true);
+    response.appendHeaders("HTTP/1.1 200 Connection established\r\n");
+    response.appendHeaders("\r\n");
+    QVERIFY(!response.exchangeTiming());
+    response.beginExchange();
+    response.appendHeaders("HTTP/1.1 103 Early Hints\r\n");
+    response.appendHeaders("\r\n");
+    QVERIFY(!response.exchangeTiming());
+    const auto before = QDateTime::currentDateTimeUtc();
+    response.appendHeaders("HTTP/1.1 200 OK\r\n");
+    QVERIFY(!response.exchangeTiming());
+    response.appendHeaders("\r\n");
+    QVERIFY(response.exchangeTiming());
+    const auto timing = *response.exchangeTiming();
+    QVERIFY(timing.responseTime >= before);
+    QVERIFY(timing.responseTime <= QDateTime::currentDateTimeUtc());
+    QVERIFY(timing.responseDelayMs >= 0);
+    response.appendHeaders("X-Trailer: trailer\r\n");
+    response.appendHeaders("\r\n");
+    QCOMPARE(response.exchangeTiming()->responseTime, timing.responseTime);
+    QCOMPARE(response.exchangeTiming()->responseDelayMs, timing.responseDelayMs);
+    response.beginExchange();
+    QVERIFY(!response.exchangeTiming());
+    response.appendHeaders("HTTP/1.1 304 Not Modified\r\n");
+    response.appendHeaders("\r\n");
+    QVERIFY(response.exchangeTiming());
+    response.resetForAttempt();
+    QVERIFY(!response.exchangeTiming());
+    QVERIFY(!response.needsExchangeTiming());
 }
 
 QTEST_MAIN(TestQCNetworkResponseHeadersOffline)

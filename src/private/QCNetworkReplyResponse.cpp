@@ -86,8 +86,45 @@ QList<RawHeaderPair> parseHeaderPairs(const QByteArray &data, bool finalOnly, in
 
 } // namespace
 
+void QCReplyResponse::collectExchangeTiming(bool enabled)
+{
+    m_collectTiming = enabled;
+    m_exchangeClock.invalidate();
+    m_timing.reset();
+    m_headerBlockOpen = false;
+}
+
+void QCReplyResponse::beginExchange()
+{
+    if (m_collectTiming) {
+        m_exchangeClock.start();
+        m_timing.reset();
+        m_headerBlockOpen = false;
+    }
+}
+
+void QCReplyResponse::observeHeaderTiming(QByteArrayView bytes)
+{
+    if (!m_collectTiming || !m_exchangeClock.isValid()) {
+        return;
+    }
+    if (bytes.startsWith("HTTP/")) {
+        m_headerBlockStatus = 0;
+        parseStatusLine(bytes.toByteArray(), &m_headerBlockStatus);
+        m_headerBlockOpen = true;
+        m_timing.reset();
+    } else if (m_headerBlockOpen && (bytes == "\r\n" || bytes == "\n")) {
+        m_headerBlockOpen = false;
+        if (m_headerBlockStatus >= 200) {
+            m_timing = ReplyResponseTiming{QDateTime::currentDateTimeUtc(),
+                                           m_exchangeClock.elapsed()};
+        }
+    }
+}
+
 void QCReplyResponse::appendHeaders(QByteArrayView bytes)
 {
+    observeHeaderTiming(bytes);
     m_headerData.append(bytes.data(), bytes.size());
     if (m_headerData.endsWith("\r\n\r\n") || m_headerData.endsWith("\n\n")) {
         parseHeaders();
@@ -150,6 +187,8 @@ void QCReplyResponse::applyReplayHeaders(int status,
                                          const QMap<QByteArray, QByteArray> &headers,
                                          const std::optional<QByteArray> &rawHeaders)
 {
+    // 回放头在本地一次提交，不包含真实连接或前序 attempt 的耗时。
+    m_timing = ReplyResponseTiming{QDateTime::currentDateTimeUtc(), 0};
     if (rawHeaders) {
         applyResponseHeaders(status, *rawHeaders);
         return;

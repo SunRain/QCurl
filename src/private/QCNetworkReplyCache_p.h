@@ -9,6 +9,8 @@
 #include "QCNetworkCache.h"
 #include "QCNetworkError.h"
 #include "QCNetworkRequest.h"
+#include "private/QCNetworkReplyResponse_p.h"
+
 
 #include <optional>
 
@@ -48,7 +50,7 @@ struct ReplyCacheStoreFacts
     QList<RawHeaderPair> rawHeaders; // 最终响应块。
     bool candidateComplete = false;
     QByteArray candidate;
-    qint64 durationMs = 0;
+    std::optional<ReplyResponseTiming> timing;
 };
 
 /**
@@ -81,7 +83,7 @@ public:
         HttpMethod method,
         int status,
         const QList<RawHeaderPair> &validationHeaders,
-        qint64 durationMs);
+        const std::optional<ReplyResponseTiming> &timing);
     void store(const QCNetworkRequest &request,
                HttpMethod method,
                bool managerUsesCookies,
@@ -101,6 +103,7 @@ private:
 
     QCNetworkCacheRequestKey m_key;
     QCNetworkCacheLookupResult m_staleEntry;
+    std::optional<QCNetworkCacheMetadata> m_revalidatedMetadata;
     bool m_keyInitialized = false;
     bool m_revalidation   = false;
     bool m_fallback       = false;

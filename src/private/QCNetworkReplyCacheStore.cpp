@@ -35,13 +35,25 @@ void QCReplyCache::storeGet(QCNetworkCache *cache,
                             const QCNetworkCacheRequestKey &key,
                             const ReplyCacheStoreFacts &facts) const
 {
+    const auto revalidated = m_revalidatedMetadata;
     if (!facts.candidateComplete || facts.status != 200
-        || facts.candidate.size() > cache->maxCacheSize()
-        || !responseHeadersAreCacheable(facts.rawHeaders)
         || (key.hasAuthenticationContext() && key.cachePartitionKey().isEmpty())) {
         return;
     }
-    const auto metadata = buildCacheMetadata(key, facts.status, facts.rawHeaders, facts.durationMs);
+    const auto limit = cache->maxCacheSize();
+    if (facts.candidate.size() > limit) {
+        return;
+    }
+    const auto headers = revalidated ? revalidated->rawHeaders() : facts.rawHeaders;
+    if (!responseHeadersAreCacheable(headers)) {
+        return;
+    }
+    const auto metadata = revalidated ? *revalidated
+                                      : buildCacheMetadata(key,
+                                                           facts.status,
+                                                           headers,
+                                                           facts.timing->responseDelayMs,
+                                                           facts.timing->responseTime);
     cache->insert(key, facts.candidate, metadata);
 }
 
@@ -50,6 +62,14 @@ void QCReplyCache::updateGetFromHead(QCNetworkCache *cache,
                                      const ReplyCacheStoreFacts &facts) const
 {
     if (facts.status != 200) {
+        return;
+    }
+    // HEAD 重验证保留原 GET 正文；验证时已确定新元数据和年龄。
+    if (m_revalidatedMetadata) {
+        const auto metadata = *m_revalidatedMetadata;
+        if (responseHeadersAreCacheable(metadata.rawHeaders())) {
+            cache->insert(key, m_staleEntry.body(), metadata);
+        }
         return;
     }
     auto existing = m_staleEntry;
@@ -71,7 +91,11 @@ void QCReplyCache::updateGetFromHead(QCNetworkCache *cache,
     }
     const auto merged   = mergeRevalidatedRawHeaders(existing.metadata().rawHeaders(),
                                                      facts.rawHeaders);
-    const auto metadata = buildCacheMetadata(key, 200, merged, facts.durationMs);
+    const auto metadata = buildCacheMetadata(key,
+                                             200,
+                                             merged,
+                                             facts.timing->responseDelayMs,
+                                             facts.timing->responseTime);
     cache->insert(key, existing.body(), metadata);
 }
 
@@ -84,6 +108,12 @@ void QCReplyCache::store(const QCNetworkRequest &request,
     if (!cache || facts.error != NetworkError::NoError
         || request.cachePolicy() == QCNetworkCachePolicy::OnlyNetwork
         || requestForbidsCacheStorage(request)) {
+        return;
+    }
+    if (!facts.timing) {
+        if (method == HttpMethod::Get || method == HttpMethod::Head) {
+            qWarning("QCurl: cache storage skipped: missing HTTP exchange timing");
+        }
         return;
     }
     const auto key = requestKey(request, method, managerUsesCookies);

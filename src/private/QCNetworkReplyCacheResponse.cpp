@@ -7,6 +7,8 @@
 #include "private/QCNetworkCacheIntegration_p.h"
 #include "private/QCNetworkReplyCache_p.h"
 
+#include <QDebug>
+
 namespace QCurl::Internal {
 namespace {
 
@@ -19,10 +21,12 @@ bool cacheReplayHeaderIsForbidden(const QByteArray &name)
            || normalized == httpheaders::kProxyAuthorization.toLower();
 }
 
-QByteArray cacheResponseHeaderBlock(const QCNetworkCacheMetadata &metadata)
+QByteArray cacheResponseHeaderBlock(const QCNetworkCacheMetadata &metadata, QByteArrayView reason)
 {
     QByteArray block = QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(metadata.statusCode())
-                       + QByteArrayLiteral(" Cached\r\n");
+                       + ' ';
+    block.append(reason);
+    block.append("\r\n");
     const QByteArray currentAge = QByteArray::number(metadata.currentAgeSeconds());
     bool ageWritten             = false;
     for (const auto &[name, value] : metadata.rawHeaders()) {
@@ -37,16 +41,6 @@ QByteArray cacheResponseHeaderBlock(const QCNetworkCacheMetadata &metadata)
     }
     if (!ageWritten) {
         block += QByteArrayLiteral("Age: ") + currentAge + QByteArrayLiteral("\r\n");
-    }
-    return block + QByteArrayLiteral("\r\n");
-}
-
-QByteArray revalidatedHeaderBlock(int status, const QList<RawHeaderPair> &headers)
-{
-    QByteArray block = QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(status)
-                       + QByteArrayLiteral(" Revalidated\r\n");
-    for (const auto &[name, value] : headers) {
-        block += name + QByteArrayLiteral(": ") + value + QByteArrayLiteral("\r\n");
     }
     return block + QByteArrayLiteral("\r\n");
 }
@@ -68,22 +62,30 @@ std::optional<ReplyCacheReplay> QCReplyCache::lookup(const QCNetworkRequest &req
     }
     const auto metadata = cached.metadata();
     return ReplyCacheReplay{metadata.statusCode(),
-                            cacheResponseHeaderBlock(metadata),
+                            cacheResponseHeaderBlock(metadata, "Cached"),
                             method == HttpMethod::Head ? QByteArray() : cached.body()};
 }
 
 std::optional<ReplyCacheReplay> QCReplyCache::revalidate(
-    HttpMethod method, int status, const QList<RawHeaderPair> &validationHeaders, qint64 durationMs)
+    HttpMethod method,
+    int status,
+    const QList<RawHeaderPair> &validationHeaders,
+    const std::optional<ReplyResponseTiming> &timing)
 {
     if (!m_revalidation || status != 304 || !m_staleEntry.hit()) {
         return std::nullopt;
     }
-    const auto cachedMetadata = m_staleEntry.metadata();
-    const auto merged = mergeRevalidatedRawHeaders(cachedMetadata.rawHeaders(), validationHeaders);
-    const auto metadata = buildCacheMetadata(m_key, cachedMetadata.statusCode(), merged, durationMs);
-    m_staleEntry.setMetadata(metadata);
-    return ReplyCacheReplay{metadata.statusCode(),
-                            revalidatedHeaderBlock(metadata.statusCode(), merged),
+    if (!timing) {
+        qWarning("QCurl: cache revalidation skipped: missing HTTP exchange timing");
+        return std::nullopt;
+    }
+    m_revalidatedMetadata = buildRevalidatedCacheMetadata(m_key,
+                                                          m_staleEntry.metadata(),
+                                                          validationHeaders,
+                                                          timing->responseDelayMs,
+                                                          timing->responseTime);
+    return ReplyCacheReplay{m_revalidatedMetadata->statusCode(),
+                            cacheResponseHeaderBlock(*m_revalidatedMetadata, "Revalidated"),
                             method == HttpMethod::Get ? std::optional(m_staleEntry.body())
                                                       : std::nullopt};
 }
