@@ -9,6 +9,7 @@
 #include "QCNetworkProxyConfig.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
+#include "QCNetworkTimeoutConfig.h"
 #include "qcblocking_upload_echo_server.h"
 #include "qcurl_http_script_server.h"
 
@@ -86,6 +87,8 @@ private Q_SLOTS:
     void appliesResolveOverride_data();
     void appliesResolveOverride();
     void appliesTransferRequestHeaders();
+    void legalRawHeaderValues_data();
+    void legalRawHeaderValues();
     void preservesExplicitHeadersOverRequestConfig();
     void rejectsUnsupportedAllowedProtocolsByDefault();
     void rejectsNonHttpCoreUrls();
@@ -95,6 +98,8 @@ private Q_SLOTS:
     void rejectsRequiredSetoptFailure();
     void commonNativePolicy_data();
     void commonNativePolicy();
+    void lowSpeedValidation_data();
+    void lowSpeedValidation();
 
 private:
     Q_DISABLE_COPY_MOVE(tst_QCBlockingRequestConfig)
@@ -154,6 +159,40 @@ void tst_QCBlockingRequestConfig::appliesTransferRequestHeaders()
     QCOMPARE(headerValue(captured, QByteArrayLiteral("Accept-Encoding")),
              QByteArrayLiteral("gzip,br"));
 }
+
+void tst_QCBlockingRequestConfig::legalRawHeaderValues_data()
+{
+    QTest::addColumn<QByteArray>("value");
+    QTest::newRow("empty-suppresses-default") << QByteArray();
+    QTest::newRow("horizontal-tab") << QByteArrayLiteral("left\tright");
+    QTest::newRow("high-bytes") << QByteArray::fromHex("6180ff62");
+}
+
+void tst_QCBlockingRequestConfig::legalRawHeaderValues()
+{
+    QFETCH(QByteArray, value);
+    HttpScriptServer server({HttpScriptServer::response(200, "ok")});
+    QVERIFY(server.start());
+    auto request          = makeRequest(server.url());
+    const QByteArray name = value.isEmpty() ? QByteArrayLiteral("Accept")
+                                            : QByteArrayLiteral("X-Bytes");
+    request.setRawHeader(name, value);
+    request.setTimeout(std::chrono::seconds(3));
+    auto pending = std::async(std::launch::async,
+                              [request] { return QCBlockingNetworkClient().get(request); });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
+    QCOMPARE(server.requests().size(), 1);
+    const auto wire = server.requests().constFirst();
+    if (value.isEmpty()) {
+        QVERIFY(!wire.toLower().contains("\r\naccept:"));
+    } else {
+        QVERIFY(wire.contains("\r\nX-Bytes: " + value + "\r\n"));
+    }
+}
+
+
 
 void tst_QCBlockingRequestConfig::preservesExplicitHeadersOverRequestConfig()
 {
@@ -404,6 +443,38 @@ void tst_QCBlockingRequestConfig::commonNativePolicy()
             QVERIFY(!wire.toLower().contains("\r\nauthorization:"));
         }
     }
+}
+
+void tst_QCBlockingRequestConfig::lowSpeedValidation_data()
+{
+    QTest::addColumn<int>("seconds");
+    QTest::addColumn<long>("rate");
+    QTest::addColumn<bool>("valid");
+    QTest::newRow("negative-time") << -1 << 1L << false;
+    QTest::newRow("negative-rate") << 1 << -1L << false;
+    QTest::newRow("zero") << 0 << 0L << true;
+    QTest::newRow("unset") << -2 << -2L << true;
+}
+
+void tst_QCBlockingRequestConfig::lowSpeedValidation()
+{
+    QFETCH(int, seconds);
+    QFETCH(long, rate);
+    QFETCH(bool, valid);
+    HttpScriptServer server({HttpScriptServer::response(200, "ok")});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    auto timeout = request.timeoutConfig();
+    if (seconds != -2) {
+        timeout.setLowSpeedTime(std::chrono::seconds(seconds));
+        timeout.setLowSpeedLimit(rate);
+    }
+    request.setTimeoutConfig(timeout);
+    auto pending = std::async(std::launch::async,
+                              [request] { return QCBlockingNetworkClient().get(request); });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    QCOMPARE(pending.get().error(), valid ? NetworkError::NoError : NetworkError::InvalidRequest);
+    QCOMPARE(server.connectionCount(), valid ? 1 : 0);
 }
 
 QTEST_MAIN(tst_QCBlockingRequestConfig)

@@ -2,6 +2,7 @@
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
+#include "QCNetworkTimeoutConfig.h"
 #include "qcurl_http_script_server.h"
 
 #include <QSignalSpy>
@@ -48,6 +49,12 @@ public:
 private Q_SLOTS:
     void methodAndHeaders_data();
     void methodAndHeaders();
+    void rangeAndRawHeaderBytes_data();
+    void rangeAndRawHeaderBytes();
+    void invalidRawHeaders_data();
+    void invalidRawHeaders();
+    void lowSpeedValidation_data();
+    void lowSpeedValidation();
     void redirectCredentials_data();
     void redirectCredentials();
 };
@@ -101,6 +108,121 @@ void tst_QCNetworkHttpSemantics::methodAndHeaders()
         }
         QCOMPARE(headerCount, 1);
     }
+}
+
+void tst_QCNetworkHttpSemantics::rangeAndRawHeaderBytes_data()
+{
+    QTest::addColumn<int>("end");
+    QTest::newRow("no-range") << -1;
+    QTest::newRow("one-byte") << 4;
+    QTest::newRow("multiple-bytes") << 6;
+}
+
+void tst_QCNetworkHttpSemantics::rangeAndRawHeaderBytes()
+{
+    QFETCH(int, end);
+    const QByteArray body(end < 0 ? 10 : end - 3, 'r');
+    HttpScriptServer server({HttpScriptServer::response(end < 0 ? 200 : 206, body)});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    if (end >= 0) {
+        request.setRange(4, end);
+    }
+    const QByteArray value = end == 4 ? QByteArray("ascii") : QByteArray("raw-") + char(0xe9);
+    request.setRawHeader("X-Raw", value);
+    request.setRawHeader("X-Ascii", "ascii");
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(request);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait());
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(reply->httpStatusCode(), end < 0 ? 200 : 206);
+    QCOMPARE(reply->readAll().value(), body);
+    const auto wire = server.requests().constFirst();
+    QVERIFY(wire.contains("X-Raw: " + value + "\r\n"));
+    QVERIFY(wire.contains("X-Ascii: ascii\r\n"));
+    if (end >= 0) {
+        QVERIFY(wire.contains("Range: bytes=4-" + QByteArray::number(end) + "\r\n"));
+    } else {
+        QVERIFY(!wire.toLower().contains("\r\nrange:"));
+    }
+    reply->deleteLater();
+}
+
+void tst_QCNetworkHttpSemantics::invalidRawHeaders_data()
+{
+    QTest::addColumn<QByteArray>("name");
+    QTest::addColumn<QByteArray>("value");
+    QTest::newRow("name-colon") << QByteArray("X:") << QByteArray("test");
+    QTest::newRow("name-space") << QByteArray("X Bad") << QByteArray("test");
+    QTest::newRow("name-empty") << QByteArray() << QByteArray("test");
+    QTest::newRow("name-nul") << QByteArray("X\0Bad", 5) << QByteArray("test");
+    QTest::newRow("value-cr") << QByteArray("X-Test") << QByteArray("\r");
+    QTest::newRow("value-lf") << QByteArray("X-Test") << QByteArray("\n");
+    QTest::newRow("value-nul") << QByteArray("X-Test") << QByteArray("test\0rest", 9);
+    QTest::newRow("value-control") << QByteArray("X-Test") << QByteArray(1, char(0x1f));
+}
+
+void tst_QCNetworkHttpSemantics::invalidRawHeaders()
+{
+    QFETCH(QByteArray, name);
+    QFETCH(QByteArray, value);
+    HttpScriptServer server({HttpScriptServer::response(200, "ok")});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.setRawHeader(name, value);
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(request);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(reply->isFinished() || done.wait(3000));
+    QCOMPARE(reply->error(), NetworkError::InvalidRequest);
+    auto blocking = std::async(std::launch::async,
+                               [request]() { return QCBlockingNetworkClient().get(request); });
+    QTRY_VERIFY(blocking.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    QCOMPARE(blocking.get().error(), NetworkError::InvalidRequest);
+    QCOMPARE(server.connectionCount(), 0);
+}
+
+void tst_QCNetworkHttpSemantics::lowSpeedValidation_data()
+{
+    QTest::addColumn<int>("seconds");
+    QTest::addColumn<long>("rate");
+    QTest::addColumn<bool>("valid");
+    QTest::newRow("negative-time") << -1 << 1L << false;
+    QTest::newRow("negative-rate") << 1 << -1L << false;
+    QTest::newRow("zero") << 0 << 0L << true;
+    QTest::newRow("unset") << -2 << -2L << true;
+    QTest::newRow("positive-timeout") << 1 << 1024L << true;
+}
+
+void tst_QCNetworkHttpSemantics::lowSpeedValidation()
+{
+    QFETCH(int, seconds);
+    QFETCH(long, rate);
+    QFETCH(bool, valid);
+    auto response = HttpScriptServer::response(200, "ok");
+    if (seconds == 1 && rate > 0) {
+        response.delayMs = 2200;
+    }
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    auto timeout = request.timeoutConfig();
+    if (seconds != -2) {
+        timeout.setLowSpeedTime(std::chrono::seconds(seconds));
+        timeout.setLowSpeedLimit(rate);
+    }
+    request.setTimeoutConfig(timeout);
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(request);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait(5000));
+    const auto expected = !valid         ? NetworkError::InvalidRequest
+                          : seconds == 1 ? NetworkError::ConnectionTimeout
+                                         : NetworkError::NoError;
+    QCOMPARE(reply->error(), expected);
+    QCOMPARE(server.connectionCount(), valid ? 1 : 0);
+    reply->deleteLater();
 }
 
 void tst_QCNetworkHttpSemantics::redirectCredentials_data()

@@ -108,8 +108,7 @@ bool QCReplyCurlConfiguration::appendRequestHeaders(QCCurlHandleManager &handle,
 {
     const auto &request = m_plan.normalized.request;
     for (const QByteArray &name : request.rawHeaderList()) {
-        const QString line = QString::fromUtf8(name) + QStringLiteral(": ")
-                             + QString::fromUtf8(request.rawHeader(name));
+        const QByteArray line = name + QByteArrayLiteral(": ") + request.rawHeader(name);
         if (!handle.appendHeader(line)) {
             result.failure = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败");
             return false;

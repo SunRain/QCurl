@@ -77,6 +77,7 @@ public:
     [[nodiscard]] bool allowUnrestrictedSensitiveHeadersOnRedirect() const;
 
     /// 按大小写无关的字段名替换已有值；同名字段只保留最后一次设置，不追加重复字段。
+    /// 执行前校验非空 token 名称及字段值，非法控制字符使请求以 InvalidRequest 结束。
     QCNetworkRequest &setRawHeader(const QByteArray &headerName, const QByteArray &headerValue);
     QList<QByteArray> rawHeaderList() const;
     /// 按大小写无关的字段名查询；未设置时返回空数组。

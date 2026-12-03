@@ -8,6 +8,7 @@
 
 #include "private/QCurlRuntimeState_p.h"
 
+#include <QByteArray>
 #include <QSharedPointer>
 #include <QString>
 #include <QtGlobal>
@@ -73,7 +74,7 @@ public:
      *
      * 失败时保留已有 header list，不会覆盖为 `nullptr`。
      */
-    [[nodiscard]] bool appendHeader(const QString &header);
+    [[nodiscard]] bool appendHeader(const QByteArray &header);
 
     /**
      * @brief 检查句柄是否有效

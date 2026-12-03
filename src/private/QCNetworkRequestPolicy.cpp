@@ -197,6 +197,20 @@ template<typename Target, typename Source>
     return true;
 }
 
+[[nodiscard]] bool validateLowSpeed(const QCNetworkRequest &request, QString &failure)
+{
+    const auto timeout = request.timeoutConfig();
+    std::optional<long> seconds;
+    std::optional<long> rate;
+    return (!timeout.lowSpeedTime()
+            || positiveNativeValue(timeout.lowSpeedTime()->count(),
+                                   seconds,
+                                   "low speed time",
+                                   failure))
+           && (!timeout.lowSpeedLimit()
+               || positiveNativeValue(*timeout.lowSpeedLimit(), rate, "low speed limit", failure));
+}
+
 [[nodiscard]] bool compileNumbers(const QCNetworkRequest &request,
                                   RequestPolicy &policy,
                                   QString &failure)
@@ -225,6 +239,24 @@ template<typename Target, typename Source>
                                       policy.transfer.uploadBytesPerSecond,
                                       "upload rate",
                                       failure));
+}
+
+bool validateHeaders(const QCNetworkRequest &request, QString &failure)
+{
+    for (const auto &name : request.rawHeaderList()) {
+        if (!QCNetworkProtocolPolicy::isValidHttpMethodToken(name)) {
+            failure = QStringLiteral("请求配置无效：HTTP 字段名必须是非空 token");
+            return false;
+        }
+        for (const auto byte : request.rawHeader(name)) {
+            const auto value = static_cast<unsigned char>(byte);
+            if ((value < 0x20 && value != 0x09) || value == 0x7f) {
+                failure = QStringLiteral("请求配置无效：HTTP 字段值含非法控制字符");
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 RequestHeaderPolicy compileHeaders(const QCNetworkRequest &request,
@@ -268,12 +300,14 @@ RequestPolicyResult compileRequestPolicy(const QCNetworkRequest &request)
     RequestPolicy policy;
     policy.headers = compileHeaders(request, result.diagnostics);
     if (!compileProtocols(request, policy, result.failure)
+        || !validateHeaders(request, result.failure)
         || !compileProxy(request, policy, result.failure)
         || !compileTimeouts(request, policy, result.failure)
+        || !validateLowSpeed(request, result.failure)
         || !compileNumbers(request, policy, result.failure)) {
         return result;
     }
-    if (request.rangeStart() >= 0 && request.rangeEnd() > request.rangeStart()) {
+    if (request.rangeStart() >= 0 && request.rangeEnd() >= request.rangeStart()) {
         policy.transfer.range = QByteArray::number(request.rangeStart()) + '-'
                                 + QByteArray::number(request.rangeEnd());
     }

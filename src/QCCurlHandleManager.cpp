@@ -117,20 +117,18 @@ QCCurlHandleManager &QCCurlHandleManager::operator=(QCCurlHandleManager &&other)
     return *this;
 }
 
-bool QCCurlHandleManager::appendHeader(const QString &header)
+bool QCCurlHandleManager::appendHeader(const QByteArray &header)
 {
     if (header.isEmpty()) {
         return true;
     }
 
-    // curl_slist_append 会复制字符串，所以临时的 QByteArray 生命周期没问题
-    QByteArray headerBytes = header.toUtf8();
     if (Internal::CurlOptions::shouldForceSlistAppendFailure(
             QCURL_CURL_OPTION(CURLOPT_HTTPHEADER).name)) {
         qWarning() << "QCCurlHandleManager::appendHeader: forced curl_slist_append failure";
         return false;
     }
-    curl_slist *newHeaderList = curl_slist_append(m_headerList, headerBytes.constData());
+    curl_slist *newHeaderList = curl_slist_append(m_headerList, header.constData());
     if (!newHeaderList) {
         qWarning() << "QCCurlHandleManager::appendHeader: curl_slist_append failed";
         return false;
