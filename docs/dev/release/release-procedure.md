@@ -57,7 +57,15 @@ python3 scripts/check_release_contract.py
 
 2.3.0 的首版参考分类为 `REFERENCE_VALIDATED`、`patchCompatibility=false`。后续 2.3 patch 改用 `current` 并提供本线 first/latest 参考。兼容工具详见 [ABI 参考操作](stable-abi-contract-and-baseline.md)。
 
-`full` 仍提供五树开发验收。2.3.0 的发布范围以 `release` 为准，其他测试范围在发布说明中记为未运行。
+`full` 仍提供五树开发验收。2.3.0 的发布 manifest 使用 `release` 两树，普通 GCC/Clang 测试和专题验收单独归档。
+
+## 追加测试验收
+
+按[构建与测试](../build-and-test.md)配置独立的 GCC、Clang shared 测试树，启用 WebSocket 和固定 bundled curl。准备 httpbin、Node/WebSocket 及锁定 Python 依赖。通过 `scripts/ctest_strict.py` 显式选择完整本地集合，记录注册和选中测试，要求零跳过。两个 opt-in 外网 smoke 排除在本地集合外。`qcurl_uce_infrastructure` 中的 sanitizer runner 单测也不执行，其余 UCE 基础设施单测单独运行并记录命令。
+
+在 GCC 测试树准备支持 QUIC 的 nghttpx，按 [consistency 说明](../../../tests/libcurl_consistency/README.md)执行 `run_gate.py --suite all --with-ext` 并设置 `QCURL_REQUIRE_HTTP3=1`。清除环境代理对本地代理用例的干扰。保存 execution plan、JUnit、summary、preflight、运行依赖及 HTTP/3 原生/QCurl 响应证据，核对协议和正文一致。
+
+两类测试的候选提交、实际依赖及结果随验证包提供。sanitizer、UCE nightly 和外网 smoke 在发布说明中列为未运行。
 
 ## 打包和回验
 

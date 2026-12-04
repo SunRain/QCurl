@@ -12,6 +12,11 @@
 # - 如需更强可重复性/审计口径，可升级为 `pip install --require-hashes` 形态，或提供 wheelhouse/离线镜像；
 #   当前仍使用“版本锁 + gate 产出 pip_freeze 工件”的最小策略。
 
+# free_tcp_port 由 AnyIO 的 pytest 插件提供
+anyio==4.16.0
+idna==3.20
+typing_extensions==4.16.0
+
 cryptography==46.0.3
 filelock==3.20.1
 psutil==7.1.3

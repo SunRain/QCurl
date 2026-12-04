@@ -18,9 +18,9 @@ struct PathScenario
     CURLcode code   = CURLE_OK;
 };
 
-QList<PathScenario> scenarios(quint16 port)
+QList<PathScenario> scenarios(quint16 port, const QString &host = QStringLiteral("localhost"))
 {
-    const auto origin = QStringLiteral("localhost:%1:").arg(port);
+    const auto origin = QStringLiteral("%1:%2:").arg(host).arg(port);
     const auto target = QStringLiteral("target.invalid:%1:").arg(port);
     const auto a      = QStringLiteral("127.0.0.1");
     const auto b      = QStringLiteral("127.0.0.2");
@@ -32,9 +32,9 @@ QList<PathScenario> scenarios(quint16 port)
             {{origin + a, origin + b}, {}},
             {{origin + a}, {origin + b + tail, origin + a + tail}},
             {{origin + b}, {QStringLiteral("other.invalid:80:") + a + tail}},
-            {{origin + b}, {origin + QStringLiteral("localhost") + tail}},
+            {{origin + b}, {origin + host + tail}},
             {{origin + a}, {QStringLiteral(":%1:").arg(port) + b + tail}},
-            {{origin + a}, {QStringLiteral("localhost::") + b + tail}},
+            {{origin + a}, {host + QStringLiteral("::") + b + tail}},
             {{origin + a}, {QStringLiteral("::") + b + tail}},
             {{origin + b}, {origin + tail}},
             {{origin + a}, {origin + b + QLatin1Char(':')}},
@@ -52,9 +52,10 @@ QList<PathScenario> scenarios(quint16 port)
 QCNetworkRequest makeRequest(quint16 port,
                              const PathScenario &scenario,
                              QCNetworkResolveIsolation isolation,
-                             bool reverse)
+                             bool reverse,
+                             const QString &host = QStringLiteral("localhost"))
 {
-    QCNetworkRequest request(QUrl(QStringLiteral("http://localhost:%1/combined").arg(port)));
+    QCNetworkRequest request(QUrl(QStringLiteral("http://%1:%2/combined").arg(host).arg(port)));
     request.setHttpVersion(QCNetworkHttpVersion::Http1_1);
     request.setIpResolve(QCNetworkIpResolve::Ipv4);
     QCNetworkTimeoutConfig timeout;
@@ -109,8 +110,10 @@ void TestQCNetworkNetworkPath::optionCombinationsMatchNative()
     ResolveTestServer a(QByteArrayLiteral("A")), b(QByteArrayLiteral("B"));
     QVERIFY(a.start(QStringLiteral("127.0.0.1")));
     QVERIFY(b.start(QStringLiteral("127.0.0.2"), a.serverPort()));
-    const auto scenario = scenarios(a.serverPort()).at(scenarioIndex);
-    auto request        = makeRequest(a.serverPort(), scenario, isolation, reverse);
+    // NativeShared 保留 DNS 覆盖；独立主机名避免后续数据行复用端口时命中旧记录。
+    const auto host     = QStringLiteral("combined-%1.localhost").arg(QTest::currentDataTag());
+    const auto scenario = scenarios(a.serverPort(), host).at(scenarioIndex);
+    auto request        = makeRequest(a.serverPort(), scenario, isolation, reverse, host);
     NativeProbeOptions options;
     options.resolve     = scenario.resolve;
     options.connectTo   = scenario.connectTo;
@@ -125,7 +128,7 @@ void TestQCNetworkNetworkPath::optionCombinationsMatchNative()
     QCOMPARE(a.requests().size() + b.requests().size(), expectedRequests);
     for (const auto &wire : a.requests() + b.requests()) {
         QVERIFY(wire.startsWith("GET /combined HTTP/1.1\r\n"));
-        QVERIFY(wire.contains(QByteArrayLiteral("Host: localhost:")
+        QVERIFY(wire.contains(QByteArrayLiteral("Host: ") + host.toLatin1() + ':'
                               + QByteArray::number(a.serverPort()) + "\r\n"));
     }
     // 单独清除/替换列表，不改另一个配置或策略；新传输不得保留旧列表。

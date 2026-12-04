@@ -33,7 +33,8 @@
 ### 本次验证与交付范围
 
 - 发布验收采用 release-shared 与 release-static 两树，验证实际安装、四组件 consumer、生命周期、shared 动态符号、首版 snapshot 参考和文档。
-- 本次 sanitizer、ASan、UBSan、LSan、TSan 均未运行。完整测试树、libcurl consistency all+ext、HTTP/3 服务端验收与 UCE nightly 不在本次两树执行范围。
+- 追加 GCC/Clang 完整本地测试树、libcurl consistency all+ext 与 HTTP/3 服务端验收。网络路径夹具使用独立主机名，避免 NativeShared DNS 覆盖在端口复用时干扰其他数据行。consistency 依赖锁补充提供 `free_tcp_port` 的 AnyIO 插件。
+- 本次 sanitizer、ASan、UBSan、LSan、TSan、UCE nightly 和两个显式 opt-in 外网 smoke 均未运行。
 - 真实结果、依赖环境和资产校验随发布材料提供，验收条件见[2.3.0 发布合同](docs/dev/release/2.3.0-release-contract.md)。
 
 <a id="2.2.1-release"></a>
