@@ -75,7 +75,7 @@ private:
 void TestQCStringContracts::namedVocabulary()
 {
     QCNetworkRequest request;
-    request.setRawHeader(httpheaders::kContentType, "application/json");
+    request.setRawHeader(httpheaders::kContentType.toByteArray(), "application/json");
     request.setRawHeader("CONTENT-TYPE", "text/plain");
     request.setRawHeader("X-Extension", "kept");
     QCOMPARE(request.rawHeaderList().size(), 2);
@@ -83,11 +83,11 @@ void TestQCStringContracts::namedVocabulary()
     QCOMPARE(request.rawHeader("x-extension"), QByteArray("kept"));
     QCOMPARE(httpheaders::kContentType, QByteArray("Content-Type"));
     QCOMPARE(httpheaders::kAcceptEncoding, QByteArray("Accept-Encoding"));
-    request.setAcceptedEncodings({contentencoding::kGzip,
-                                  contentencoding::kDeflate,
-                                  contentencoding::kBrotli,
-                                  contentencoding::kZstd,
-                                  contentencoding::kIdentity,
+    request.setAcceptedEncodings({QString(contentencoding::kGzip),
+                                  QString(contentencoding::kDeflate),
+                                  QString(contentencoding::kBrotli),
+                                  QString(contentencoding::kZstd),
+                                  QString(contentencoding::kIdentity),
                                   QStringLiteral("x-custom")});
     QCOMPARE(request.acceptedEncodings(),
              QStringList({QStringLiteral("gzip"),
@@ -313,13 +313,13 @@ void TestQCStringContracts::encodingStates()
     if (state == 1) {
         request.setAutoDecompressionEnabled(true);
     } else if (state == 2 || state == 3 || state == 5) {
-        request.setAcceptedEncodings({contentencoding::kGzip});
+        request.setAcceptedEncodings({QString(contentencoding::kGzip)});
     }
     if (state == 3) {
         request.setAcceptedEncodings({});
     }
     if (state == 4 || state == 5) {
-        request.setRawHeader(httpheaders::kAcceptEncoding, "identity");
+        request.setRawHeader(httpheaders::kAcceptEncoding.toByteArray(), "identity");
     }
     QCNetworkAccessManager manager;
     auto *reply = manager.get(request);

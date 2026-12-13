@@ -238,7 +238,7 @@ def validate_request_config_core_contract_fixture(source_dir: Path) -> None:
             "redirectConfig.setMaxRedirects(3)",
             "request.setRedirectConfig(redirectConfig)",
             "QCurl::QCNetworkTransferConfig transferConfig",
-            "transferConfig.setAcceptedEncodings({QCurl::contentencoding::kGzip})",
+            "transferConfig.setAcceptedEncodings({QString(QCurl::contentencoding::kGzip)})",
             "transferConfig.setIpResolve(QCurl::QCNetworkIpResolve::Ipv4)",
             "transferConfig.setAllowedProtocols(QCurl::QCNetworkProtocol::Https)",
             "request.setTransferConfig(transferConfig)",

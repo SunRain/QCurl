@@ -14,11 +14,11 @@ namespace {
 
 bool cacheReplayHeaderIsForbidden(const QByteArray &name)
 {
-    const QByteArray normalized = name.trimmed().toLower();
-    return normalized == httpheaders::kSetCookie.toLower()
-           || normalized == QByteArrayLiteral("set-cookie2")
-           || normalized == httpheaders::kAuthorization.toLower()
-           || normalized == httpheaders::kProxyAuthorization.toLower();
+    const QByteArrayView trimmed = QByteArrayView(name).trimmed();
+    return trimmed.compare(httpheaders::kSetCookie, Qt::CaseInsensitive) == 0
+           || trimmed.compare("set-cookie2", Qt::CaseInsensitive) == 0
+           || trimmed.compare(httpheaders::kAuthorization, Qt::CaseInsensitive) == 0
+           || trimmed.compare(httpheaders::kProxyAuthorization, Qt::CaseInsensitive) == 0;
 }
 
 QByteArray cacheResponseHeaderBlock(const QCNetworkCacheMetadata &metadata, QByteArrayView reason)

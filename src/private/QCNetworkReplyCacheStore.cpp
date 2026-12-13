@@ -20,8 +20,9 @@ bool headMetadataMatchesCachedEntity(const QMap<QByteArray, QByteArray> &cached,
 {
     return std::all_of(head.cbegin(), head.cend(), [&cached](const RawHeaderPair &header) {
         const auto name = header.first.trimmed().toLower();
-        if (name != httpheaders::kETag.toLower() && name != httpheaders::kLastModified.toLower()
-            && name != httpheaders::kContentLength.toLower()) {
+        if (QByteArrayView(name).compare(httpheaders::kETag, Qt::CaseInsensitive) != 0
+            && QByteArrayView(name).compare(httpheaders::kLastModified, Qt::CaseInsensitive) != 0
+            && QByteArrayView(name).compare(httpheaders::kContentLength, Qt::CaseInsensitive) != 0) {
             return true;
         }
         const auto value = header.second.trimmed();

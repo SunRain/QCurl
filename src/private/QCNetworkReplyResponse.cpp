@@ -173,7 +173,7 @@ QMap<QByteArray, QByteArray> QCReplyResponse::parsedResponseHeaders() const
 
 bool QCReplyResponse::rangeAlreadyComplete(qint64 existingSize) const
 {
-    const QByteArray value  = rawHeader(httpheaders::kContentRange).trimmed();
+    const QByteArray value  = rawHeader(httpheaders::kContentRange.toByteArray()).trimmed();
     const QByteArray prefix = QByteArrayLiteral("bytes */");
     if (existingSize < 0 || !value.startsWith(prefix)) {
         return false;

@@ -29,9 +29,10 @@ struct TraceHeader
         QStringLiteral(R"(^[ \t]*([!#$%&'*+.^_`|~0-9A-Za-z-]+)[ \t]*:[ \t]*)"));
     const auto plain = kPlainHeaderPattern.match(text);
     if (plain.hasMatch()) {
-        const QString key      = plain.captured(1);
-        const QByteArray lower = key.toLatin1().toLower();
-        if (isSensitiveHeaderKey(lower) || lower == QByteArrayLiteral("location")) {
+        const QString key         = plain.captured(1);
+        const QByteArray keyBytes = key.toLatin1();
+        if (isSensitiveHeaderKey(keyBytes)
+            || QByteArrayView(keyBytes).compare("location", Qt::CaseInsensitive) == 0) {
             return TraceHeader{{}, key, text.mid(plain.capturedEnd()).trimmed()};
         }
     }
@@ -40,8 +41,9 @@ struct TraceHeader
         QStringLiteral(R"(^[ \t]*([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?=[ \t:]|$))"));
     const auto plainKey = kPlainKeyPattern.match(text);
     if (plainKey.hasMatch()) {
-        const QByteArray lower = plainKey.captured(1).toLatin1().toLower();
-        if (isSensitiveHeaderKey(lower) || lower == QByteArrayLiteral("location")) {
+        const QByteArray keyBytes = plainKey.captured(1).toLatin1();
+        if (isSensitiveHeaderKey(keyBytes)
+            || QByteArrayView(keyBytes).compare("location", Qt::CaseInsensitive) == 0) {
             return TraceHeader{{}, {}, {}, false, true};
         }
     }
@@ -55,9 +57,10 @@ struct TraceHeader
         QStringLiteral(R"(\[[ \t]*(:?[!#$%&'*+.^_`|~0-9A-Za-z-]+)(?=[:\]\s]|$))"));
     auto keys = kBracketedKeyPattern.globalMatch(text);
     while (keys.hasNext()) {
-        const auto key         = keys.next();
-        const QByteArray lower = key.captured(1).toLatin1().toLower();
-        if ((isSensitiveHeaderKey(lower) || lower == QByteArrayLiteral("location"))
+        const auto key            = keys.next();
+        const QByteArray keyBytes = key.captured(1).toLatin1();
+        if ((isSensitiveHeaderKey(keyBytes)
+             || QByteArrayView(keyBytes).compare("location", Qt::CaseInsensitive) == 0)
             && (!header.hasMatch() || key.capturedStart() != header.capturedStart()
                 || key.captured(1) != header.captured(1))) {
             return TraceHeader{{}, {}, {}, true, true};
@@ -112,7 +115,7 @@ struct TraceHeader
     return RedactedTraceLine{QStringLiteral("[REDACTED: credential record]"), true, true};
 }
 
-const QString kAmbiguousUrlRecord = QStringLiteral("[REDACTED: ambiguous URL record]");
+constexpr QLatin1StringView kAmbiguousUrlRecord("[REDACTED: ambiguous URL record]");
 
 /// nullopt 表示不是 libcurl 重定向 URL 记录；疑似但无法完整解析时返回固定标记。
 [[nodiscard]] std::optional<QString> redactRedirectUrlRecord(const QString &text)
@@ -197,12 +200,12 @@ QString redactTextLine(const QString &text)
     return result;
 }
 
-QString redactHeaderValue(const QByteArray &keyLower, const QString &value)
+QString redactHeaderValue(QByteArrayView key, const QString &value)
 {
-    if (isSensitiveHeaderKey(keyLower)) {
+    if (isSensitiveHeaderKey(key)) {
         return QStringLiteral("[REDACTED]");
     }
-    if (keyLower == QByteArrayLiteral("location")) {
+    if (key.compare("location", Qt::CaseInsensitive) == 0) {
         // Location 也允许 redirect#fragment 和 #fragment 这样的相对引用。
         return redactUrl(QUrl(value, QUrl::TolerantMode));
     }
@@ -211,25 +214,30 @@ QString redactHeaderValue(const QByteArray &keyLower, const QString &value)
 
 } // namespace
 
-bool isSensitiveHeaderKey(const QByteArray &keyLower)
+bool isSensitiveHeaderKey(QByteArrayView key)
 {
-    if (keyLower == QCurl::httpheaders::kAuthorization.toLower()
-        || keyLower == QCurl::httpheaders::kProxyAuthorization.toLower()
-        || keyLower == QCurl::httpheaders::kCookie.toLower()
-        || keyLower == QCurl::httpheaders::kSetCookie.toLower()) {
-        return true;
+    for (QByteArrayView name : {QByteArrayView(httpheaders::kAuthorization),
+                                QByteArrayView(httpheaders::kProxyAuthorization),
+                                QByteArrayView(httpheaders::kCookie),
+                                QByteArrayView(httpheaders::kSetCookie),
+                                QByteArrayView("apikey"),
+                                QByteArrayView("sig"),
+                                QByteArrayView("pwd")}) {
+        if (key.compare(name, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
     }
-
-    if (keyLower == "apikey" || keyLower.contains("api-key")) {
-        return true;
+    const QLatin1StringView text(key.data(), key.size());
+    for (QLatin1StringView name : {QLatin1StringView("api-key"),
+                                   QLatin1StringView("token"),
+                                   QLatin1StringView("secret"),
+                                   QLatin1StringView("signature"),
+                                   QLatin1StringView("password"),
+                                   QLatin1StringView("passwd")}) {
+        if (text.contains(name, Qt::CaseInsensitive)) {
+            return true;
+        }
     }
-
-    if (keyLower.contains("token") || keyLower.contains("secret") || keyLower.contains("signature")
-        || keyLower == "sig" || keyLower.contains("password") || keyLower.contains("passwd")
-        || keyLower == "pwd") {
-        return true;
-    }
-
     return false;
 }
 
@@ -272,11 +280,13 @@ RedactedTraceLine redactSensitiveTraceLine(QByteArrayView line)
         if (header->malformed) {
             return {QStringLiteral("[REDACTED: ambiguous header record]"), true};
         }
-        const QByteArray keyLower = header->key.toLatin1().toLower();
+        const QByteArray keyBytes = header->key.toLatin1();
         // Location 的 query/fragment 也可能折叠到下一行，不能让续段按普通文本输出。
-        const bool protectContinuation = isSensitiveHeaderKey(keyLower)
-                                         || keyLower == QByteArrayLiteral("location");
-        const QString value            = redactHeaderValue(keyLower, header->value);
+        const bool protectContinuation = isSensitiveHeaderKey(keyBytes)
+                                         || QByteArrayView(keyBytes).compare("location",
+                                                                             Qt::CaseInsensitive)
+                                                == 0;
+        const QString value            = redactHeaderValue(keyBytes, header->value);
         if (header->bracketed) {
             return {redactSensitiveQueryParams(header->prefix) + QLatin1Char('[') + header->key
                         + QStringLiteral(": ") + value + QLatin1Char(']'),

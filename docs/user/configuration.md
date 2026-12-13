@@ -102,7 +102,7 @@ Core 的 `QCMultipartFormData` 负责字段构建，再通过 `QCNetworkMultipar
 QCurl::QCMultipartFormData form;
 form.addTextField("userId", "12345");
 const auto body = QCurl::QCNetworkMultipartBody::fromFormData(form);
-request.setRawHeader(QCurl::httpheaders::kContentType, body.contentType());
+request.setRawHeader(QCurl::httpheaders::kContentType.toByteArray(), body.contentType());
 auto *uploadReply = manager.post(request, body.data());
 ```
 

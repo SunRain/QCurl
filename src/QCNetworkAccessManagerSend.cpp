@@ -18,7 +18,9 @@ bool hasContentTypeHeader(const QCurl::QCNetworkRequest &request)
 {
     const QList<QByteArray> headerNames = request.rawHeaderList();
     for (const auto &name : headerNames) {
-        if (name.trimmed().toLower() == QCurl::httpheaders::kContentType.toLower()) {
+        if (QByteArrayView(name).trimmed().compare(QCurl::httpheaders::kContentType,
+                                                   Qt::CaseInsensitive)
+            == 0) {
             return true;
         }
     }
@@ -33,7 +35,7 @@ QCurl::QCNetworkRequest requestWithBodyContentType(const QCurl::QCNetworkRequest
     }
 
     QCurl::QCNetworkRequest prepared(request);
-    prepared.setRawHeader(QCurl::httpheaders::kContentType, body.contentType());
+    prepared.setRawHeader(QCurl::httpheaders::kContentType.toByteArray(), body.contentType());
     return prepared;
 }
 

@@ -16,8 +16,8 @@ constexpr qsizetype kMaximumRawLineBytes = 4096;
 constexpr qsizetype kMaximumPendingBytes = 12288;
 // QString::size() 计 UTF-16 单元；每行类型、ID 与标记均计入总输出预算。
 constexpr qsizetype kMaximumMessageUtf16Units = 4096;
-const QString kDroppedLine                    = QStringLiteral("[REDACTED: trace line discarded]");
-const QString kAmbiguousLine = QStringLiteral("[REDACTED: ambiguous trace callback]");
+constexpr QLatin1StringView kDroppedLine("[REDACTED: trace line discarded]");
+constexpr QLatin1StringView kAmbiguousLine("[REDACTED: ambiguous trace callback]");
 
 QString idField(curl_off_t value)
 {

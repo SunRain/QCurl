@@ -100,7 +100,8 @@ int runRequestConfigProbe(QCurl::QCNetworkRequest &request)
     if (!checkSchedulerEquality()) {
         return 8;
     }
-    request.setRawHeader(QCurl::httpheaders::kContentType, QByteArrayLiteral("application/json"));
+    request.setRawHeader(QCurl::httpheaders::kContentType.toByteArray(),
+                         QByteArrayLiteral("application/json"));
     if (request.rawHeader(QByteArrayLiteral("content-type"))
         != QByteArrayLiteral("application/json")) {
         return 8;
@@ -113,7 +114,7 @@ int runRequestConfigProbe(QCurl::QCNetworkRequest &request)
     redirectConfig.setPostRedirectPolicy(QCurl::QCNetworkPostRedirectPolicy::KeepPost301);
 
     QCurl::QCNetworkTransferConfig transferConfig;
-    transferConfig.setAcceptedEncodings({QCurl::contentencoding::kGzip});
+    transferConfig.setAcceptedEncodings({QString(QCurl::contentencoding::kGzip)});
     transferConfig.setIpResolve(QCurl::QCNetworkIpResolve::Ipv4);
     transferConfig.setAllowedProtocols(QCurl::QCNetworkProtocol::Https);
 

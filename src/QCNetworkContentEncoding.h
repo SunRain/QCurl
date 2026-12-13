@@ -6,18 +6,16 @@
 #ifndef QCNETWORKCONTENTENCODING_H
 #define QCNETWORKCONTENTENCODING_H
 
-#include "QCGlobal.h"
-
-#include <QString>
+#include <QLatin1StringView>
 
 /// 编码名称只表达请求意图；实际算法支持取决于 libcurl 构建，不保证可以解码。
 namespace QCurl::contentencoding {
 
-inline const QString kGzip     = QStringLiteral("gzip");
-inline const QString kDeflate  = QStringLiteral("deflate");
-inline const QString kBrotli   = QStringLiteral("br");
-inline const QString kZstd     = QStringLiteral("zstd");
-inline const QString kIdentity = QStringLiteral("identity");
+inline constexpr QLatin1StringView kGzip("gzip");
+inline constexpr QLatin1StringView kDeflate("deflate");
+inline constexpr QLatin1StringView kBrotli("br");
+inline constexpr QLatin1StringView kZstd("zstd");
+inline constexpr QLatin1StringView kIdentity("identity");
 
 } // namespace QCurl::contentencoding
 

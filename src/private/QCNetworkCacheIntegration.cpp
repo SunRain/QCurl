@@ -17,7 +17,7 @@ namespace {
                                                QByteArrayView wantedDirective)
 {
     const QByteArray cacheControl = request.rawHeader(
-        QCurl::httpheaders::kCacheControl);
+        QCurl::httpheaders::kCacheControl.toByteArray());
     for (const QByteArray &part : cacheControl.split(',')) {
         if (QByteArrayView(part.trimmed()).compare(wantedDirective, Qt::CaseInsensitive) == 0) {
             return true;
@@ -174,7 +174,7 @@ bool requestRequiresCacheRevalidation(const QCNetworkRequest &request)
         || requestCacheControlContains(request, QByteArrayView("max-age=0"))) {
         return true;
     }
-    return request.rawHeader(QCurl::httpheaders::kPragma)
+    return request.rawHeader(QCurl::httpheaders::kPragma.toByteArray())
         .toLower()
         .contains(QByteArrayLiteral("no-cache"));
 }
@@ -208,23 +208,23 @@ QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
     }
     // 编译器的 raw 字段覆盖判定包含显式空值。
     if (policy.policy && policy.policy->headers.referer) {
-        key.setRequestHeader(QCurl::httpheaders::kReferer,
+        key.setRequestHeader(QCurl::httpheaders::kReferer.toByteArray(),
                              *policy.policy->headers.referer);
     } else if (policy.policy && policy.policy->redirect.autoReferer
                && !requestHasHeader(request, QByteArrayView("referer"))) {
-        key.markRequestHeaderUnavailable(QCurl::httpheaders::kReferer);
+        key.markRequestHeaderUnavailable(QCurl::httpheaders::kReferer.toByteArray());
     }
     if (policy.policy && policy.policy->headers.acceptEncoding.has_value()) {
         const auto &acceptEncoding = *policy.policy->headers.acceptEncoding;
         if (acceptEncoding.isEmpty()) {
-            key.markRequestHeaderUnavailable(QCurl::httpheaders::kAcceptEncoding);
+            key.markRequestHeaderUnavailable(QCurl::httpheaders::kAcceptEncoding.toByteArray());
         } else {
-            key.setRequestHeader(QCurl::httpheaders::kAcceptEncoding, acceptEncoding);
+            key.setRequestHeader(QCurl::httpheaders::kAcceptEncoding.toByteArray(), acceptEncoding);
         }
     }
     // cookie engine 仍会发送 jar 中的值，显式 raw Cookie（包括空值）不能代表完整出站值。
     if (managerUsesCookies) {
-        key.markRequestHeaderUnavailable(QCurl::httpheaders::kCookie);
+        key.markRequestHeaderUnavailable(QCurl::httpheaders::kCookie.toByteArray());
     }
     key.setCachePartitionKey(request.cachePartitionKey());
     key.setAuthenticationContext(requestHasAuthenticationContext(request, managerUsesCookies));
@@ -279,11 +279,11 @@ QCNetworkRequest requestWithCacheValidators(const QCNetworkRequest &request,
     QCNetworkRequest conditioned = request;
     const QByteArray etag        = metadataHeader(metadata, QByteArrayView("etag"));
     if (!etag.isEmpty()) {
-        conditioned.setRawHeader(QCurl::httpheaders::kIfNoneMatch, etag);
+        conditioned.setRawHeader(QCurl::httpheaders::kIfNoneMatch.toByteArray(), etag);
     }
     const QByteArray lastModified = metadataHeader(metadata, QByteArrayView("last-modified"));
     if (!lastModified.isEmpty()) {
-        conditioned.setRawHeader(QCurl::httpheaders::kIfModifiedSince, lastModified);
+        conditioned.setRawHeader(QCurl::httpheaders::kIfModifiedSince.toByteArray(), lastModified);
     }
     return conditioned;
 }

@@ -9,6 +9,8 @@
 #include "QCNetworkTimeoutConfig.h"
 #include "private/QCNetworkHttpVersion_p.h"
 
+#include <QByteArrayView>
+
 #include <limits>
 #include <utility>
 
@@ -28,14 +30,16 @@ HeaderFacts headerFacts(const QCNetworkRequest &request)
 {
     HeaderFacts facts;
     for (const auto &name : request.rawHeaderList()) {
-        const auto normalized = name.trimmed().toLower();
-        facts.authorization |= normalized == httpheaders::kAuthorization.toLower();
-        facts.referer |= normalized == httpheaders::kReferer.toLower();
-        facts.encoding |= normalized == httpheaders::kAcceptEncoding.toLower();
-        facts.sensitive |= normalized == httpheaders::kAuthorization.toLower()
-                           || normalized == httpheaders::kProxyAuthorization.toLower()
-                           || normalized == httpheaders::kCookie.toLower()
-                           || normalized == httpheaders::kSetCookie.toLower();
+        const auto trimmed = QByteArrayView(name).trimmed();
+        facts.authorization |= trimmed.compare(httpheaders::kAuthorization, Qt::CaseInsensitive)
+                               == 0;
+        facts.referer |= trimmed.compare(httpheaders::kReferer, Qt::CaseInsensitive) == 0;
+        facts.encoding |= trimmed.compare(httpheaders::kAcceptEncoding, Qt::CaseInsensitive) == 0;
+        facts.sensitive |= facts.authorization
+                           || trimmed.compare(httpheaders::kProxyAuthorization, Qt::CaseInsensitive)
+                                  == 0
+                           || trimmed.compare(httpheaders::kCookie, Qt::CaseInsensitive) == 0
+                           || trimmed.compare(httpheaders::kSetCookie, Qt::CaseInsensitive) == 0;
     }
     return facts;
 }

@@ -29,10 +29,10 @@ namespace QCNetworkLogRedaction {
 
 /**
  * @brief 判断 HTTP 头 key 是否敏感
- * @param keyLower 已转换为小写的 key
+ * @param key HTTP 头名，匹配不区分 ASCII 大小写。
  * @return true 表示需要脱敏
  */
-[[nodiscard]] bool isSensitiveHeaderKey(const QByteArray &keyLower);
+[[nodiscard]] bool isSensitiveHeaderKey(QByteArrayView key);
 
 struct RedactedTraceLine
 {

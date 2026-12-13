@@ -12,7 +12,7 @@
 - `PROJECT_VERSION=2.4.0`；Core 与 Other Extras 使用 `VERSION 2.4.0`、`SOVERSION 2.4`，CMake 包继续采用 `SameMinorVersion`，Arch 完整开发包为 `qcurl 2.4.0-1`。不提供旧 SONAME 兼容链接。
 - Reply 错误信号从 `error(NetworkError)` 改为 `errorOccurred(NetworkError)`，无参错误码查询不变；删除旧信号，不提供 alias。
 - Range 起止值统一为 `qint64`。Happy Eyeballs 与本地端口范围 setter 返回 `QCNetworkConfigUpdateResult`，非法输入保留旧值，新增显式 clear；这些高级接口的 opt-in 边界不变。
-- 非平凡公开默认实参移到 out-of-line 重载。指定函数指针的调用方须相应调整。
+- HTTP header 和 content-encoding 常量改为 constexpr view；非平凡公开默认实参移到 out-of-line 重载。需要 owning 值或指定函数指针的调用方须相应调整。
 - Request 与 scheduler equality 改为 hidden friend。
 - 最低依赖保持 Qt 6.10.3、libcurl 8.14.1、CMake 3.16、GCC 11 / C++17；Core 不增加 `Qt6::CorePrivate`。
 

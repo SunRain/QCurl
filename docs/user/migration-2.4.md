@@ -71,6 +71,24 @@ request.clearHappyEyeballsTimeout();
 request.clearLocalPortRange();
 ```
 
+## 5. 常量由 owning 对象改为 view
+
+`QCNetworkHttpHeaders.h` 的 21 个 `httpheaders::k*` 常量为 `inline constexpr QByteArrayView`；`QCNetworkContentEncoding.h` 的 5 个 `contentencoding::k*` 常量为 `inline constexpr QLatin1StringView`。名称和字节内容不变，但类型改变，不再做动态静态初始化。
+
+接受 owning 值的 API 显式构造对应类型：
+
+```cpp
+#include <QCNetworkContentEncoding.h>
+#include <QCNetworkHttpHeaders.h>
+
+request.setRawHeader(QCurl::httpheaders::kContentType.toByteArray(),
+                     QByteArrayLiteral("application/json"));
+request.setAcceptedEncodings({QString(QCurl::contentencoding::kGzip),
+                              QString(QCurl::contentencoding::kBrotli)});
+```
+
+依赖 `const QByteArray &` / `const QString &` 的函数、字符串拼接、容器元素、模板参数、`auto` 推导和函数指针须检查类型。不要把 view 当成可修改缓冲或传递给要求 owning 对象的异步接口。这些常量借用静态字符串，生命周期贯穿程序；**应用自行创建的 view 不因此获得同样寿命**。
+
 ## 7. 默认实参和比较运算符
 
 导出接口中的 `QUrl()`、`QString()`、`QByteArray()`、`HeaderList{}`、`QCBlockingRequestOptions{}` 等非平凡默认实参改为 out-of-line 重载，在库内构造默认值。普通省略参数调用仍保留其用途，但导出符号及重载集合改变，必须重建消费者。

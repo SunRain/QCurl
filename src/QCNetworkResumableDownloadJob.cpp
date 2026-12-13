@@ -118,7 +118,7 @@ QCNetworkRequest QCNetworkResumableDownloadJob::prepareDownloadRequest(bool *had
 
     QCNetworkRequest downloadRequest(d->request);
     if (d->existingSize > 0) {
-        downloadRequest.setRawHeader(QCurl::httpheaders::kRange,
+        downloadRequest.setRawHeader(QCurl::httpheaders::kRange.toByteArray(),
                                      QStringLiteral("bytes=%1-").arg(d->existingSize).toUtf8());
     }
 
