@@ -137,9 +137,14 @@ std::optional<qint64> QCNetworkCapturedRequest::receiveIdleTimeoutMs() const
     return d->receiveIdleTimeoutMs;
 }
 
-void QCNetworkCapturedRequest::setReceiveIdleTimeoutMs(std::optional<qint64> timeoutMs)
+void QCNetworkCapturedRequest::setReceiveIdleTimeoutMs(qint64 timeoutMs)
 {
     d->receiveIdleTimeoutMs = timeoutMs;
+}
+
+void QCNetworkCapturedRequest::clearReceiveIdleTimeoutMs()
+{
+    d->receiveIdleTimeoutMs.reset();
 }
 
 std::optional<qint64> QCNetworkCapturedRequest::totalTimeoutMs() const

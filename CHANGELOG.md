@@ -13,7 +13,7 @@
 - Reply 错误信号从 `error(NetworkError)` 改为 `errorOccurred(NetworkError)`，无参错误码查询不变；删除旧信号，不提供 alias。
 - Range 起止值统一为 `qint64`。Happy Eyeballs 与本地端口范围 setter 返回 `QCNetworkConfigUpdateResult`，非法输入保留旧值，新增显式 clear；这些高级接口的 opt-in 边界不变。
 - HTTP header 和 content-encoding 常量改为 constexpr view；非平凡公开默认实参移到 out-of-line 重载。需要 owning 值或指定函数指针的调用方须相应调整。
-- Request 与 scheduler equality 改为 hidden friend。
+- TestSupport 捕获的 connect/receive-idle/total timeout 统一为 `set*TimeoutMs(qint64)` + `clear*TimeoutMs()`；Request 与 scheduler equality 改为 hidden friend。
 - 最低依赖保持 Qt 6.10.3、libcurl 8.14.1、CMake 3.16、GCC 11 / C++17；Core 不增加 `Qt6::CorePrivate`。
 
 ### 行为与边界
@@ -21,7 +21,7 @@
 - 503 与 429 的自动重试共同处理 `Retry-After`；合法秒数/HTTP-date 的毫秒转换越界饱和至 `milliseconds::max()`，重试资格、策略上限与预算仍生效。
 - 按 URL 导出 cookie 时，非空且不是 https/wss 的协议不匹配 Secure cookie；未指定协议仍只按域/路径筛选。
 - 响应头每 attempt 累计上限为 1 MiB，超限以 `BodyTooLarge` 安全终止；上传设备销毁后不再被误判为可重放空 body。
-- 修复同步槽销毁、seek 回调重入、重试 flow 解除通知。
+- 修复同步槽销毁、seek 回调重入、重试 flow 解除通知和 mock 已终态后继续计时。
 - 缓存 key 尊重空 raw header 覆盖，元数据同名头替换去重，空磁盘目录拒绝；减少已确认热点的重复正文 I/O、解析和临时分配。
 - Blocking 上传错误使用结构化分类，Multipart 长度和 seek 边界严格校验。
 - D-005 采用方案 B：`QCNetworkCancelToken` 在 owner thread 析构时同步停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。仅对本次提交 `Cancelled` 的存活 Reply，在事件循环继续时统一延迟发布 `stateChanged(Cancelled) → cancelled → finished`，flow 通知保持既有终态顺序；每个信号槽同步删除 Reply 即停止后续通知，Reply/parent 提前销毁则撤销通知。

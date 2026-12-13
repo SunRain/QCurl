@@ -56,7 +56,9 @@ void recordRequest(void *handler, const Internal::QCNetworkCapturedRequestSnapsh
     captured.setBodyPreview(snapshot.bodyPreview);
     captured.setBodySize(snapshot.bodySize);
     captured.setFollowLocation(snapshot.followLocation);
-    captured.setReceiveIdleTimeoutMs(snapshot.receiveIdleTimeoutMs);
+    if (snapshot.receiveIdleTimeoutMs) {
+        captured.setReceiveIdleTimeoutMs(*snapshot.receiveIdleTimeoutMs);
+    }
     if (snapshot.connectTimeoutMs.has_value()) {
         captured.setConnectTimeoutMs(snapshot.connectTimeoutMs.value());
     }
@@ -125,13 +127,18 @@ void setMockHandler(QCNetworkAccessManager *manager, QCNetworkMockHandler *handl
     }
 
     if (needsDestroyedConnection) {
-        QObject::connect(manager, &QObject::destroyed, [](QObject *object) {
-            auto &registry = bindingRegistry();
-            QMutexLocker locker(&registry.mutex);
-            // destroyed() 在 QObject 基类析构阶段发出，只能按 QObject 身份清理注册表。
-            registry.handlers.remove(object);
-            registry.connectedManagers.remove(object);
-        });
+        QObject::connect(
+            manager,
+            &QObject::destroyed,
+            manager,
+            [](QObject *object) {
+                auto &registry = bindingRegistry();
+                QMutexLocker locker(&registry.mutex);
+                // 基类析构时按 QObject 身份同步清理，不读取派生成员或依赖 QPointer。
+                registry.handlers.remove(object);
+                registry.connectedManagers.remove(object);
+            },
+            Qt::DirectConnection);
     }
 }
 

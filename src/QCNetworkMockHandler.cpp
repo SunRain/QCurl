@@ -141,7 +141,7 @@ void QCNetworkMockHandler::enqueueError(HttpMethod method,
 void QCNetworkMockHandler::setGlobalDelay(int msecs)
 {
     QMutexLocker locker(&d_ptr->mutex);
-    d_ptr->globalDelay = msecs;
+    d_ptr->globalDelay = qMax(0, msecs);
 }
 
 int QCNetworkMockHandler::globalDelay() const
@@ -162,8 +162,9 @@ QByteArray QCNetworkMockHandler::getMockResponse(HttpMethod method,
 {
     QMutexLocker locker(&d_ptr->mutex);
     const QString key = makeKey(method, url);
-    if (d_ptr->sequences.contains(key)) {
-        const auto &seq = d_ptr->sequences.value(key);
+    const auto it     = d_ptr->sequences.constFind(key);
+    if (it != d_ptr->sequences.cend()) {
+        const auto &seq = it.value();
         if (!seq.items.isEmpty()) {
             const auto &data = seq.items.first();
             statusCode       = data.statusCode;
@@ -179,8 +180,9 @@ NetworkError QCNetworkMockHandler::getMockError(HttpMethod method, const QUrl &u
 {
     QMutexLocker locker(&d_ptr->mutex);
     const QString key = makeKey(method, url);
-    if (d_ptr->sequences.contains(key)) {
-        const auto &seq = d_ptr->sequences.value(key);
+    const auto it     = d_ptr->sequences.constFind(key);
+    if (it != d_ptr->sequences.cend()) {
+        const auto &seq = it.value();
         if (!seq.items.isEmpty()) {
             const auto &data = seq.items.first();
             if (data.isError) {
@@ -195,8 +197,9 @@ bool QCNetworkMockHandler::isErrorMock(HttpMethod method, const QUrl &url) const
 {
     QMutexLocker locker(&d_ptr->mutex);
     const QString key = makeKey(method, url);
-    if (d_ptr->sequences.contains(key)) {
-        const auto &seq = d_ptr->sequences.value(key);
+    const auto it     = d_ptr->sequences.constFind(key);
+    if (it != d_ptr->sequences.cend()) {
+        const auto &seq = it.value();
         if (!seq.items.isEmpty()) {
             return seq.items.first().isError;
         }

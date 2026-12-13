@@ -21,6 +21,7 @@
 #include <QtTest>
 
 #include <cstddef>
+#include <limits>
 #include <new>
 
 using namespace QCurl;
@@ -75,6 +76,7 @@ private Q_SLOTS:
     void testCapturedRequestSharedDataDetachesOnWrite();
     void testNullClearDoesNotPoisonReusedManagerAddress();
     void testStaleResumeDoesNotResumeRetry();
+    void runningCancellationDoesNotArmReceiveTimer();
 
 private:
     Q_DISABLE_COPY_MOVE(TestQCNetworkMockHandler)
@@ -117,6 +119,36 @@ void TestQCNetworkMockHandler::testStaleResumeDoesNotResumeRetry()
     QCOMPARE(done.size(), 0);
     reply->cancel();
     QTRY_COMPARE(done.size(), 1);
+    QVERIFY(!reply->isReceiveIdleTimeout());
+}
+
+void TestQCNetworkMockHandler::runningCancellationDoesNotArmReceiveTimer()
+{
+    using namespace std::chrono_literals;
+    TestSupport::setMockHandler(*m_manager, &m_mockHandler);
+    const QUrl url(QStringLiteral("http://mock.invalid/cancel-running"));
+    m_mockHandler.mockResponse(HttpMethod::Get, url, "unused");
+    m_mockHandler.setGlobalDelay(50);
+    QCNetworkRequest request(url);
+    QCNetworkTimeoutConfig timeout;
+    timeout.setReceiveIdleTimeout(20ms);
+    request.setTimeoutConfig(timeout);
+    auto *reply = m_manager->get(request);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QSignalSpy ready(reply, &QCNetworkReply::readyRead);
+    connect(reply, &QCNetworkReply::stateChanged, reply, [reply](ReplyState state) {
+        if (state == ReplyState::Running) {
+            reply->cancel();
+        }
+    });
+    reply->execute();
+    QCOMPARE(reply->state(), ReplyState::Cancelled);
+    for (const auto *timer : reply->findChildren<QTimer *>()) {
+        QVERIFY(!timer->isActive());
+    }
+    QTest::qWait(80);
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(ready.size(), 0);
     QVERIFY(!reply->isReceiveIdleTimeout());
 }
 
@@ -173,7 +205,7 @@ void TestQCNetworkMockHandler::readyReadHasResponseMetadata()
     } else {
         m_mockHandler.mockResponse(HttpMethod::Get, url, payload, 206, {{"X-Mock", "yes"}});
     }
-    auto *reply = m_manager->get(QCNetworkRequest(url));
+    auto *reply               = m_manager->get(QCNetworkRequest(url));
     qsizetype ready           = 0;
     int readyAfterFinished    = 0;
     int progressAfterFinished = 0;
@@ -380,6 +412,9 @@ void TestQCNetworkMockHandler::testGlobalDelayApplied()
 
     QVERIFY(timer.elapsed() >= 30);
     reply->deleteLater();
+
+    handler.setGlobalDelay(-1);
+    QCOMPARE(handler.globalDelay(), 0);
 }
 
 void TestQCNetworkMockHandler::testNullClearDoesNotPoisonReusedManagerAddress()
@@ -455,6 +490,7 @@ void TestQCNetworkMockHandler::testCapturedRequestAccessorsAndTimeoutClearing()
     request.setBodySize(12);
     request.setFollowLocation(false);
     request.setConnectTimeoutMs(250);
+    request.setReceiveIdleTimeoutMs(500);
     request.setTotalTimeoutMs(1000);
 
     QCOMPARE(request.url(), url);
@@ -465,12 +501,15 @@ void TestQCNetworkMockHandler::testCapturedRequestAccessorsAndTimeoutClearing()
     QVERIFY(!request.followLocation());
     QVERIFY(request.connectTimeoutMs().has_value());
     QCOMPARE(request.connectTimeoutMs().value(), qint64(250));
+    QCOMPARE(request.receiveIdleTimeoutMs().value(), qint64(500));
     QVERIFY(request.totalTimeoutMs().has_value());
     QCOMPARE(request.totalTimeoutMs().value(), qint64(1000));
 
     request.clearConnectTimeoutMs();
+    request.clearReceiveIdleTimeoutMs();
     request.clearTotalTimeoutMs();
     QVERIFY(!request.connectTimeoutMs().has_value());
+    QVERIFY(!request.receiveIdleTimeoutMs().has_value());
     QVERIFY(!request.totalTimeoutMs().has_value());
 }
 
@@ -529,8 +568,9 @@ void TestQCNetworkMockHandler::testRetryAfterMetadata_data()
     QTest::newRow("invalid") << QByteArrayLiteral("not-a-delay") << true << qint64(-1)
                              << qint64(-1);
     QTest::newRow("negative") << QByteArrayLiteral("-1") << true << qint64(-1) << qint64(-1);
-    QTest::newRow("overflow") << QByteArrayLiteral("9223372036854775807") << true << qint64(-1)
-                              << qint64(-1);
+    QTest::newRow("overflow-saturates")
+        << QByteArrayLiteral("9223372036854775807") << true << std::numeric_limits<qint64>::max()
+        << std::numeric_limits<qint64>::max();
     QTest::newRow("missing") << QByteArray() << false << qint64(-1) << qint64(-1);
 }
 

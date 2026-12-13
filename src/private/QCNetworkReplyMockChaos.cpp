@@ -6,6 +6,7 @@
 #include "QCNetworkReply.h"
 #include "QCNetworkReply_p.h"
 #include "private/QCNetworkMockProvider_p.h"
+#include "private/QCNetworkReplyExecution_p.h"
 #include "private/QCNetworkReplyMockChaos_p.h"
 #include "private/QCNetworkReplyResponse_p.h"
 #include "private/QCNetworkReplyRuntime_p.h"
@@ -287,38 +288,6 @@ SignalEmissionResult emitNextChunk(const std::shared_ptr<MockChaosReplayState> &
     });
 }
 
-void finishReplay(const std::shared_ptr<MockChaosReplayState> &state)
-{
-    auto &lifecycle = state->replyPrivate->transferState->lifecycle;
-    if (lifecycle.isTerminal()) {
-        return;
-    }
-    state->replyPrivate->transferState->receiveIdle.stop();
-    const auto info = lifecycle.classifyMockResult(
-        state->mockData.isError || state->replyPrivate->transferState->receiveIdle.expired(),
-        state->replyPrivate->transferState->receiveIdle.expired() ? NetworkError::ConnectionTimeout
-                                                                  : state->mockData.error,
-        state->mockData.statusCode,
-        state->replyPrivate->transferState->bodySource.failure(),
-        state->replyPrivate->transferState->receiveIdle.expired());
-    if (info.error == NetworkError::NoError) {
-        Q_UNUSED(state->replyPrivate->setState(ReplyState::Finished));
-        return;
-    }
-
-    const auto retry = advanceReplyRetryIfNeeded(state->replyPrivate, info.error);
-    if (retry.emissionResult == SignalEmissionResult::Destroyed
-        || state->replyPrivate->transferState->lifecycle.isTerminal()) {
-        return;
-    }
-    if (retry.delay.has_value()) {
-        scheduleAsyncReplyRetry(state->reply, state->replyPrivate, retry.delay.value());
-        return;
-    }
-    lifecycle.recordError(info.error, info.message, info.receiveIdleTimeout);
-    Q_UNUSED(state->replyPrivate->setState(ReplyState::Error));
-}
-
 void runReplayStep(const std::shared_ptr<MockChaosReplayState> &state)
 {
     if (!state || !isCurrentReplay(*state)) {
@@ -353,7 +322,7 @@ void runReplayStep(const std::shared_ptr<MockChaosReplayState> &state)
         return;
     }
     if (!triggerAction(state, MockChaosActionPoint::BeforeFinish)) {
-        finishReplay(state);
+        QCNetworkReplyExecution::finishMock(state->replyPrivate, state->mockData);
     } else if (state->reply
                && state->replyPrivate->transferState->lifecycle.state() == ReplyState::Paused) {
         scheduleReplayStep(state, 1);

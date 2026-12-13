@@ -88,38 +88,6 @@ SignalEmissionResult applyMockPayload(const QPointer<QCNetworkReply> &reply,
     return SignalEmissionResult::Alive;
 }
 
-void finishMockAttempt(const QPointer<QCNetworkReply> &reply,
-                       QCNetworkReplyPrivate *replyPrivate,
-                       const QCNetworkMockData &mockData)
-{
-    auto &lifecycle = replyPrivate->transferState->lifecycle;
-    if (lifecycle.isTerminal()) {
-        return;
-    }
-    replyPrivate->transferState->receiveIdle.stop();
-    const bool expired = replyPrivate->transferState->receiveIdle.expired();
-    const auto info = lifecycle.classifyMockResult(mockData.isError || expired,
-                                                   expired ? NetworkError::ConnectionTimeout
-                                                           : mockData.error,
-                                                   mockData.statusCode,
-                                                   replyPrivate->transferState->bodySource.failure(),
-                                                   expired);
-    if (info.error == NetworkError::NoError) {
-        Q_UNUSED(replyPrivate->setState(ReplyState::Finished));
-        return;
-    }
-    const auto retry = advanceReplyRetryIfNeeded(replyPrivate, info.error);
-    if (retry.emissionResult == SignalEmissionResult::Destroyed || isTerminal(replyPrivate)) {
-        return;
-    }
-    if (retry.delay.has_value()) {
-        scheduleAsyncReplyRetry(reply, replyPrivate, retry.delay.value());
-        return;
-    }
-    lifecycle.recordError(info.error, info.message, info.receiveIdleTimeout);
-    Q_UNUSED(replyPrivate->setState(ReplyState::Error));
-}
-
 void replayMockResponse(const QPointer<QCNetworkReply> &reply,
                         QCNetworkReplyPrivate *replyPrivate,
                         HttpMethod method,
@@ -153,10 +121,43 @@ void replayMockResponse(const QPointer<QCNetworkReply> &reply,
     if (applyMockPayload(reply, replyPrivate, mockData) == SignalEmissionResult::Destroyed) {
         return;
     }
-    finishMockAttempt(reply, replyPrivate, mockData);
+    QCNetworkReplyExecution::finishMock(replyPrivate, mockData);
 }
 
 } // namespace
+
+void QCNetworkReplyExecution::finishMock(QCNetworkReplyPrivate *replyPrivate,
+                                         const QCNetworkMockData &mockData)
+{
+    auto &lifecycle = replyPrivate->transferState->lifecycle;
+    if (lifecycle.isTerminal()) {
+        return;
+    }
+    replyPrivate->transferState->receiveIdle.stop();
+    const bool expired = replyPrivate->transferState->receiveIdle.expired();
+    const auto info = lifecycle.classifyMockResult(mockData.isError || expired,
+                                                   expired ? NetworkError::ConnectionTimeout
+                                                           : mockData.error,
+                                                   mockData.statusCode,
+                                                   replyPrivate->transferState->bodySource.failure(),
+                                                   expired);
+    if (info.error == NetworkError::NoError) {
+        Q_UNUSED(replyPrivate->setState(ReplyState::Finished));
+        return;
+    }
+    const auto retry = advanceReplyRetryIfNeeded(replyPrivate, info.error);
+    if (retry.emissionResult == SignalEmissionResult::Destroyed || isTerminal(replyPrivate)) {
+        return;
+    }
+    if (retry.delay.has_value()) {
+        scheduleAsyncReplyRetry(QPointer<QCNetworkReply>(replyPrivate->qObject()),
+                                replyPrivate,
+                                retry.delay.value());
+        return;
+    }
+    lifecycle.recordError(info.error, info.message, info.receiveIdleTimeout);
+    Q_UNUSED(replyPrivate->setState(ReplyState::Error));
+}
 
 bool QCNetworkReplyExecution::dispatchMock(QCNetworkReply *reply, QCNetworkAccessManager *manager)
 {
@@ -176,7 +177,8 @@ bool QCNetworkReplyExecution::dispatchMock(QCNetworkReply *reply, QCNetworkAcces
     Q_UNUSED(
         publishReplyCurlConfigurationResult(d,
                                             d->transferState->configuration.mockConflictWarnings()));
-    if (d->setState(ReplyState::Running) == SignalEmissionResult::Destroyed) {
+    if (d->setState(ReplyState::Running) == SignalEmissionResult::Destroyed
+        || d->transferState->lifecycle.isTerminal()) {
         return true;
     }
     // Mock 无真实连接阶段：在 Running 后明确进入已连接、等待首响应的阶段。

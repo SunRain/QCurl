@@ -103,6 +103,28 @@ Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject
 
 `QCNetworkReply` 的 protected `event(QEvent *)` 在库内转发，独立 PIMPL 不依赖 `Qt6::CorePrivate`。消费者不需要包含私有实现头，也不应通过 QObject 私有数据布局访问 reply 状态。
 
+## 8. TestSupport 捕获 timeout 统一为 set + clear
+
+`QCNetworkCapturedRequest` 定义在 `<QCNetworkMockHandler.h>` 中，三个 getter 均返回 `std::optional<qint64>`；写入统一使用毫秒整数：
+
+| 字段 | 设置 | 清除 |
+| --- | --- | --- |
+| connect | `setConnectTimeoutMs(qint64)` | `clearConnectTimeoutMs()` |
+| receive-idle | `setReceiveIdleTimeoutMs(qint64)` | `clearReceiveIdleTimeoutMs()` |
+| total | `setTotalTimeoutMs(qint64)` | `clearTotalTimeoutMs()` |
+
+原 `setReceiveIdleTimeoutMs(std::optional<qint64>)` 用法应显式区分空值：
+
+```cpp
+if (timeoutMs.has_value()) {
+    captured.setReceiveIdleTimeoutMs(*timeoutMs);
+} else {
+    captured.clearReceiveIdleTimeoutMs();
+}
+```
+
+其中 `timeoutMs` 是已有的 `std::optional<qint64>`。`set*(0)` 表示捕获了显式零，不等同于 clear 后的 `std::nullopt`。这些是测试快照字段，不负责启动计时、修改已发出请求或替代 `QCNetworkTimeoutConfig` 的发送前校验。
+
 ## 9. Retry-After、Cookie 与响应边界
 
 ### 503 与极值等待
@@ -130,7 +152,7 @@ Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject
 
 - 每次 attempt 累计原始响应头上限为 1 MiB；超限返回 `BodyTooLarge` 并安全终止，不再无限累积。上限是字节数，不是单个字段长度。
 - 借用上传设备销毁后不再被视为可重放的空 body。调用方仍须让设备存活到请求结束；Blocking 读取失败使用 `InputDeviceError`，重放失败使用 `ReplayNotSupported`，不依赖英文错误文本分类。
-- 重试清理背压/上传暂停状态时发布对应解除通知，并尊重同步槽的取消或销毁。
+- 重试清理背压/上传暂停状态时发布对应解除通知，并尊重同步槽的取消或销毁；mock 在 Running 通知期间已终态则不再启动后续等待。
 - 缓存身份尊重空 raw header 的覆盖意图；重复设置同名缓存元数据头会替换去重。空磁盘缓存目录被拒绝，不退到扫描工作目录。没有新的磁盘格式迁移或旧格式兼容层。
 
 <a id="cancel-token-destruction"></a>

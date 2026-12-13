@@ -13,8 +13,11 @@ namespace QCurl {
 
 class QCNetworkAccessManager;
 class QCNetworkReply;
+class QCNetworkReplyPrivate;
 
 namespace Internal {
+
+struct QCNetworkMockData;
 
 class QCNetworkReplyExecution final
 {
@@ -35,6 +38,8 @@ public:
     static void prepareCacheCollection(QCNetworkReply *reply, QCNetworkAccessManager *manager);
     [[nodiscard]] static SignalEmissionResult restoreRevalidatedCacheResponse(QCNetworkReply *reply);
     static void storeCacheResponse(QCNetworkReply *reply);
+    /// 普通与分块 mock 共用终态/重试；不引入原生传输的缓存回退。
+    static void finishMock(QCNetworkReplyPrivate *reply, const QCNetworkMockData &data);
 #ifdef QCURL_ENABLE_TEST_HOOKS
     /// 仅测试直接进入 adapter 的错误线程拒绝，不经公共入口的排队投递。
     static void pauseOnCurrentThreadForTest(QCNetworkReply *reply, PauseMode mode);
