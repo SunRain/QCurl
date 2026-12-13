@@ -152,7 +152,7 @@ def _prepare_manifest_authority_repo(tmp_path: Path) -> tuple[Path, list[Path]]:
         repo
         / ".helloagents/plans/202609021948_qcurl_overdesign_compat_cleanup_remediation"
     )
-    authority = [repo / "docs/dev/release/2.3.0-release-contract.md"]
+    authority = [repo / "docs/dev/release/2.4.0-release-contract.md"]
     local_files = [
         package / name for name in ("requirements.md", "plan.md", "contract.json", "tasks.md")
     ]
@@ -184,7 +184,7 @@ def _prepare_manifest_authority_repo(tmp_path: Path) -> tuple[Path, list[Path]]:
     exclude = repo / ".git/info/exclude"
     exclude.write_text(
         exclude.read_text(encoding="utf-8")
-        + "\n.helloagents/\ndocs/dev/archive/reviews/\ndocs/dev/release/2.3.0-release-contract.md\n",
+        + "\n.helloagents/\ndocs/dev/archive/reviews/\ndocs/dev/release/2.4.0-release-contract.md\n",
         encoding="utf-8",
     )
     return repo, authority
@@ -202,7 +202,7 @@ def test_default_authority_paths_bind_versioned_release_contract(
     ]
 
     assert relative_paths == [
-        "docs/dev/release/2.3.0-release-contract.md",
+        "docs/dev/release/2.4.0-release-contract.md",
     ]
 
 
@@ -1319,7 +1319,7 @@ def _full_manifest_fixture(
     tier: run_release_gate.GateTier = run_release_gate.GateTier.FULL,
 ):
     repo = _init_identity_repo(tmp_path) if repo is None else repo
-    authority = repo / "docs/dev/release/2.3.0-release-contract.md"
+    authority = repo / "docs/dev/release/2.4.0-release-contract.md"
     authority.parent.mkdir(parents=True)
     authority.write_text("release authority fixture\n", encoding="utf-8")
     trees = {

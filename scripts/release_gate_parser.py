@@ -29,7 +29,7 @@ def add_manifest_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         action="append",
         default=[],
-        help="authority input; full/release require only docs/dev/release/2.3.0-release-contract.md",
+        help="authority input; full/release require only docs/dev/release/2.4.0-release-contract.md",
     )
     parser.add_argument(
         "--snapshot-only",

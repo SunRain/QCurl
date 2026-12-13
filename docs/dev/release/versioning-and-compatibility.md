@@ -2,7 +2,7 @@
 
 从 **2.1.0** 起，QCurl 以 `major.minor` 为兼容版本线。后续 patch 必须向后兼容本线所有较早正式 patch 的公共源码、受支持 shared ABI、安装消费和公开行为。改变 major 或 minor 后不承诺兼容，升级前须查阅迁移说明并重建下游。
 
-这是项目自定义版本政策，**不是 SemVer 的 minor 兼容规则**；不能从 major 相同推导兼容。历史 2.0 的合同与 tag 保留原义，不追溯适用本政策。当前发布输入和资格条件见唯一 [2.3.0 发布合同](2.3.0-release-contract.md)，执行命令见[发布操作](release-procedure.md)。
+这是项目自定义版本政策，**不是 SemVer 的 minor 兼容规则**；不能从 major 相同推导兼容。历史 2.0 的合同与 tag 保留原义，不追溯适用本政策。当前发布输入和资格条件见唯一 [2.4.0 发布合同](2.4.0-release-contract.md)，执行命令见[发布操作](release-procedure.md)。2.4.0 开发整改不要求正式 snapshot / round-trip；这不撤销下文正式发布时建立参考的要求。
 
 ## 1. 版本数字与方向
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | `2.1.0 → 2.1.1` | 同线向后兼容 |
 | `2.1.0 / 2.1.1 → 2.1.2` | 保留此前每个 patch 的公共合同，包括中间 patch 新增能力 |
-| `2.0.x → 2.1.x`、`2.1.x → 2.2.x` | 新版本线；不保证源码、ABI、安装或行为兼容 |
+| `2.0.x → 2.1.x`、`2.1.x → 2.2.x`、`2.3.x → 2.4.x` | 新版本线；不保证源码、ABI、安装或行为兼容 |
 | `2.x → 3.x` | 不保证兼容；major 也可表达较大的产品或架构变化 |
 | `2.1.2 → 2.1.0` | 不承诺降级兼容，新接口不能假定旧库提供 |
 
@@ -60,24 +60,26 @@ Clang、ASan/UBSan/LSan 和 static 继续承担产品验证职责，不据此承
 | 历史 2.0.0 | `libQCurl.so.2` | `libQCurlOtherExtras.so.2` |
 | 2.1.x | `libQCurl.so.2.1` | `libQCurlOtherExtras.so.2.1` |
 | 2.2.x | `libQCurl.so.2.2` | `libQCurlOtherExtras.so.2.2` |
+| 2.3.x | `libQCurl.so.2.3` | `libQCurlOtherExtras.so.2.3` |
+| 2.4.x | `libQCurl.so.2.4` | `libQCurlOtherExtras.so.2.4` |
 
 例如 2.1.2 的实体文件是 `libQCurl.so.2.1.2`，SONAME 仍为 `.so.2.1`。2.1 不提供 `.so.2` 指向 `.so.2.1` 的兼容链接；不能用重命名或链接让旧线程序静默加载新线。未来 patch 若无法保持 ABI，须进入新 minor，不能只换 SONAME 后继续发布 patch。
 
 CMake 使用 `SameMinorVersion`：候选 major/minor 与请求一致，且不得低于请求的最低 patch。下游写明所需最低 patch：
 
 ```cmake
-find_package(QCurl 2.2.0 CONFIG REQUIRED)
+find_package(QCurl 2.4.0 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE QCurl::QCurl)
 ```
 
-若使用后续 patch 新增接口，应把 `2.2.0` 提高到首次提供该接口的 patch。`EXACT` 会禁止兼容更新，不是通常的消费方式；不推荐用跨 minor 的 CMake 版本区间替代版本线规则。
+若使用后续 patch 新增接口，应把 `2.4.0` 提高到首次提供该接口的 patch。`EXACT` 会禁止兼容更新，不是通常的消费方式；不推荐用跨 minor 的 CMake 版本区间替代版本线规则。
 
-假定安装候选为 2.2.2，请求 2.2.0、2.2.1、2.2.2 应接受，2.1.0、2.3.0、2.2.3 应拒绝；这说明匹配规则，不表示这些 patch 都已发布。无版本请求只选择安装包及默认组件，不能表达所需版本线。
+假定安装候选为 2.4.2，请求 2.4.0、2.4.1、2.4.2 应接受，2.3.0、2.5.0、2.4.3 应拒绝；这说明匹配规则，不表示这些 patch 都已发布。无版本请求只选择安装包及默认组件，不能表达所需版本线。
 
 pkg-config 自身没有 CMake 的版本线规则，调用方须明确两个约束：
 
 ```bash
-pkg-config --exists 'qcurl >= 2.2.0' 'qcurl < 2.3.0'
+pkg-config --exists 'qcurl >= 2.4.0' 'qcurl < 2.5.0'
 ```
 
 Other Extras 使用同样的 `qcurl-other-extras` 区间；包内 `.pc` 对 Core 保持精确同版依赖，避免混装。组件 opt-in、静态传递依赖与初始化见[快速开始](../../user/quickstart.md)。

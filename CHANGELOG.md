@@ -3,6 +3,23 @@
 记录 QCurl 当前版本和历史版本。历史说明保留当时的交付与兼容范围，维护资料见[历史索引](docs/dev/archive/README.md)。
 
 <a id="current-release"></a>
+## [2.4.0] - 开发中
+
+2.4.0 开启新的兼容线，统一交付 `src/` 审查的生命周期、正确性和公开 API/ABI 修订。**本条目描述已批准的候选目标，不是全部实现已验收、tag 已创建或正式发布证明。** 从 2.3 升级须调整受影响调用并重建下游，见[迁移到 2.4](docs/user/migration-2.4.md)。
+
+### 版本与公开接口
+
+- `PROJECT_VERSION=2.4.0`；Core 与 Other Extras 使用 `VERSION 2.4.0`、`SOVERSION 2.4`，CMake 包继续采用 `SameMinorVersion`，Arch 完整开发包为 `qcurl 2.4.0-1`。不提供旧 SONAME 兼容链接。
+- 最低依赖保持 Qt 6.10.3、libcurl 8.14.1、CMake 3.16、GCC 11 / C++17；Core 不增加 `Qt6::CorePrivate`。
+
+### 验收与保留边界
+
+- 本轮开发验收覆盖构建、严格行为回归、public-api 快慢路径、要求 HTTP/3 的一致性门禁和独立 installed consumer；本条目不记录未经核实的 PASS。
+- 正式 ABI snapshot 和 round-trip 不属于本轮完成门槛；未来 2.4.0 首版正式发布仍须由冻结 Release producer 捕获并验证参考。合同见[2.4.0 发布合同](docs/dev/release/2.4.0-release-contract.md)。
+- 未来正式发布保留五树 `full/final`、GCC/Clang 测试、ASan/UBSan/LSan、UCE nightly 与独立 verifier；两树 `release` 子集通过不能替代完整资格。本轮未执行这些正式发布步骤，不记录发布 PASS。
+- 缓存容器与 LoggerHandle 分配结构大改未纳入本次交付。
+
+<a id="2.3.0-release"></a>
 ## [2.3.0] - 2026-12-03
 
 2.3.0 开启新兼容线，包含 `v2.2.1` 之后的 25 个请求、缓存、下载、WebSocket、日志与诊断主题修复。升级须调整受影响调用并重建下游，见[迁移到 2.3](docs/user/migration-2.3.md)。

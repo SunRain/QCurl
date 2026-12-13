@@ -1,6 +1,6 @@
 # QCurl 文档
 
-本文档对应 **QCurl 2.3.0**。同 `major.minor` 后续 patch 保护全部已发布 Public 组件，含 Preview。跨 minor 升级须检查迁移说明并重建下游。实际发布条件及两树验收范围见[2.3.0 发布合同](dev/release/2.3.0-release-contract.md)。
+本文档对应 **QCurl 2.4.0 开发候选**，不表示已发布。同 `major.minor` 后续 patch 保护全部已发布 Public 组件，含 Preview。跨 minor 升级须检查迁移说明并重建下游。本轮开发整改与未来正式发布的验收边界见[2.4.0 发布合同](dev/release/2.4.0-release-contract.md)。
 
 ## 用户
 
@@ -11,7 +11,9 @@
 | 请求、HTTP 版本、代理、TLS、重试、缓存和上传 | [常见配置](user/configuration.md) |
 | lane、优先级、reservation、取消与通知 | [Lane scheduler](user/lane-scheduler.md) |
 | 传输暂停、下载背压与上传源暂停 | [流控](user/flow-control.md) |
-| 从 2.2 升级当前 API/包 | [迁移到 2.3](user/migration-2.3.md) |
+| 从 2.3 升级当前 API/包 | [迁移到 2.4](user/migration-2.4.md) |
+| 从 2.2 升级历史 2.3 API/包 | [迁移到 2.3](user/migration-2.3.md) |
+| 从 2.1 升级历史 2.2 API/包 | [迁移到 2.2](user/migration-2.2.md) |
 | 从 2.0 升级历史 2.1 API/包 | [迁移到 2.1](user/migration-2.1.md) |
 | 追溯 1.0 → 2.0 的迁移 | [历史迁移到 2.0](user/migration-2.0.md) |
 
@@ -39,10 +41,11 @@
 ### 发布与证据
 
 - [版本与兼容政策](dev/release/versioning-and-compatibility.md)：版本线、Public/Preview、ABI 环境和消费规则。
-- [2.3.0 发布合同](dev/release/2.3.0-release-contract.md)规定当前两树 release 验收与首版 snapshot 参考。
-- [发布操作](dev/release/release-procedure.md)包含两树验收、候选验证、打包与远端发布命令。
+- [2.4.0 发布合同](dev/release/2.4.0-release-contract.md)区分开发整改验收与未来正式发布；正式 snapshot / round-trip 不属于本轮开发门槛。
+- [发布操作](dev/release/release-procedure.md)包含未来正式发布时的五树 full/final 验收、首版参考、打包与远端发布命令，不代表这些步骤已执行。
 - [UCE 使用与证据](dev/uce/README.md)：启动、tier、schema 入口与归档判据。
 - [供应链安全](dev/release/supply-chain.md)。
 - [ABI 参考操作](dev/release/stable-abi-contract-and-baseline.md)：首版 capture、自测和后续 patch 的 first/latest 比较。
+- [2.3.0 历史合同](dev/release/2.3.0-release-contract.md)：保留 2.3 发布身份和验收含义。
 - [2.0 历史合同](dev/release/2.0.0-hard-break-release-contract.md)：保留当时事实，不是当前 authority。
 - [历史索引](dev/archive/README.md)：已发布 1.0、pre-1.0、dated review 与旧任务/ABI 证据；仅作追溯。

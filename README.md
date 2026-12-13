@@ -4,18 +4,18 @@
 
 ## 当前版本与消费边界
 
-**当前版本为 2.3.0，开启 2.3 兼容线。** 本版包含请求、缓存、下载和 WebSocket 修复，升级需按迁移说明调整并重建下游。同 `major.minor` 后续 patch 保护全部已发布 Public 组件，含 Preview。
+**当前开发候选为 2.4.0，开启 2.4 兼容线。** 本版收拢生命周期、协议和边界修复，并调整错误信号、Range、配置结果与共享值 API；升级需按迁移说明调整并重建下游。同 `major.minor` 后续 patch 保护全部已发布 Public 组件，含 Preview。
 
-Linux 两个运行库使用 `SOVERSION 2.3`，包版本匹配采用 `SameMinorVersion`。本次发布执行 release-shared 与 release-static 两树验收，使用 snapshot 捕获并验证首版兼容参考。验证范围和实际交付条件见[发布合同](docs/dev/release/2.3.0-release-contract.md)。
+Linux 两个运行库使用 `SOVERSION 2.4`，包版本匹配采用 `SameMinorVersion`。本轮开发整改验收不要求正式 ABI snapshot 或 round-trip；未来正式发布仍须从冻结的 Release producer 捕获并验证首版参考。版本号与文档更新不表示已通过验收或已发布，边界见[发布合同](docs/dev/release/2.4.0-release-contract.md)。
 
 | 逻辑组件 | 消费方式与边界 |
 | --- | --- |
-| Core | `find_package(QCurl 2.3.0 CONFIG REQUIRED)` 默认只导入 `QCurl::QCurl`；异步 HTTP 与公共配置、调度、缓存和传输 API |
+| Core | `find_package(QCurl 2.4.0 CONFIG REQUIRED)` 默认只导入 `QCurl::QCurl`；异步 HTTP 与公共配置、调度、缓存和传输 API |
 | Blocking Extras | 显式 `COMPONENTS BlockingExtras` / `QCurl::BlockingExtras`；同步值结果，实现随 Core 物理库交付 |
 | Other Extras | 显式 `COMPONENTS OtherExtras` / `QCurl::OtherExtras`；Diagnostics、WebSocket 为 Preview，Middleware Extras 为 Stable，均非默认 Core |
 | Test Support | 显式 `COMPONENTS TestSupport` / `QCurl::TestSupport`；仅供开发测试的静态库，不是生产 Runtime |
 
-Preview 是成熟度，Internal 是可见性，不是额外组件；Preview 公共接口也受同线 patch 保护。精确安装面见[公共头边界](docs/dev/architecture/public-header-boundary.md)，发布承诺见[当前正式合同](docs/dev/release/2.3.0-release-contract.md)，从 2.2 升级见[迁移到 2.3](docs/user/migration-2.3.md)。
+Preview 是成熟度，Internal 是可见性，不是额外组件；Preview 公共接口也受同线 patch 保护。精确安装面见[公共头边界](docs/dev/architecture/public-header-boundary.md)，发布承诺见[当前发布合同](docs/dev/release/2.4.0-release-contract.md)，从 2.3 升级见[迁移到 2.4](docs/user/migration-2.4.md)。
 
 ## 依赖
 
