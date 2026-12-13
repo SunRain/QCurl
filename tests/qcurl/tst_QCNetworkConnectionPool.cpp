@@ -4,6 +4,7 @@
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkConnectionPoolConfig.h"
 #include "QCNetworkConnectionPoolManager.h"
+#include "QCNetworkConnectionPoolManager_p.h"
 #include "QCNetworkError.h"
 #include "QCNetworkHttpVersion.h"
 #include "QCNetworkReply.h"
@@ -25,6 +26,9 @@ class TestConnectionPool : public QObject
 {
     Q_OBJECT
 
+public:
+    TestConnectionPool() = default;
+
 private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
@@ -38,6 +42,7 @@ private Q_SLOTS:
     void testConfigPresets();
     void testInvalidConfig();
     void testManagerRejectsInvalidConfigTransactionally();
+    void invalidHandleAcceptsNullError();
 
     // 统计测试
     void testStatistics();
@@ -47,8 +52,20 @@ private Q_SLOTS:
     void testConnectionReuse();
 
 private:
+    Q_DISABLE_COPY_MOVE(TestConnectionPool)
+
     QCNetworkAccessManager *m_manager = nullptr;
 };
+
+void TestConnectionPool::invalidHandleAcceptsNullError()
+{
+    QVERIFY(!Internal::QCNetworkConnectionPoolManagerInternal::configureCurlHandle(
+        nullptr, QCNetworkConnectionPoolConfig(), nullptr));
+    QString error;
+    QVERIFY(!Internal::QCNetworkConnectionPoolManagerInternal::configureCurlHandle(
+        nullptr, QCNetworkConnectionPoolConfig(), &error));
+    QVERIFY(!error.isEmpty());
+}
 
 void TestConnectionPool::initTestCase()
 {

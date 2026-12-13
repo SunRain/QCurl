@@ -21,6 +21,20 @@ namespace QCurl {
 class QCCurlMultiManagerTestAccess final
 {
 public:
+    /// 仅在 owner thread 创建和销毁独立 engine，避免复用已经关闭的线程单例。
+    [[nodiscard]] static QCCurlMultiManager *createManager() { return new QCCurlMultiManager; }
+    static void destroyManager(QCCurlMultiManager *manager) { delete manager; }
+    /// 检查 domain 创建的可选诊断参数；成功对象仍在 owner thread 正常关闭。
+    [[nodiscard]] static bool createAndRetireDomain(QCCurlMultiManager *manager, QString *error)
+    {
+        auto domain = manager->createDomain(error);
+        if (!domain) {
+            return false;
+        }
+        manager->retireDomain(domain.get());
+        return true;
+    }
+
     /**
      * @brief 为 share detach 故障注入绑定临时 share handle。
      *

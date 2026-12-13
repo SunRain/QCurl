@@ -78,6 +78,7 @@ enum class NetworkError {
  *
  * @param code libcurl 的错误码数值（CURLcode）
  * @return NetworkError 对应的网络错误枚举
+ * 输入为负数或映射结果超出 int 范围时返回 Unknown。
  */
 [[nodiscard]] QCURL_EXPORT NetworkError fromCurlCode(int code) noexcept;
 

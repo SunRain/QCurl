@@ -5,14 +5,19 @@
 
 #include "QCNetworkError.h"
 
-#include <curl/curl.h>
 #include <QtTest/QtTest>
+
+#include <curl/curl.h>
+#include <limits>
 
 using namespace QCurl;
 
 class TestQCNetworkError : public QObject
 {
     Q_OBJECT
+
+public:
+    TestQCNetworkError() = default;
 
 private Q_SLOTS:
     void initTestCase();
@@ -25,12 +30,17 @@ private Q_SLOTS:
 
     // 转换函数测试
     void testFromCurlCode();
+    void invalidCurlCodes_data();
+    void invalidCurlCodes();
     void testFromHttpCode();
 
     // 工具函数测试
     void testIsHttpError();
     void testIsCurlError();
     void testErrorString();
+
+private:
+    Q_DISABLE_COPY_MOVE(TestQCNetworkError)
 };
 
 void TestQCNetworkError::initTestCase()
@@ -86,6 +96,27 @@ void TestQCNetworkError::testFromCurlCode()
     NetworkError connError = fromCurlCode(CURLE_COULDNT_CONNECT);
     QVERIFY(connError != NetworkError::NoError);
     QVERIFY(isCurlError(connError));
+}
+
+void TestQCNetworkError::invalidCurlCodes_data()
+{
+    QTest::addColumn<int>("code");
+    QTest::addColumn<int>("expected");
+    constexpr int maximum = std::numeric_limits<int>::max();
+    constexpr int base    = static_cast<int>(NetworkError::CurlErrorBase);
+    constexpr int unknown = static_cast<int>(NetworkError::Unknown);
+    QTest::newRow("negative") << -1 << unknown;
+    QTest::newRow("minimum") << std::numeric_limits<int>::min() << unknown;
+    QTest::newRow("last-representable") << (maximum - base) << maximum;
+    QTest::newRow("first-overflow") << (maximum - base + 1) << unknown;
+    QTest::newRow("maximum") << maximum << unknown;
+}
+
+void TestQCNetworkError::invalidCurlCodes()
+{
+    QFETCH(int, code);
+    QFETCH(int, expected);
+    QCOMPARE(static_cast<int>(fromCurlCode(code)), expected);
 }
 
 void TestQCNetworkError::testFromHttpCode()

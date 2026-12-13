@@ -7,6 +7,7 @@
 #include "private/QCCurlOptionAdapter_p.h"
 
 #include <QDebug>
+#include <QLoggingCategory>
 #include <QMutex>
 #include <QMutexLocker>
 
@@ -14,6 +15,8 @@
 #include <curl/curl.h>
 
 namespace QCurl {
+
+Q_LOGGING_CATEGORY(lcConnectionPool, "qcurl.connectionpool")
 
 namespace {
 
@@ -41,21 +44,12 @@ QCNetworkConnectionPoolManager *QCNetworkConnectionPoolManager::instance()
 QCNetworkConnectionPoolManager::QCNetworkConnectionPoolManager()
     : d_ptr(new QCNetworkConnectionPoolManagerPrivate)
 {
-    qDebug() << "QCNetworkConnectionPoolManager: Initialized with default config";
-    qDebug() << "  - HTTP/2 multiplexing:"
-             << (d_ptr->config.multiplexingEnabled() ? "enabled" : "disabled");
+    qCDebug(lcConnectionPool) << "QCNetworkConnectionPoolManager: Initialized with default config";
+    qCDebug(lcConnectionPool) << "  - HTTP/2 multiplexing:"
+                              << (d_ptr->config.multiplexingEnabled() ? "enabled" : "disabled");
 }
 
-QCNetworkConnectionPoolManager::~QCNetworkConnectionPoolManager()
-{
-    qDebug() << "QCNetworkConnectionPoolManager: Destroyed";
-    qDebug() << "  - Total requests:" << d_ptr->totalRequests;
-    qDebug() << "  - Reused connections:" << d_ptr->reusedConnections;
-    if (d_ptr->totalRequests > 0) {
-        qDebug() << "  - Reuse rate:" << (d_ptr->reusedConnections * 100.0 / d_ptr->totalRequests)
-                 << "%";
-    }
-}
+QCNetworkConnectionPoolManager::~QCNetworkConnectionPoolManager() = default;
 
 QCNetworkConnectionPoolManager::UpdateResult QCNetworkConnectionPoolManager::setConfig(
     const QCNetworkConnectionPoolConfig &config)
@@ -79,7 +73,9 @@ bool Internal::QCNetworkConnectionPoolManagerInternal::configureCurlHandle(
     CURL *handle, const QCNetworkConnectionPoolConfig &cfg, QString *error)
 {
     if (!handle) {
-        *error = QStringLiteral("连接池配置缺少 easy handle");
+        if (error) {
+            *error = QStringLiteral("连接池配置缺少 easy handle");
+        }
         return false;
     }
     const auto set = [handle, error](QCurl::Internal::CurlOptions::Option option, long value) {
@@ -87,9 +83,11 @@ bool Internal::QCNetworkConnectionPoolManagerInternal::configureCurlHandle(
         if (code == CURLE_OK) {
             return true;
         }
-        *error = QStringLiteral("连接池设置 %1 失败：%2")
-                     .arg(QString::fromLatin1(option.name),
-                          QString::fromLatin1(curl_easy_strerror(code)));
+        if (error) {
+            *error = QStringLiteral("连接池设置 %1 失败：%2")
+                         .arg(QString::fromLatin1(option.name),
+                              QString::fromLatin1(curl_easy_strerror(code)));
+        }
         return false;
     };
     return set(QCURL_CURL_OPTION(CURLOPT_TCP_KEEPALIVE), 1L)
@@ -138,12 +136,12 @@ QCNetworkConnectionPoolStatistics QCNetworkConnectionPoolManager::statistics() c
 
 void QCNetworkConnectionPoolManager::resetStatistics()
 {
-    QMutexLocker locker(&d_ptr->mutex);
-
-    qDebug() << "QCNetworkConnectionPoolManager: Resetting statistics";
-
-    d_ptr->totalRequests     = 0;
-    d_ptr->reusedConnections = 0;
+    {
+        QMutexLocker locker(&d_ptr->mutex);
+        d_ptr->totalRequests     = 0;
+        d_ptr->reusedConnections = 0;
+    }
+    qCDebug(lcConnectionPool) << "QCNetworkConnectionPoolManager: Resetting statistics";
 }
 
 } // namespace QCurl

@@ -23,6 +23,8 @@ private Q_SLOTS:
     void idleDomainsAreBoundedAndAgeWithoutAdmission();
     void requiredResourceFailureDoesNotSend_data();
     void requiredResourceFailureDoesNotSend();
+    void optionalNativeDiagnostics_data();
+    void optionalNativeDiagnostics();
     void retryPinsDomainUntilTerminalState_data();
     void retryPinsDomainUntilTerminalState();
     void cookieOperationEarlyExitKeepsNativeLifetime_data();

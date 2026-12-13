@@ -22,11 +22,15 @@ bool QCCurlMultiManager::applyLimitsConfig(QCCurlMultiDomain *domain,
     if (QThread::currentThread() != thread() || !domain || !domain->multi || domain->driverFailed
         || m_isPoisoned.load(std::memory_order_relaxed)
         || m_isShuttingDown.load(std::memory_order_relaxed)) {
-        *error = QStringLiteral("multi 配置必须在可用引擎的所属线程应用");
+        if (error) {
+            *error = QStringLiteral("multi 配置必须在可用引擎的所属线程应用");
+        }
         return false;
     }
     if (!config.isValid()) {
-        *error = QStringLiteral("连接池配置超出可用范围");
+        if (error) {
+            *error = QStringLiteral("连接池配置超出可用范围");
+        }
         return false;
     }
     return applyMultiLongOption(domain,
@@ -79,8 +83,11 @@ bool QCCurlMultiManager::applyMultiLongOption(QCCurlMultiDomain *domain,
         stateSlot = value;
         return true;
     }
-    *error = QStringLiteral("multi 设置 %1 失败：%2")
-                 .arg(QString::fromLatin1(optionName), QString::fromLatin1(curl_multi_strerror(rc)));
+    if (error) {
+        *error = QStringLiteral("multi 设置 %1 失败：%2")
+                     .arg(QString::fromLatin1(optionName),
+                          QString::fromLatin1(curl_multi_strerror(rc)));
+    }
     return false;
 }
 

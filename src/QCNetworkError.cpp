@@ -1,6 +1,7 @@
 #include "QCNetworkError.h"
 
 #include <curl/curl.h>
+#include <limits>
 
 namespace QCurl {
 
@@ -85,13 +86,16 @@ QString errorString(NetworkError error)
 
 NetworkError fromCurlCode(int codeValue) noexcept
 {
-    const CURLcode code = static_cast<CURLcode>(codeValue);
-    if (code == CURLE_OK) {
+    constexpr int base = static_cast<int>(NetworkError::CurlErrorBase);
+    if (codeValue < 0 || codeValue > std::numeric_limits<int>::max() - base) {
+        return NetworkError::Unknown;
+    }
+    if (codeValue == CURLE_OK) {
         return NetworkError::NoError;
     }
 
     // 常见错误映射
-    switch (code) {
+    switch (codeValue) {
         case CURLE_COULDNT_RESOLVE_HOST:
             return NetworkError::HostNotFound;
         case CURLE_COULDNT_CONNECT:
@@ -109,7 +113,7 @@ NetworkError fromCurlCode(int codeValue) noexcept
             return NetworkError::InvalidRequest;
         default:
             // 其他 libcurl 错误映射到 CurlErrorBase + code
-            return static_cast<NetworkError>(static_cast<int>(NetworkError::CurlErrorBase) + code);
+            return static_cast<NetworkError>(base + codeValue);
     }
 }
 

@@ -20,6 +20,50 @@
 using namespace QCurl;
 using Access = QCCurlMultiManagerTestAccess;
 
+void TestQCCurlMultiDomains::optionalNativeDiagnostics_data()
+{
+    QTest::addColumn<int>("scenario");
+    QTest::addColumn<QByteArray>("fault");
+    QTest::newRow("limits-success") << 0 << QByteArray{};
+    QTest::newRow("limits-invalid") << 1 << QByteArray{};
+    QTest::newRow("limits-closed") << 2 << QByteArray{};
+    QTest::newRow("limits-option") << 0 << QByteArray("CURLMOPT_MAX_TOTAL_CONNECTIONS");
+    QTest::newRow("domain-success") << 3 << QByteArray{};
+    QTest::newRow("domain-init") << 3 << QByteArray("init");
+    QTest::newRow("domain-callbacks") << 3 << QByteArray("callbacks");
+    QTest::newRow("limits-wrong-thread") << 4 << QByteArray{};
+}
+
+void TestQCCurlMultiDomains::optionalNativeDiagnostics()
+{
+    QFETCH(int, scenario);
+    QFETCH(QByteArray, fault);
+    auto *engine       = Access::createManager();
+    const auto destroy = qScopeGuard([engine] { Access::destroyManager(engine); });
+    QVERIFY(engine->isReady());
+    const auto restore = qScopeGuard([] { qunsetenv("QCURL_TEST_FORCE_MULTI_FAILURE"); });
+    qputenv("QCURL_TEST_FORCE_MULTI_FAILURE", fault);
+    QCNetworkConnectionPoolConfig config;
+    if (scenario == 1) {
+        config.setMultiMaxTotalConnections(-1);
+    } else if (scenario == 2) {
+        engine->shutdownForTest();
+    }
+    bool result = false;
+    if (scenario == 3) {
+        result = Access::createAndRetireDomain(engine, nullptr);
+    } else if (scenario == 4) {
+        std::unique_ptr<QThread> worker(
+            QThread::create([&] { result = engine->applyLimitsConfig(config, nullptr); }));
+        worker->start();
+        QVERIFY(worker->wait(3000));
+    } else {
+        result = engine->applyLimitsConfig(config, nullptr);
+    }
+    QCOMPARE(result, (scenario == 0 || scenario == 3) && fault.isEmpty());
+}
+
+
 QCNetworkRequest TestQCCurlMultiDomains::requestFor(const ResolveTestServer &server,
                                                     const QString &address)
 {
