@@ -54,6 +54,11 @@ void QCNetworkReply::cancel()
     Q_UNUSED(d->setState(ReplyState::Cancelled));
 }
 
+void QCNetworkReply::abortWithError(NetworkError error)
+{
+    abortWithError(error, QString());
+}
+
 void QCNetworkReply::abortWithError(NetworkError error, const QString &message)
 {
     if (QThread::currentThread() != thread()) {

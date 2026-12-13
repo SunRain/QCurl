@@ -88,9 +88,11 @@ public:
                            CookieFileModeFlag flag = CookieFileModeFlag::ReadWrite);
 
     /// 导入 cookies 到当前 manager 的 cookie store（仅在 shareCookies 开启时可用）。
+    [[nodiscard]] bool importCookies(const QList<QCCookie> &cookies);
+    /// 按显式来源补全 cookie 域名，失败时不修改已有 store。
     [[nodiscard]] bool importCookies(const QList<QCCookie> &cookies,
-                                     const QUrl &originUrl = QUrl(),
-                                     QString *error        = nullptr);
+                                     const QUrl &originUrl,
+                                     QString *error = nullptr);
 
     /**
      * @brief 导出当前 manager 的 cookies（仅在 shareCookies 开启时可用）。
@@ -98,19 +100,24 @@ public:
      * @param error 可选错误输出；返回空值时写入失败原因。
      * @return 空值表示导出失败；空列表表示导出成功但没有匹配 cookie。
      */
-    [[nodiscard]] std::optional<QList<QCCookie>> exportCookies(const QUrl &filterUrl = QUrl(),
+    [[nodiscard]] std::optional<QList<QCCookie>> exportCookies(const QUrl &filterUrl,
                                                                QString *error = nullptr) const;
+    /// 导出当前 share context 可见的全部 cookies。
+    [[nodiscard]] std::optional<QList<QCCookie>> exportCookies() const;
 
     /// 清空当前 manager 的 cookie store（仅在 shareCookies 开启时可用）。
     [[nodiscard]] bool clearAllCookies(QString *error = nullptr);
 
     /// 在 manager owner thread 异步导入 cookies，并返回唯一的结构化完成结果。
-    [[nodiscard]] QFuture<QCCookieOperationResult> importCookiesAsync(
-        const QList<QCCookie> &cookies, const QUrl &originUrl = QUrl());
+    [[nodiscard]] QFuture<QCCookieOperationResult> importCookiesAsync(const QList<QCCookie> &cookies,
+                                                                      const QUrl &originUrl);
+    /// 不指定来源的异步 cookie 导入；输入必须自行带有有效域名。
+    [[nodiscard]] QFuture<QCCookieOperationResult> importCookiesAsync(const QList<QCCookie> &cookies);
 
     /// 在 manager owner thread 异步导出 cookies，并返回唯一的结构化完成结果。
-    [[nodiscard]] QFuture<QCCookieExportResult> exportCookiesAsync(
-        const QUrl &filterUrl = QUrl()) const;
+    [[nodiscard]] QFuture<QCCookieExportResult> exportCookiesAsync(const QUrl &filterUrl) const;
+    /// 异步导出当前 share context 可见的全部 cookies。
+    [[nodiscard]] QFuture<QCCookieExportResult> exportCookiesAsync() const;
 
     /// 在 manager owner thread 异步清空 cookies，并返回唯一的结构化完成结果。
     [[nodiscard]] QFuture<QCCookieOperationResult> clearAllCookiesAsync();

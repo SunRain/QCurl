@@ -50,6 +50,12 @@ QCCookieOperationResult QCCookieOperationResult::success()
 }
 
 QCCookieOperationResult QCCookieOperationResult::failure(QCCookieAsyncError code,
+                                                         const QString &error)
+{
+    return failure(code, error, {});
+}
+
+QCCookieOperationResult QCCookieOperationResult::failure(QCCookieAsyncError code,
                                                          const QString &error,
                                                          const QString &policyCode)
 {
@@ -109,6 +115,11 @@ QCCookieExportResult QCCookieExportResult::success(const QList<QCCookie> &cookie
     result.d->errorCode = QCCookieAsyncError::None;
     result.d->cookies   = cookies;
     return result;
+}
+
+QCCookieExportResult QCCookieExportResult::failure(QCCookieAsyncError code, const QString &error)
+{
+    return failure(code, error, {});
 }
 
 QCCookieExportResult QCCookieExportResult::failure(QCCookieAsyncError code,

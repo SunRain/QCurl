@@ -175,56 +175,96 @@ public:
     [[nodiscard]] Options options() const;
     void setOptions(const Options &options);
 
-    [[nodiscard]] QCBlockingNetworkResult get(
-        const QCNetworkRequest &request, const QCBlockingRequestOptions &requestOptions = {}) const;
-    [[nodiscard]] QCBlockingNetworkResult head(
-        const QCNetworkRequest &request, const QCBlockingRequestOptions &requestOptions = {}) const;
+    [[nodiscard]] QCBlockingNetworkResult get(const QCNetworkRequest &request,
+                                              const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项执行 GET。
+    [[nodiscard]] QCBlockingNetworkResult get(const QCNetworkRequest &request) const;
+    [[nodiscard]] QCBlockingNetworkResult head(const QCNetworkRequest &request,
+                                               const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项执行 HEAD。
+    [[nodiscard]] QCBlockingNetworkResult head(const QCNetworkRequest &request) const;
     [[nodiscard]] QCBlockingNetworkResult deleteResource(
-        const QCNetworkRequest &request, const QCBlockingRequestOptions &requestOptions = {}) const;
-    [[nodiscard]] QCBlockingNetworkResult post(
-        const QCNetworkRequest &request,
-        const QByteArray &body,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
-    [[nodiscard]] QCBlockingNetworkResult put(
-        const QCNetworkRequest &request,
-        const QByteArray &body,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
-    [[nodiscard]] QCBlockingNetworkResult patch(
-        const QCNetworkRequest &request,
-        const QByteArray &body,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
-    [[nodiscard]] QCBlockingNetworkResult post(
-        const QCNetworkRequest &request,
-        QIODevice *body,
-        std::optional<qint64> sizeBytes                = std::nullopt,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
-    [[nodiscard]] QCBlockingNetworkResult put(
-        const QCNetworkRequest &request,
-        QIODevice *body,
-        std::optional<qint64> sizeBytes                = std::nullopt,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
+        const QCNetworkRequest &request, const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项执行 DELETE。
+    [[nodiscard]] QCBlockingNetworkResult deleteResource(const QCNetworkRequest &request) const;
+    [[nodiscard]] QCBlockingNetworkResult post(const QCNetworkRequest &request,
+                                               const QByteArray &body,
+                                               const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项发送内联 POST 请求体。
+    [[nodiscard]] QCBlockingNetworkResult post(const QCNetworkRequest &request,
+                                               const QByteArray &body) const;
+    [[nodiscard]] QCBlockingNetworkResult put(const QCNetworkRequest &request,
+                                              const QByteArray &body,
+                                              const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项发送内联 PUT 请求体。
+    [[nodiscard]] QCBlockingNetworkResult put(const QCNetworkRequest &request,
+                                              const QByteArray &body) const;
+    [[nodiscard]] QCBlockingNetworkResult patch(const QCNetworkRequest &request,
+                                                const QByteArray &body,
+                                                const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项发送内联 PATCH 请求体。
+    [[nodiscard]] QCBlockingNetworkResult patch(const QCNetworkRequest &request,
+                                                const QByteArray &body) const;
+    /// 以借用设备发送 POST；设备前置条件与期限见本类的 QObject 借用合同。
+    [[nodiscard]] QCBlockingNetworkResult post(const QCNetworkRequest &request,
+                                               QIODevice *body,
+                                               std::optional<qint64> sizeBytes,
+                                               const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项上传设备；省略长度时从可定位设备推导。
+    /// 设备前置条件与期限见本类的 QObject 借用合同。
+    [[nodiscard]] QCBlockingNetworkResult post(const QCNetworkRequest &request,
+                                               QIODevice *body,
+                                               std::optional<qint64> sizeBytes = std::nullopt) const;
+    /// 以借用设备发送 PUT；设备前置条件与期限见本类的 QObject 借用合同。
+    [[nodiscard]] QCBlockingNetworkResult put(const QCNetworkRequest &request,
+                                              QIODevice *body,
+                                              std::optional<qint64> sizeBytes,
+                                              const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项上传设备；省略长度时从可定位设备推导。
+    /// 设备前置条件与期限见本类的 QObject 借用合同。
+    [[nodiscard]] QCBlockingNetworkResult put(const QCNetworkRequest &request,
+                                              QIODevice *body,
+                                              std::optional<qint64> sizeBytes = std::nullopt) const;
     /// 发送无请求体的自定义方法；合法 HTTP token 保持原始大小写，非法 token 返回 InvalidRequest。
     [[nodiscard]] QCBlockingNetworkResult sendCustomRequest(
         const QCNetworkRequest &request,
         QByteArrayView method,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
+        const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项发送无请求体的自定义方法。
+    [[nodiscard]] QCBlockingNetworkResult sendCustomRequest(const QCNetworkRequest &request,
+                                                            QByteArrayView method) const;
     /// 发送带内联请求体的自定义方法；方法校验和原样发送规则与无请求体重载相同。
     [[nodiscard]] QCBlockingNetworkResult sendCustomRequest(
         const QCNetworkRequest &request,
         QByteArrayView method,
         const QByteArray &body,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
+        const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项发送带内联请求体的自定义方法。
+    [[nodiscard]] QCBlockingNetworkResult sendCustomRequest(const QCNetworkRequest &request,
+                                                            QByteArrayView method,
+                                                            const QByteArray &body) const;
+    /**
+     * @brief 同步下载并将响应体写入调用方提供的设备。
+     * @param request 本次下载的请求配置。
+     * @param output 非空、具有调用线程亲和性且预先打开可写的借用设备。
+     * @param requestOptions 本次同步请求的显式选项。
+     * @return 本次同步下载结果；设备校验或写入失败以 NetworkError::OutputDeviceError 报告。
+     * @note 保活、所有权及返回后的访问期限见本类的 QObject 借用合同。
+     */
     [[nodiscard]] QCBlockingNetworkResult downloadToDevice(
         const QCNetworkRequest &request,
         QIODevice *output,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
+        const QCBlockingRequestOptions &requestOptions) const;
+    /// 使用默认请求选项下载；设备前置条件与期限见本类的 QObject 借用合同。
+    [[nodiscard]] QCBlockingNetworkResult downloadToDevice(const QCNetworkRequest &request,
+                                                           QIODevice *output) const;
 
 private:
     [[nodiscard]] QCBlockingNetworkResult perform(
         const QCNetworkRequest &request,
         HttpMethod method,
         const QByteArray &body,
-        const QCBlockingRequestOptions &requestOptions = {}) const;
+        const QCBlockingRequestOptions &requestOptions) const;
     [[nodiscard]] QCBlockingNetworkResult perform(
         const QCNetworkRequest &request,
         HttpMethod method,

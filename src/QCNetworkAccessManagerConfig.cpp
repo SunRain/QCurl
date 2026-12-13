@@ -4,6 +4,27 @@
 
 namespace QCurl {
 
+bool QCNetworkAccessManager::importCookies(const QList<QCCookie> &cookies)
+{
+    return importCookies(cookies, QUrl());
+}
+
+std::optional<QList<QCCookie>> QCNetworkAccessManager::exportCookies() const
+{
+    return exportCookies(QUrl());
+}
+
+QFuture<QCCookieOperationResult> QCNetworkAccessManager::importCookiesAsync(
+    const QList<QCCookie> &cookies)
+{
+    return importCookiesAsync(cookies, QUrl());
+}
+
+QFuture<QCCookieExportResult> QCNetworkAccessManager::exportCookiesAsync() const
+{
+    return exportCookiesAsync(QUrl());
+}
+
 /// @brief 保存 access manager share handle 的隐式共享配置。
 class ShareHandleConfigData : public QSharedData
 {

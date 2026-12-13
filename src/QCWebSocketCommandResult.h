@@ -56,8 +56,10 @@ public:
      * @param error 面向调用方的诊断文本，不改变 socket 的连接错误状态。
      * @return 同步拒绝结果，接受字节数为 0。
      */
-    [[nodiscard]] static QCWebSocketCommandResult rejected(Status status,
-                                                           const QString &error = {});
+    [[nodiscard]] static QCWebSocketCommandResult rejected(Status status, const QString &error);
+
+    /// 创建无诊断文本的拒绝结果；拒绝状态与字节数规则同完整重载。
+    [[nodiscard]] static QCWebSocketCommandResult rejected(Status status);
 
     /**
      * @brief 返回同步接受状态。

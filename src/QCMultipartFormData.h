@@ -91,7 +91,9 @@ public:
      */
     [[nodiscard]] bool addFileField(const QString &fieldName,
                                     const QString &filePath,
-                                    const QString &mimeType = QString());
+                                    const QString &mimeType);
+    /// 从路径添加文件并自动检测 MIME；失败时保持原表单不变。
+    [[nodiscard]] bool addFileField(const QString &fieldName, const QString &filePath);
 
     /**
      * @brief 添加文件字段（从 QByteArray）

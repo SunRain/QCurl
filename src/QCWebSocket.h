@@ -184,14 +184,19 @@ public:
      * 执行优雅的关闭握手。发送关闭帧并等待服务器响应。
      * 关闭完成后发射 disconnected() 信号。
      *
-     * @param closeCode 关闭状态码（默认 Normal）
-     * @param reason 关闭原因描述（可选，最大 123 字节）
+     * @param closeCode 关闭状态码
+     * @param reason 关闭原因描述（可为空，最大 123 字节）
      * @return 同步命令接受结果；成功只表示关闭帧已进入发送链路。wrong-thread、状态或
      *         close code 拒绝不会改变连接状态和连接错误。
      * @see disconnected(), CloseCode
      */
-    [[nodiscard]] QCWebSocketCommandResult close(CloseCode closeCode   = CloseCode::Normal,
-                                                 const QString &reason = QString());
+    [[nodiscard]] QCWebSocketCommandResult close(CloseCode closeCode, const QString &reason);
+
+    /// 使用 Normal 关闭码和空原因发起关闭握手；接受与拒绝规则同完整重载。
+    [[nodiscard]] QCWebSocketCommandResult close();
+
+    /// 使用指定关闭码和空原因发起关闭握手；接受与拒绝规则同完整重载。
+    [[nodiscard]] QCWebSocketCommandResult close(CloseCode closeCode);
 
     /**
      * @brief 中止 WebSocket 连接
@@ -241,7 +246,10 @@ public:
      *
      * @see pongReceived()
      */
-    [[nodiscard]] QCWebSocketCommandResult ping(const QByteArray &payload = QByteArray());
+    [[nodiscard]] QCWebSocketCommandResult ping(const QByteArray &payload);
+
+    /// 发送空载荷 Ping；接受与拒绝规则同带载荷重载。
+    [[nodiscard]] QCWebSocketCommandResult ping();
 
     /**
      * @brief 发送 Pong 帧
@@ -254,7 +262,10 @@ public:
      *
      * @see pingReceived()
      */
-    [[nodiscard]] QCWebSocketCommandResult pong(const QByteArray &payload = QByteArray());
+    [[nodiscard]] QCWebSocketCommandResult pong(const QByteArray &payload);
+
+    /// 发送空载荷 Pong；接受与拒绝规则同带载荷重载。
+    [[nodiscard]] QCWebSocketCommandResult pong();
 
     /**
      * @brief 返回 WebSocket 配置。

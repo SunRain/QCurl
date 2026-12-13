@@ -63,7 +63,9 @@ public:
      * @param error 仅用于诊断的错误文本。
      * @pre status 必须是 Status::Success 以外的状态。
      */
-    static QCWebSocketAcquireResult failure(Status status, const QString &error = {});
+    static QCWebSocketAcquireResult failure(Status status, const QString &error);
+    /// 创建无诊断文本的失败结果；失败状态和 lease 规则同完整重载。
+    static QCWebSocketAcquireResult failure(Status status);
     [[nodiscard]] Status status() const noexcept;
     /**
      * @brief 获取成功 acquire 对应的不透明 lease id。
@@ -101,10 +103,13 @@ public:
     QCWebSocketPreWarmResult &operator=(QCWebSocketPreWarmResult &&other) noexcept;
 
     static QCWebSocketPreWarmResult success(int requested, int warmed);
+    /// 创建预热失败结果，保留请求数与已完成数；error 仅用于诊断。
     static QCWebSocketPreWarmResult failure(Status status,
                                             int requested,
                                             int warmed,
-                                            const QString &error = {});
+                                            const QString &error);
+    /// 创建无诊断文本的预热失败结果，保留请求数与已完成数。
+    static QCWebSocketPreWarmResult failure(Status status, int requested, int warmed);
     [[nodiscard]] Status status() const noexcept;
     [[nodiscard]] int requestedCount() const noexcept;
     [[nodiscard]] int warmedCount() const noexcept;

@@ -241,7 +241,10 @@ public:
      * 合法的空池清理是成功的 no-op。错误线程或销毁中的连接池会失败，
      * 不会排队到其他线程，也不会改变连接池状态。
      */
-    [[nodiscard]] bool clearPool(const QUrl &url = QUrl(), QString *error = nullptr);
+    [[nodiscard]] bool clearPool(const QUrl &url, QString *error = nullptr);
+
+    /// 清理全部连接且不输出诊断文本；线程和生命周期规则同带 URL 重载。
+    [[nodiscard]] bool clearPool();
 
     /**
      * @brief 预热连接
@@ -279,7 +282,10 @@ public:
      * @param url WebSocket URL，如果为空则返回全局统计
      * @return 统计信息结构体
      */
-    QCWebSocketPoolStats statistics(const QUrl &url = QUrl()) const;
+    QCWebSocketPoolStats statistics(const QUrl &url) const;
+
+    /// 返回全局统计快照；线程和生命周期规则同带 URL 重载。
+    QCWebSocketPoolStats statistics() const;
 
 Q_SIGNALS:
     /**

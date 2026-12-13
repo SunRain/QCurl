@@ -125,25 +125,43 @@ void QCBlockingNetworkClient::setOptions(const Options &options)
     d->options = options;
 }
 
+QCBlockingNetworkResult QCBlockingNetworkClient::get(const QCNetworkRequest &request) const
+{
+    return get(request, QCBlockingRequestOptions());
+}
+
 QCBlockingNetworkResult QCBlockingNetworkClient::get(
-    const QCNetworkRequest &request,
-    const QCBlockingRequestOptions &requestOptions) const
+    const QCNetworkRequest &request, const QCBlockingRequestOptions &requestOptions) const
 {
     return perform(request, HttpMethod::Get, QByteArray(), requestOptions);
 }
 
+QCBlockingNetworkResult QCBlockingNetworkClient::head(const QCNetworkRequest &request) const
+{
+    return head(request, QCBlockingRequestOptions());
+}
+
 QCBlockingNetworkResult QCBlockingNetworkClient::head(
-    const QCNetworkRequest &request,
-    const QCBlockingRequestOptions &requestOptions) const
+    const QCNetworkRequest &request, const QCBlockingRequestOptions &requestOptions) const
 {
     return perform(request, HttpMethod::Head, QByteArray(), requestOptions);
 }
 
+QCBlockingNetworkResult QCBlockingNetworkClient::deleteResource(const QCNetworkRequest &request) const
+{
+    return deleteResource(request, QCBlockingRequestOptions());
+}
+
 QCBlockingNetworkResult QCBlockingNetworkClient::deleteResource(
-    const QCNetworkRequest &request,
-    const QCBlockingRequestOptions &requestOptions) const
+    const QCNetworkRequest &request, const QCBlockingRequestOptions &requestOptions) const
 {
     return perform(request, HttpMethod::Delete, QByteArray(), requestOptions);
+}
+
+QCBlockingNetworkResult QCBlockingNetworkClient::post(const QCNetworkRequest &request,
+                                                      const QByteArray &body) const
+{
+    return post(request, body, QCBlockingRequestOptions());
 }
 
 QCBlockingNetworkResult QCBlockingNetworkClient::post(
@@ -154,6 +172,12 @@ QCBlockingNetworkResult QCBlockingNetworkClient::post(
     return perform(request, HttpMethod::Post, body, requestOptions);
 }
 
+QCBlockingNetworkResult QCBlockingNetworkClient::put(const QCNetworkRequest &request,
+                                                     const QByteArray &body) const
+{
+    return put(request, body, QCBlockingRequestOptions());
+}
+
 QCBlockingNetworkResult QCBlockingNetworkClient::put(
     const QCNetworkRequest &request,
     const QByteArray &body,
@@ -162,12 +186,25 @@ QCBlockingNetworkResult QCBlockingNetworkClient::put(
     return perform(request, HttpMethod::Put, body, requestOptions);
 }
 
+QCBlockingNetworkResult QCBlockingNetworkClient::patch(const QCNetworkRequest &request,
+                                                       const QByteArray &body) const
+{
+    return patch(request, body, QCBlockingRequestOptions());
+}
+
 QCBlockingNetworkResult QCBlockingNetworkClient::patch(
     const QCNetworkRequest &request,
     const QByteArray &body,
     const QCBlockingRequestOptions &requestOptions) const
 {
     return perform(request, HttpMethod::Patch, body, requestOptions);
+}
+
+QCBlockingNetworkResult QCBlockingNetworkClient::post(const QCNetworkRequest &request,
+                                                      QIODevice *body,
+                                                      std::optional<qint64> sizeBytes) const
+{
+    return post(request, body, sizeBytes, QCBlockingRequestOptions());
 }
 
 QCBlockingNetworkResult QCBlockingNetworkClient::post(
@@ -179,6 +216,13 @@ QCBlockingNetworkResult QCBlockingNetworkClient::post(
     return perform(request, HttpMethod::Post, body, sizeBytes, requestOptions);
 }
 
+QCBlockingNetworkResult QCBlockingNetworkClient::put(const QCNetworkRequest &request,
+                                                     QIODevice *body,
+                                                     std::optional<qint64> sizeBytes) const
+{
+    return put(request, body, sizeBytes, QCBlockingRequestOptions());
+}
+
 QCBlockingNetworkResult QCBlockingNetworkClient::put(
     const QCNetworkRequest &request,
     QIODevice *body,
@@ -186,6 +230,12 @@ QCBlockingNetworkResult QCBlockingNetworkClient::put(
     const QCBlockingRequestOptions &requestOptions) const
 {
     return perform(request, HttpMethod::Put, body, sizeBytes, requestOptions);
+}
+
+QCBlockingNetworkResult QCBlockingNetworkClient::sendCustomRequest(const QCNetworkRequest &request,
+                                                                   QByteArrayView method) const
+{
+    return sendCustomRequest(request, method, QCBlockingRequestOptions());
 }
 
 QCBlockingNetworkResult QCBlockingNetworkClient::sendCustomRequest(
@@ -196,6 +246,13 @@ QCBlockingNetworkResult QCBlockingNetworkClient::sendCustomRequest(
     return performCustom(request, method, QByteArray(), requestOptions);
 }
 
+QCBlockingNetworkResult QCBlockingNetworkClient::sendCustomRequest(const QCNetworkRequest &request,
+                                                                   QByteArrayView method,
+                                                                   const QByteArray &body) const
+{
+    return sendCustomRequest(request, method, body, QCBlockingRequestOptions());
+}
+
 QCBlockingNetworkResult QCBlockingNetworkClient::sendCustomRequest(
     const QCNetworkRequest &request,
     QByteArrayView method,
@@ -203,6 +260,12 @@ QCBlockingNetworkResult QCBlockingNetworkClient::sendCustomRequest(
     const QCBlockingRequestOptions &requestOptions) const
 {
     return performCustom(request, method, body, requestOptions);
+}
+
+QCBlockingNetworkResult QCBlockingNetworkClient::downloadToDevice(const QCNetworkRequest &request,
+                                                                  QIODevice *output) const
+{
+    return downloadToDevice(request, output, QCBlockingRequestOptions());
 }
 
 QCBlockingNetworkResult QCBlockingNetworkClient::downloadToDevice(

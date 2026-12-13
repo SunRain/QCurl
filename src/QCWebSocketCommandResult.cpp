@@ -14,6 +14,11 @@ QCWebSocketCommandResult QCWebSocketCommandResult::accepted(qint64 acceptedBytes
     return result;
 }
 
+QCWebSocketCommandResult QCWebSocketCommandResult::rejected(Status status)
+{
+    return rejected(status, QString());
+}
+
 QCWebSocketCommandResult QCWebSocketCommandResult::rejected(Status status, const QString &error)
 {
     Q_ASSERT(status != Status::Accepted);

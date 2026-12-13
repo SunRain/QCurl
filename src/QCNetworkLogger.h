@@ -144,7 +144,9 @@ public:
      * @param error 失败诊断；成功、过滤或排队状态应为空。
      * @return 本次日志操作结果。
      */
-    [[nodiscard]] static QCNetworkLogResult fromStatus(Status status, const QString &error = {});
+    [[nodiscard]] static QCNetworkLogResult fromStatus(Status status, const QString &error);
+    /// 创建无诊断文本的指定状态结果。
+    [[nodiscard]] static QCNetworkLogResult fromStatus(Status status);
 
     /// 返回当前结构化状态。
     [[nodiscard]] Status status() const noexcept;

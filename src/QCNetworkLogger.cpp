@@ -143,6 +143,11 @@ QCNetworkLogResult QCNetworkLogResult::fromStatus(Status status, const QString &
     return result;
 }
 
+QCNetworkLogResult QCNetworkLogResult::fromStatus(Status status)
+{
+    return fromStatus(status, QString());
+}
+
 QCNetworkLogResult::Status QCNetworkLogResult::status() const noexcept
 {
     return d->status;

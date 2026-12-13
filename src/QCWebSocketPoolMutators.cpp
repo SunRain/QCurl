@@ -219,6 +219,11 @@ QCWebSocketPool::LeaseResult QCWebSocketPool::release(const LeaseId leaseId)
     return LeaseResult::InactiveLease;
 }
 
+bool QCWebSocketPool::clearPool()
+{
+    return clearPool(QUrl(), nullptr);
+}
+
 bool QCWebSocketPool::clearPool(const QUrl &url, QString *error)
 {
     if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {

@@ -437,7 +437,8 @@ def test_current_release_docs_match_five_tree_static_and_pool_contracts() -> Non
     assert "QCURL_STATIC_TESTING_UNSUPPORTED：静态构建不支持测试" in build_and_test
     assert "[[nodiscard]] LeaseResult resolveLease(LeaseId leaseId, QCWebSocket **socket) const" in pool_boundary
     assert "[[nodiscard]] LeaseResult release(LeaseId leaseId)" in pool_boundary
-    assert "[[nodiscard]] bool clearPool(const QUrl &url = QUrl(), QString *error = nullptr)" in pool_boundary
+    assert "[[nodiscard]] bool clearPool(const QUrl &url, QString *error = nullptr)" in pool_boundary
+    assert "[[nodiscard]] bool clearPool()" in pool_boundary
     assert "[[nodiscard]] bool setConfig(const QCWebSocketPoolConfig &config, QString *error = nullptr)" in pool_boundary
 
 

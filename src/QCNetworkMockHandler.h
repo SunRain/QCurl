@@ -128,8 +128,14 @@ public:
     void mockResponse(HttpMethod method,
                       const QUrl &url,
                       const QByteArray &response,
-                      int statusCode                              = 200,
-                      const QMap<QByteArray, QByteArray> &headers = QMap<QByteArray, QByteArray>());
+                      int statusCode,
+                      const QMap<QByteArray, QByteArray> &headers);
+
+    /// 模拟无附加响应头的成功响应，省略状态码时使用 200。
+    void mockResponse(HttpMethod method,
+                      const QUrl &url,
+                      const QByteArray &response,
+                      int statusCode = 200);
 
     /**
      * @brief 模拟成功响应（注入原始响应头块）
@@ -149,12 +155,17 @@ public:
      * @brief 追加模拟成功响应（序列）
      * @note 每次命中会推进序列游标；当序列耗尽后复用最后一条。
      */
-    void enqueueResponse(
-        HttpMethod method,
-        const QUrl &url,
-        const QByteArray &response,
-        int statusCode                              = 200,
-        const QMap<QByteArray, QByteArray> &headers = QMap<QByteArray, QByteArray>());
+    void enqueueResponse(HttpMethod method,
+                         const QUrl &url,
+                         const QByteArray &response,
+                         int statusCode,
+                         const QMap<QByteArray, QByteArray> &headers);
+
+    /// 向序列追加无附加响应头的成功响应，省略状态码时使用 200。
+    void enqueueResponse(HttpMethod method,
+                         const QUrl &url,
+                         const QByteArray &response,
+                         int statusCode = 200);
 
     /**
      * @brief 追加模拟成功响应（序列，注入原始响应头块）
@@ -175,7 +186,10 @@ public:
     void mockError(HttpMethod method,
                    const QUrl &url,
                    NetworkError error,
-                   const QMap<QByteArray, QByteArray> &headers = QMap<QByteArray, QByteArray>());
+                   const QMap<QByteArray, QByteArray> &headers);
+
+    /// 模拟无附加响应头的错误响应，错误语义同完整重载。
+    void mockError(HttpMethod method, const QUrl &url, NetworkError error);
 
     /**
      * @brief 追加模拟错误响应（序列）
@@ -183,7 +197,10 @@ public:
     void enqueueError(HttpMethod method,
                       const QUrl &url,
                       NetworkError error,
-                      const QMap<QByteArray, QByteArray> &headers = QMap<QByteArray, QByteArray>());
+                      const QMap<QByteArray, QByteArray> &headers);
+
+    /// 向序列追加无附加响应头的错误响应。
+    void enqueueError(HttpMethod method, const QUrl &url, NetworkError error);
 
     /**
      * @brief 设置全局模拟延迟

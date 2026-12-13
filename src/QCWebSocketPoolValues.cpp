@@ -49,6 +49,11 @@ QCWebSocketAcquireResult QCWebSocketAcquireResult::success(const LeaseId leaseId
     return result;
 }
 
+QCWebSocketAcquireResult QCWebSocketAcquireResult::failure(Status status)
+{
+    return failure(status, QString());
+}
+
 QCWebSocketAcquireResult QCWebSocketAcquireResult::failure(Status status, const QString &error)
 {
     QCWebSocketAcquireResult result;
@@ -94,6 +99,11 @@ QCWebSocketPreWarmResult QCWebSocketPreWarmResult::success(int requested, int wa
     result.d->requested = requested;
     result.d->warmed    = warmed;
     return result;
+}
+
+QCWebSocketPreWarmResult QCWebSocketPreWarmResult::failure(Status status, int requested, int warmed)
+{
+    return failure(status, requested, warmed, QString());
 }
 
 QCWebSocketPreWarmResult QCWebSocketPreWarmResult::failure(Status status,
@@ -348,6 +358,11 @@ int QCWebSocketPool::totalConnectionCount() const
         }
     }
     return count;
+}
+
+QCWebSocketPoolStats QCWebSocketPool::statistics() const
+{
+    return statistics(QUrl());
 }
 
 QCWebSocketPoolStats QCWebSocketPool::statistics(const QUrl &url) const

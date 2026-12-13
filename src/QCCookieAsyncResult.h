@@ -46,10 +46,13 @@ public:
     QCCookieOperationResult &operator=(QCCookieOperationResult &&other) noexcept;
 
     [[nodiscard]] static QCCookieOperationResult success();
-    /** 创建带稳定分类和可选 policy code 的失败结果。 */
+    /// 创建带稳定分类、无业务策略码的失败结果。
+    [[nodiscard]] static QCCookieOperationResult failure(QCCookieAsyncError code,
+                                                         const QString &error);
+    /// 创建失败结果；None 归一化为 BusinessError，只有业务错误保留 policyCode。
     [[nodiscard]] static QCCookieOperationResult failure(QCCookieAsyncError code,
                                                          const QString &error,
-                                                         const QString &policyCode = {});
+                                                         const QString &policyCode);
     [[nodiscard]] static QCCookieOperationResult failure(const QString &error);
 
     [[nodiscard]] bool isSuccess() const noexcept;
@@ -81,10 +84,12 @@ public:
     QCCookieExportResult &operator=(QCCookieExportResult &&other) noexcept;
 
     [[nodiscard]] static QCCookieExportResult success(const QList<QCCookie> &cookies);
-    /** 创建带稳定分类和可选 policy code 的导出失败结果。 */
+    /// 创建带稳定分类、无业务策略码的导出失败结果。
+    [[nodiscard]] static QCCookieExportResult failure(QCCookieAsyncError code, const QString &error);
+    /// 创建导出失败结果；None 归一化为 BusinessError，只有业务错误保留 policyCode。
     [[nodiscard]] static QCCookieExportResult failure(QCCookieAsyncError code,
                                                       const QString &error,
-                                                      const QString &policyCode = {});
+                                                      const QString &policyCode);
     [[nodiscard]] static QCCookieExportResult failure(const QString &error);
 
     [[nodiscard]] bool isSuccess() const noexcept;

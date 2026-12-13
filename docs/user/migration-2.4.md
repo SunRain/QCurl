@@ -21,6 +21,12 @@ pkg-config --exists 'qcurl >= 2.4.0' 'qcurl < 2.5.0'
 
 Other Extras 对 `qcurl-other-extras` 使用相同范围，包内仍精确依赖同版 Core。Qt 6.10.3、libcurl 8.14.1、CMake 3.16 和 C++17/GCC 11 下限不变；HTTP/3 与 WebSocket 仍取决于实际依赖能力。Core 不新增 `Qt6::CorePrivate` 依赖。
 
+## 7. 默认实参和比较运算符
+
+导出接口中的 `QUrl()`、`QString()`、`QByteArray()`、`HeaderList{}`、`QCBlockingRequestOptions{}` 等非平凡默认实参改为 out-of-line 重载，在库内构造默认值。普通省略参数调用仍保留其用途，但导出符号及重载集合改变，必须重建消费者。
+
+影响面包括 Blocking client/result、异步 Cookie 结果与 manager、Multipart、Logger、WebSocket、Pool 及相关结果类型。若以前通过 `auto fn = &Type::method` 取得函数地址，新增重载后需明确完整成员函数指针类型；不要重新在应用的公共包装层复制 QCurl 的复杂默认对象表达式。
+
 ### 运行时基类与析构边界
 
 Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject 派生类析构使用明确的 override 边界；这不改变 handle 或 QObject parent 已有的所有权含义，但属于需要重新链接的 ABI 调整。

@@ -124,6 +124,11 @@ void QCMultipartFormData::addTextField(const QString &name, const QString &value
     d->fields.append(field);
 }
 
+bool QCMultipartFormData::addFileField(const QString &fieldName, const QString &filePath)
+{
+    return addFileField(fieldName, filePath, QString());
+}
+
 bool QCMultipartFormData::addFileField(const QString &fieldName,
                                        const QString &filePath,
                                        const QString &mimeType)

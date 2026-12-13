@@ -74,6 +74,16 @@ QCWebSocketCommandResult QCWebSocket::open()
     return QCWebSocketCommandResult::accepted();
 }
 
+QCWebSocketCommandResult QCWebSocket::close()
+{
+    return close(CloseCode::Normal);
+}
+
+QCWebSocketCommandResult QCWebSocket::close(CloseCode closeCode)
+{
+    return close(closeCode, QString());
+}
+
 QCWebSocketCommandResult QCWebSocket::close(CloseCode closeCode, const QString &reason)
 {
     const auto threadResult = rejectWrongThread(this);
@@ -128,6 +138,11 @@ QCWebSocketCommandResult QCWebSocket::sendBinaryMessage(const QByteArray &data)
     return d->sendFrame(data, CURLWS_BINARY);
 }
 
+QCWebSocketCommandResult QCWebSocket::ping()
+{
+    return ping(QByteArray());
+}
+
 QCWebSocketCommandResult QCWebSocket::ping(const QByteArray &payload)
 {
     const auto threadResult = rejectWrongThread(this);
@@ -147,6 +162,11 @@ QCWebSocketCommandResult QCWebSocket::ping(const QByteArray &payload)
                                                       "WebSocket ping payload 超过 125 字节"));
     }
     return d->sendFrame(payload, CURLWS_PING);
+}
+
+QCWebSocketCommandResult QCWebSocket::pong()
+{
+    return pong(QByteArray());
 }
 
 QCWebSocketCommandResult QCWebSocket::pong(const QByteArray &payload)

@@ -47,7 +47,9 @@ public:
 
     [[nodiscard]] static QCBlockingNetworkResult success(int statusCode,
                                                          const QByteArray &body,
-                                                         const HeaderList &headers = {});
+                                                         const HeaderList &headers);
+    /// 创建没有响应头和 Cookie 变化的成功快照，接收字节数由 body 长度确定。
+    [[nodiscard]] static QCBlockingNetworkResult success(int statusCode, const QByteArray &body);
     [[nodiscard]] static QCBlockingNetworkResult success(int statusCode,
                                                          const QByteArray &body,
                                                          const HeaderList &headers,

@@ -36,6 +36,10 @@ QCBlockingNetworkResult &QCBlockingNetworkResult::operator=(
 QCBlockingNetworkResult &QCBlockingNetworkResult::operator=(
     QCBlockingNetworkResult &&other) noexcept = default;
 
+QCBlockingNetworkResult QCBlockingNetworkResult::success(int statusCode, const QByteArray &body)
+{
+    return success(statusCode, body, HeaderList());
+}
 QCBlockingNetworkResult QCBlockingNetworkResult::success(int statusCode,
                                                          const QByteArray &body,
                                                          const HeaderList &headers)

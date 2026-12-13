@@ -153,7 +153,10 @@ public:
      *
      * 用于在执行前或执行中快速落入错误终态，并保留错误消息。
      */
-    void abortWithError(NetworkError error, const QString &message = QString());
+    void abortWithError(NetworkError error, const QString &message);
+
+    /// 以指定错误中止 reply，使用该错误对应的默认诊断消息。
+    void abortWithError(NetworkError error);
 
     /**
      * @brief 传输级暂停（仅 Async 生效）

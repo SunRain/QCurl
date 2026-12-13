@@ -32,11 +32,14 @@ WebSocket pool 的 acquire/preWarm 使用 QFuture，结果只携带纯值 LeaseI
 ```cpp
 [[nodiscard]] LeaseResult resolveLease(LeaseId leaseId, QCWebSocket **socket) const;
 [[nodiscard]] LeaseResult release(LeaseId leaseId);
-[[nodiscard]] bool clearPool(const QUrl &url = QUrl(), QString *error = nullptr);
+[[nodiscard]] bool clearPool(const QUrl &url, QString *error = nullptr);
+[[nodiscard]] bool clearPool();
 [[nodiscard]] bool setConfig(const QCWebSocketPoolConfig &config, QString *error = nullptr);
 ```
 
 错误线程、销毁中 pool、非法/未知/失效 lease 或非法输出参数必须拒绝且不改变池状态；有效借用不越过 lease 生命周期。同步 mutator 失败保持旧状态，成功清空可选错误输出。内部记录、映射、统计和 timer 隐藏，不能通过 mutex、局部事件循环或 queued mutator 改变公开 owner-thread 合同。
+
+2.4 将非平凡 `QUrl()` 默认实参移入 `clearPool()` 的库内实现；清理全部连接仍可直接调用无参重载，带 URL 重载只保留 `error = nullptr` 默认值，不恢复旧签名。
 
 ## 3. 安装与导出
 

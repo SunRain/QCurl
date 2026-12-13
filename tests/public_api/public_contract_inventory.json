@@ -361,7 +361,7 @@
       "symbol": "open/close/sendTextMessage/sendBinaryMessage/ping/pong", "currentContract": "全部命令已返回 [[nodiscard]] QCWebSocketCommandResult；acceptedBytes 只表示进入异步发送链路，非法 payload 被拒绝且不截断。", "targetContract": "保持统一同步结果，区分命令接受与异步 wire 完成；拒绝时状态不变。", "stateAndLifetime": "同步结果只属于本次 command，errorString 只表示连接生命周期错误。", "threadContract": "仅 socket owner thread。", "disposition": "hard-break", "phase": "T6",
       "semanticAnchors": {
         "currentContract": ["[[nodiscard]] QCWebSocketCommandResult", "acceptedBytes", "不截断"],
-        "headerIncludes": ["[[nodiscard]] QCWebSocketCommandResult open();", "[[nodiscard]] QCWebSocketCommandResult sendTextMessage(const QString &message);", "[[nodiscard]] QCWebSocketCommandResult sendBinaryMessage(const QByteArray &data);", "[[nodiscard]] QCWebSocketCommandResult ping(const QByteArray &payload = QByteArray());", "[[nodiscard]] QCWebSocketCommandResult pong(const QByteArray &payload = QByteArray());", "超过 125 字节时拒绝且不截断 payload"],
+        "headerIncludes": ["[[nodiscard]] QCWebSocketCommandResult open();", "[[nodiscard]] QCWebSocketCommandResult sendTextMessage(const QString &message);", "[[nodiscard]] QCWebSocketCommandResult sendBinaryMessage(const QByteArray &data);", "[[nodiscard]] QCWebSocketCommandResult ping();", "[[nodiscard]] QCWebSocketCommandResult ping(const QByteArray &payload);", "[[nodiscard]] QCWebSocketCommandResult pong();", "[[nodiscard]] QCWebSocketCommandResult pong(const QByteArray &payload);", "超过 125 字节时拒绝且不截断 payload"],
         "headerExcludes": ["qint64 sendTextMessage(", "qint64 sendBinaryMessage("]
       }
     },

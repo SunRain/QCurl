@@ -25,6 +25,14 @@ QCNetworkMockHandler::~QCNetworkMockHandler() = default;
 void QCNetworkMockHandler::mockResponse(HttpMethod method,
                                         const QUrl &url,
                                         const QByteArray &response,
+                                        int statusCode)
+{
+    mockResponse(method, url, response, statusCode, {});
+}
+
+void QCNetworkMockHandler::mockResponse(HttpMethod method,
+                                        const QUrl &url,
+                                        const QByteArray &response,
                                         int statusCode,
                                         const QMap<QByteArray, QByteArray> &headers)
 {
@@ -52,6 +60,14 @@ void QCNetworkMockHandler::mockResponse(HttpMethod method,
     data.rawHeaderData = rawHeaderData;
     data.isError       = false;
     replaceSequence(d_ptr->sequences[makeKey(method, url)], data);
+}
+
+void QCNetworkMockHandler::enqueueResponse(HttpMethod method,
+                                           const QUrl &url,
+                                           const QByteArray &response,
+                                           int statusCode)
+{
+    enqueueResponse(method, url, response, statusCode, {});
 }
 
 void QCNetworkMockHandler::enqueueResponse(HttpMethod method,
@@ -86,6 +102,11 @@ void QCNetworkMockHandler::enqueueResponse(HttpMethod method,
     appendSequence(d_ptr->sequences[makeKey(method, url)], data);
 }
 
+void QCNetworkMockHandler::mockError(HttpMethod method, const QUrl &url, NetworkError error)
+{
+    mockError(method, url, error, {});
+}
+
 void QCNetworkMockHandler::mockError(HttpMethod method,
                                      const QUrl &url,
                                      NetworkError error,
@@ -97,6 +118,11 @@ void QCNetworkMockHandler::mockError(HttpMethod method,
     data.headers = headers;
     data.isError = true;
     replaceSequence(d_ptr->sequences[makeKey(method, url)], data);
+}
+
+void QCNetworkMockHandler::enqueueError(HttpMethod method, const QUrl &url, NetworkError error)
+{
+    enqueueError(method, url, error, {});
 }
 
 void QCNetworkMockHandler::enqueueError(HttpMethod method,
