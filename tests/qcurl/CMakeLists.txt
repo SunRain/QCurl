@@ -506,6 +506,17 @@ add_qcurl_test_with_preflight(
 target_link_libraries(tst_QCNetworkDiagnosticsLocal
     PRIVATE ${QCURL_QTTEST_OTHER_EXTRAS_TARGET})
 
+if(UNIX)
+    qt_add_executable(qcnetwork_diagnostics_shutdown_probe qcnetwork_diagnostics_shutdown_probe.cpp)
+    qcurl_enable_qt_no_keywords(qcnetwork_diagnostics_shutdown_probe)
+    target_compile_definitions(qcnetwork_diagnostics_shutdown_probe PRIVATE QCURL_ENABLE_TEST_HOOKS)
+    target_link_libraries(qcnetwork_diagnostics_shutdown_probe
+        PRIVATE ${QCURL_QTTEST_OTHER_EXTRAS_TARGET} Threads::Threads)
+    set_target_properties(qcnetwork_diagnostics_shutdown_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+    add_dependencies(tst_QCNetworkDiagnosticsLocal qcnetwork_diagnostics_shutdown_probe)
+endif()
+
 # WebSocket 测试（条件编译）
 if(QCURL_WEBSOCKET_SUPPORT)
     add_qcurl_test(

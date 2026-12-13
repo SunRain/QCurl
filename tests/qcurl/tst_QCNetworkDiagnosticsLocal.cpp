@@ -15,21 +15,36 @@
 #include "test_source_paths.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QFile>
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QJsonDocument>
+#include <QPointer>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSharedPointer>
+#include <QSslConfiguration>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QtTest/QtTest>
 
+#include <thread>
 #include <type_traits>
+#include <utility>
+
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <csignal>
+#endif
 
 using namespace QCurl;
 
@@ -208,12 +223,24 @@ private Q_SLOTS:
 #ifdef Q_OS_UNIX
     void tracerouteOutputFixture_data();
     void tracerouteOutputFixture();
+    void processStopDefersDeletion_data();
+    void processStopDefersDeletion();
+    void processShutdownReapsResources_data();
+    void processShutdownReapsResources();
 #endif
+    void operationShutdownCompletes_data();
+    void operationShutdownCompletes();
+    void stopHandlerReentrancyCompletes_data();
+    void stopHandlerReentrancyCompletes();
     void testProbeHTTPLocalSuccess();
     void testProbeHTTPLocalNotFound();
     void testDiagnoseLocalHTTP();
     void testDiagnoseSslWarningRedactsUrl();
     void testCheckSSLLocalFixture();
+    void negotiatedTlsVersionIsReported_data();
+    void negotiatedTlsVersionIsReported();
+    void missingDispatcherCompletes_data();
+    void missingDispatcherCompletes();
     void testHeartbeatDuringHttpProbe();
     void testTimeoutCompletesOnce();
     void testCancellationAndOwnerDestroyCompleteOnce();
@@ -273,20 +300,47 @@ void tst_QCNetworkDiagnosticsLocal::pingOutputClassification_data()
     QTest::addColumn<QByteArray>("output");
     QTest::addColumn<int>("exitCode");
     QTest::addColumn<int>("received");
-    QTest::newRow("command-error") << QByteArray("ping: invalid argument") << 2 << -1;
-    QTest::newRow("unparseable") << QByteArray("unknown format") << 0 << -1;
+    QTest::addColumn<qint64>("averageRtt");
+    QTest::newRow("command-error") << QByteArray("ping: invalid argument") << 2 << -1 << qint64{-1};
+    QTest::newRow("unparseable") << QByteArray("unknown format") << 0 << -1 << qint64{-1};
     QTest::newRow("real-loss") << QByteArray("2 packets transmitted, 0 received, 100% packet loss")
-                               << 1 << 0;
+                               << 1 << 0 << qint64{-1};
     QTest::newRow("windows-english")
         << QByteArray("Reply from 127.0.0.1: bytes=32 time<1ms TTL=128\nReply from 127.0.0.1: "
                       "bytes=32 time=2ms TTL=128\nPackets: Sent = 2, Received = 2, Lost = 0")
-        << 0 << 2;
+        << 0 << 2 << qint64{1};
     QTest::newRow("windows-chinese")
         << QString::fromUtf8(
                "来自 127.0.0.1 的回复: 字节=32 时间<1ms TTL=128\n来自 127.0.0.1 的回复: 字节=32 "
                "时间=2ms TTL=128\n数据包: 已发送 = 2，已接收 = 2，丢失 = 0")
                .toUtf8()
-        << 0 << 2;
+        << 0 << 2 << qint64{1};
+    QTest::newRow("fractional-rtt")
+        << QByteArray("time=0.062 ms\ntime=12.987 ms\n2 packets transmitted, 2 received") << 0 << 2
+        << qint64{6};
+    QTest::newRow("integer-average-remainder")
+        << QByteArray("time=1.9 ms\ntime=3.9 ms\n2 packets transmitted, 2 received") << 0 << 2
+        << qint64{2};
+    QTest::newRow("malformed-dot")
+        << QByteArray("time=. ms\n1 packets transmitted, 1 received") << 0 << 1 << qint64{-1};
+    QTest::newRow("malformed-multiple-dots")
+        << QByteArray("time=1.2.3 ms\n1 packets transmitted, 1 received") << 0 << 1 << qint64{-1};
+    QTest::newRow("rtt-int64-limit")
+        << QByteArray("time=9223372036854775808 ms\n1 packets transmitted, 1 received") << 0 << 1
+        << qint64{-1};
+    QTest::newRow("rtt-int64-max-rounds-up")
+        << QByteArray("time=9223372036854775807 ms\n1 packets transmitted, 1 received") << 0 << 1
+        << qint64{-1};
+    QTest::newRow("rtt-double-overflow") << (QByteArray("time=") + QByteArray(400, '9')
+                                             + QByteArray(" ms\n1 packets transmitted, 1 received"))
+                                         << 0 << 1 << qint64{-1};
+    QTest::newRow("rtt-largest-double-in-range")
+        << QByteArray("time=9223372036854774784 ms\n1 packets transmitted, 1 received") << 0 << 1
+        << qint64{9223372036854774784LL};
+    QTest::newRow("rtt-sum-overflow")
+        << QByteArray("time=6000000000000000000 ms\ntime=6000000000000000000 ms\n"
+                      "2 packets transmitted, 2 received")
+        << 0 << 2 << qint64{6000000000000000000LL};
 }
 
 void tst_QCNetworkDiagnosticsLocal::pingOutputClassification()
@@ -294,14 +348,7 @@ void tst_QCNetworkDiagnosticsLocal::pingOutputClassification()
     QFETCH(QByteArray, output);
     QFETCH(int, exitCode);
     QFETCH(int, received);
-    const auto parsed = Internal::pingProcessResult("127.0.0.1",
-                                                    "127.0.0.1",
-                                                    QString::fromUtf8(output),
-                                                    exitCode);
-    QCOMPARE(parsed.success(), received > 0);
-    if (received > 0) {
-        QCOMPARE(parsed.details().value("avgRTT").toLongLong(), 1);
-    }
+    QFETCH(qint64, averageRtt);
 #ifdef Q_OS_UNIX
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -319,10 +366,22 @@ void tst_QCNetworkDiagnosticsLocal::pingOutputClassification()
     QVERIFY(options.setPingCount(2));
     const auto result = awaitDiagnostics(QCNetworkDiagnostics::ping("127.0.0.1", options));
 #else
-    const auto result = parsed;
+    const auto result = Internal::pingProcessResult("127.0.0.1",
+                                                    "127.0.0.1",
+                                                    QString::fromUtf8(output),
+                                                    exitCode);
 #endif
-    QCOMPARE(result.success(), received > 0);
+    QCOMPARE(result.success(), averageRtt >= 0);
     QCOMPARE(result.details().value("processExitCode").toInt(), exitCode);
+    if (averageRtt >= 0) {
+        QCOMPARE(result.details().value("avgRTT").toLongLong(), averageRtt);
+    } else {
+        QVERIFY(!result.details().contains("rttList"));
+        QVERIFY(!result.details().contains("avgRTT"));
+        if (received > 0) {
+            QCOMPARE(result.errorString(), QStringLiteral("无法解析 Ping RTT"));
+        }
+    }
     if (received < 0) {
         QVERIFY(!result.summary().contains("100%"));
         QVERIFY(!result.details().contains("lossRate"));
@@ -672,6 +731,89 @@ void tst_QCNetworkDiagnosticsLocal::testCheckSSLLocalFixture()
             || !result.errorString().isEmpty());
 }
 
+void tst_QCNetworkDiagnosticsLocal::negotiatedTlsVersionIsReported_data()
+{
+    QTest::addColumn<QSsl::SslProtocol>("protocol");
+    QTest::addColumn<QString>("version");
+    // 旧版本仅用于本地诊断复现，不改变产品的 TLS 默认安全策略。
+    QT_WARNING_PUSH
+    QT_WARNING_DISABLE_DEPRECATED
+    QTest::newRow("tls-1.0") << QSsl::TlsV1_0 << QStringLiteral("TLSv1.0");
+    QTest::newRow("tls-1.1") << QSsl::TlsV1_1 << QStringLiteral("TLSv1.1");
+    QT_WARNING_POP
+    QTest::newRow("tls-1.2") << QSsl::TlsV1_2 << QStringLiteral("TLSv1.2");
+    QTest::newRow("tls-1.3") << QSsl::TlsV1_3 << QStringLiteral("TLSv1.3");
+}
+
+void tst_QCNetworkDiagnosticsLocal::negotiatedTlsVersionIsReported()
+{
+    QFETCH(QSsl::SslProtocol, protocol);
+    QFETCH(QString, version);
+    QVERIFY(QSslSocket::supportsSsl());
+    QFile certificateFile(m_certPath);
+    QVERIFY(certificateFile.open(QIODevice::ReadOnly));
+    const QSslCertificate certificate(certificateFile.readAll(), QSsl::Pem);
+    QVERIFY(!certificate.isNull());
+
+    const auto previous = QSslConfiguration::defaultConfiguration();
+    const auto restore  = qScopeGuard(
+        [previous] { QSslConfiguration::setDefaultConfiguration(previous); });
+    auto configuration = previous;
+    configuration.setCaCertificates({certificate});
+    configuration.setProtocol(protocol);
+    if (QSslSocket::activeBackend() == QStringLiteral("openssl")) {
+        configuration.setBackendConfigurationOption(QByteArrayLiteral("CipherString"),
+                                                    QByteArrayLiteral("DEFAULT:@SECLEVEL=0"));
+    }
+    QSslConfiguration::setDefaultConfiguration(configuration);
+    configuration.setPeerVerifyMode(QSslSocket::VerifyNone);
+    LocalTlsServer server(m_certPath, m_keyPath);
+    server.setTlsConfiguration(configuration);
+    QVERIFY2(server.start(), qPrintable(server.errorString()));
+
+    const auto result = awaitDiagnostics(
+        QCNetworkDiagnostics::checkSSL(QStringLiteral("localhost"),
+                                       diagnosticsOptions(2000, server.port())));
+    QVERIFY2(result.success(), qPrintable(diagMessage(result)));
+    QVERIFY(result.details().value(QStringLiteral("verified")).toBool());
+    QCOMPARE(result.details().value(QStringLiteral("tlsVersion")).toString(), version);
+    QCOMPARE(server.connectionCount(), 1);
+}
+
+void tst_QCNetworkDiagnosticsLocal::missingDispatcherCompletes_data()
+{
+    QTest::addColumn<QString>("operation");
+    QTest::addColumn<QString>("target");
+    QTest::newRow("dns") << QStringLiteral("dns") << QStringLiteral("127.0.0.1");
+    QTest::newRow("tcp") << QStringLiteral("tcp") << QStringLiteral("127.0.0.1:80");
+    QTest::newRow("ping") << QStringLiteral("ping") << QStringLiteral("127.0.0.1");
+}
+
+void tst_QCNetworkDiagnosticsLocal::missingDispatcherCompletes()
+{
+    QFETCH(QString, operation);
+    QFETCH(QString, target);
+    QFuture<DiagResult> future;
+    // 普通线程没有 Qt 事件分发器；不得启动底层 I/O 或留下未完成的 Future。
+    std::thread caller([&] {
+        const auto options = diagnosticsOptions(1000, 80);
+        if (operation == QStringLiteral("dns")) {
+            future = QCNetworkDiagnostics::resolveDNS(QStringLiteral("127.0.0.1"), options);
+        } else if (operation == QStringLiteral("tcp")) {
+            future = QCNetworkDiagnostics::testConnection(QStringLiteral("127.0.0.1"), options);
+        } else {
+            future = QCNetworkDiagnostics::ping(QStringLiteral("127.0.0.1"), options);
+        }
+    });
+    caller.join();
+    QVERIFY(future.isFinished());
+    QCOMPARE(future.resultCount(), 1);
+    const auto result = future.result();
+    QVERIFY(!result.success());
+    QCOMPARE(result.errorString(), QStringLiteral("DispatchFailed"));
+    QCOMPARE(result.details().value(QStringLiteral("target")).toString(), target);
+}
+
 void tst_QCNetworkDiagnosticsLocal::testHeartbeatDuringHttpProbe()
 {
     LocalHttpServer server(120);
@@ -775,6 +917,247 @@ void tst_QCNetworkDiagnosticsLocal::testProcessFailureCompletesOnce()
     QCOMPARE(future.resultCount(), 1);
 }
 
+#ifdef Q_OS_UNIX
+void tst_QCNetworkDiagnosticsLocal::processShutdownReapsResources_data()
+{
+    QTest::addColumn<QString>("mode");
+    QTest::addColumn<QString>("command");
+    QTest::newRow("thread-ping") << QStringLiteral("thread") << QStringLiteral("ping");
+    QTest::newRow("thread-traceroute") << QStringLiteral("thread") << QStringLiteral("traceroute");
+    QTest::newRow("application-ping") << QStringLiteral("application") << QStringLiteral("ping");
+    QTest::newRow("application-traceroute")
+        << QStringLiteral("application") << QStringLiteral("traceroute");
+    QTest::newRow("cancel-with-blocked-reaper")
+        << QStringLiteral("cancel") << QStringLiteral("ping");
+    QTest::newRow("global-pool-saturated-and-cleared")
+        << QStringLiteral("saturated") << QStringLiteral("ping");
+    QTest::newRow("cancel-starting-ping") << QStringLiteral("starting") << QStringLiteral("ping");
+    QTest::newRow("cancel-starting-traceroute")
+        << QStringLiteral("starting") << QStringLiteral("traceroute");
+    QTest::newRow("worker-stops-after-application-destruction")
+        << QStringLiteral("application-worker") << QStringLiteral("ping");
+}
+
+void tst_QCNetworkDiagnosticsLocal::processShutdownReapsResources()
+{
+    QFETCH(QString, mode);
+    QFETCH(QString, command);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile script(directory.filePath(command));
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    const QByteArray content = "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$0.started\"\n"
+                               "exec /bin/sleep 30\n";
+    QCOMPARE(script.write(content), content.size());
+    script.close();
+    QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("PATH"), directory.path());
+    QProcess probe;
+    probe.setProcessEnvironment(environment);
+    // Starting 钩子的 PID 记录独立于子进程脚本，避免取消时两个写入方互相截断。
+    const auto markerSuffix = mode == QStringLiteral("starting") ? QStringLiteral(".starting")
+                                                                 : QStringLiteral(".started");
+    probe.start(QCoreApplication::applicationDirPath()
+                    + QStringLiteral("/qcnetwork_diagnostics_shutdown_probe"),
+                {mode, script.fileName() + markerSuffix, command});
+    QVERIFY(probe.waitForFinished(8000));
+    const QByteArray output = probe.readAllStandardOutput() + probe.readAllStandardError();
+    QVERIFY2(probe.exitStatus() == QProcess::NormalExit, output.constData());
+    QVERIFY2(probe.exitCode() == 0, output.constData());
+    QVERIFY2(output.contains("child_reaped=1 live_objects=0"), output.constData());
+    QVERIFY2(!output.contains("QProcess: Destroyed while process"), output.constData());
+}
+
+void tst_QCNetworkDiagnosticsLocal::processStopDefersDeletion_data()
+{
+    QTest::addColumn<bool>("cancel");
+    QTest::newRow("cancel-running-process") << true;
+    QTest::newRow("timeout-running-process") << false;
+}
+
+void tst_QCNetworkDiagnosticsLocal::processStopDefersDeletion()
+{
+    QFETCH(bool, cancel);
+    QTest::failOnWarning(
+        QRegularExpression(QStringLiteral("^QProcess: Destroyed while process.*still running")));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile script(directory.filePath(QStringLiteral("ping")));
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    const QByteArray content = "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$0.started\"\n"
+                               "exec /bin/sleep 30\n";
+    QCOMPARE(script.write(content), content.size());
+    script.close();
+    QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+    const bool pathWasSet         = qEnvironmentVariableIsSet("PATH");
+    const QByteArray previousPath = qgetenv("PATH");
+    const auto restore            = qScopeGuard([pathWasSet, previousPath] {
+        if (pathWasSet) {
+            qputenv("PATH", previousPath);
+        } else {
+            qunsetenv("PATH");
+        }
+    });
+    QVERIFY(qputenv("PATH", QFile::encodeName(directory.path())));
+    QCNetworkCancelToken token;
+    auto options = diagnosticsOptions(1);
+    QVERIFY(options.setPingCount(1));
+    auto future = QCNetworkDiagnostics::ping(QStringLiteral("127.0.0.1"), options, &token);
+    QFile marker(script.fileName() + QStringLiteral(".started"));
+    QTRY_VERIFY_WITH_TIMEOUT(marker.exists(), 3000);
+    QVERIFY(marker.open(QIODevice::ReadOnly));
+    bool validPid = false;
+    const int pid = marker.readAll().trimmed().toInt(&validPid);
+    QVERIFY(validPid && pid > 0);
+    marker.close();
+    if (cancel) {
+        QCOMPARE(token.cancel(), QCNetworkCancelToken::CommandResult::Applied);
+        // 先处理 owner 的延迟删除，复现尚未收到进程退出通知的销毁窗口。
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    const auto result = awaitDiagnostics(future, 8000);
+    QCOMPARE(result.errorString(), cancel ? QStringLiteral("Cancelled") : QStringLiteral("Timeout"));
+    QVERIFY(result.details()
+                .value(cancel ? QStringLiteral("cancelled") : QStringLiteral("timedOut"))
+                .toBool());
+    QCOMPARE(future.resultCount(), 1);
+    QVERIFY(result.timestamp().isValid());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTRY_VERIFY_WITH_TIMEOUT(::kill(static_cast<pid_t>(pid), 0) == -1 && errno == ESRCH, 3000);
+}
+#endif
+
+void tst_QCNetworkDiagnosticsLocal::operationShutdownCompletes_data()
+{
+    QTest::addColumn<QString>("shutdown");
+    QTest::newRow("owner-thread-finished") << QStringLiteral("thread");
+    QTest::newRow("application-about-to-quit") << QStringLiteral("application");
+    QTest::newRow("unfinished-owner-destroyed") << QStringLiteral("destructor");
+}
+
+void tst_QCNetworkDiagnosticsLocal::operationShutdownCompletes()
+{
+    QFETCH(QString, shutdown);
+    QFuture<DiagResult> future;
+    int cancellations          = 0;
+    bool finishedAtShutdown    = false;
+    bool destroyed             = false;
+    const auto createOperation = [&] {
+        auto *state = new Internal::DiagnosticsOperation(QStringLiteral("Controlled"),
+                                                         QStringLiteral("localhost"),
+                                                         30000,
+                                                         nullptr);
+        future      = state->future();
+        state->setCancelHandler([&, state] {
+            ++cancellations;
+            state->cancel();
+        });
+        connect(state, &QObject::destroyed, [&] { destroyed = true; });
+        return state;
+    };
+    if (shutdown == QStringLiteral("thread")) {
+        QThread ownerThread;
+        auto *context = new QObject;
+        context->moveToThread(&ownerThread);
+        connect(&ownerThread, &QThread::finished, context, &QObject::deleteLater);
+        connect(&ownerThread, &QThread::started, context, [&] {
+            auto *state = createOperation();
+            connect(&ownerThread, &QThread::finished, state, [&, state] {
+                finishedAtShutdown = future.isFinished();
+                // 先记录关闭结果，再清理尚未自动收尾的无父对象。
+                state->deleteLater();
+            });
+            QTimer::singleShot(0, context, [&] { ownerThread.quit(); });
+        });
+        ownerThread.start();
+        QVERIFY(ownerThread.wait(3000));
+    } else {
+        QPointer<Internal::DiagnosticsOperation> state(createOperation());
+        if (shutdown == QStringLiteral("destructor")) {
+            delete state.data();
+        } else {
+            QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
+            QCOMPARE(QCoreApplication::exec(), 0);
+        }
+        finishedAtShutdown = future.isFinished();
+        delete state.data();
+    }
+    QVERIFY(finishedAtShutdown);
+    QVERIFY(destroyed);
+    QCOMPARE(cancellations, 1);
+    QCOMPARE(future.resultCount(), 1);
+    const auto result = future.result();
+    QCOMPARE(result.errorString(),
+             shutdown == QStringLiteral("destructor") ? QStringLiteral("OwnerDestroyed")
+                                                      : QStringLiteral("Cancelled"));
+    QVERIFY(!result.success());
+    QVERIFY(result.timestamp().isValid());
+}
+
+void tst_QCNetworkDiagnosticsLocal::stopHandlerReentrancyCompletes_data()
+{
+    QTest::addColumn<bool>("timeout");
+    QTest::addColumn<QString>("action");
+    QTest::newRow("cancel-reenters") << false << QStringLiteral("reenter");
+    QTest::newRow("cancel-destroys") << false << QStringLiteral("destroy");
+    QTest::newRow("cancel-finishes") << false << QStringLiteral("finish");
+    QTest::newRow("timeout-reenters") << true << QStringLiteral("reenter");
+    QTest::newRow("timeout-destroys") << true << QStringLiteral("destroy");
+    QTest::newRow("timeout-finishes") << true << QStringLiteral("finish");
+}
+
+void tst_QCNetworkDiagnosticsLocal::stopHandlerReentrancyCompletes()
+{
+    QFETCH(bool, timeout);
+    QFETCH(QString, action);
+    QPointer<Internal::DiagnosticsOperation> state(
+        new Internal::DiagnosticsOperation(QStringLiteral("Controlled"),
+                                           QStringLiteral("localhost"),
+                                           timeout ? 20 : 30000,
+                                           nullptr));
+    auto future                 = state->future();
+    int handlerCalls            = 0;
+    int destructorCancellations = 0;
+    const auto handler          = [&, state] {
+        ++handlerCalls;
+        if (action == QStringLiteral("destroy")) {
+            delete state.data();
+        } else if (action == QStringLiteral("finish")) {
+            DiagResult result;
+            result.setSuccess(true);
+            result.setSummary(QStringLiteral("由停止回调完成"));
+            state->finish(std::move(result));
+        } else {
+            state->cancel();
+        }
+    };
+    if (timeout) {
+        state->setTimeoutHandler(handler);
+        state->setCancelHandler([&] { ++destructorCancellations; });
+    } else {
+        state->setCancelHandler(handler);
+        state->cancel();
+    }
+    const auto result = awaitDiagnostics(future, 1000);
+    QCOMPARE(handlerCalls, 1);
+    QCOMPARE(destructorCancellations, timeout && action == QStringLiteral("destroy") ? 1 : 0);
+    QCOMPARE(future.resultCount(), 1);
+    QVERIFY(result.timestamp().isValid());
+    if (action == QStringLiteral("finish")) {
+        QVERIFY(result.success());
+        QCOMPARE(result.summary(), QStringLiteral("由停止回调完成"));
+    } else {
+        QCOMPARE(result.errorString(),
+                 action == QStringLiteral("destroy") ? QStringLiteral("OwnerDestroyed")
+                 : timeout                           ? QStringLiteral("Timeout")
+                                                     : QStringLiteral("Cancelled"));
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!state);
+}
+
 void tst_QCNetworkDiagnosticsLocal::testStaticAsyncSourceContract()
 {
     const QStringList sourceFiles = {
@@ -792,7 +1175,7 @@ void tst_QCNetworkDiagnosticsLocal::testStaticAsyncSourceContract()
     }
 
     QVERIFY(!implementation.contains("QEventLoop"));
-    QVERIFY(!implementation.contains("waitFor"));
+    // 取消调用的非阻塞性与关闭后的最终释放由真实进程回归验证；后台收割允许同步等待。
     QVERIFY(!implementation.contains("QNetworkAccessManager"));
     QVERIFY(implementation.contains("QCNetworkAccessManager"));
     QVERIFY(implementation.contains("QHostInfo::lookupHost"));

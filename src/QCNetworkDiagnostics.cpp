@@ -5,7 +5,6 @@
 
 #include "QCNetworkDiagnostics.h"
 
-#include "private/QCNetworkDiagnosticKeys_p.h"
 #include "private/QCNetworkDiagnosticsOperation_p.h"
 
 #include <QAbstractEventDispatcher>
@@ -21,16 +20,6 @@ namespace {
 
 using Internal::DiagnosticsOperation;
 
-QFuture<DiagResult> dispatchFailure(const QString &operation, const QString &target)
-{
-    DiagResult result;
-    result.setSuccess(false);
-    result.setSummary(QStringLiteral("%1 无法调度: %2").arg(operation, target));
-    result.setErrorString(QStringLiteral("DispatchFailed"));
-    result.setDetail(QCurl::Internal::diagnostickeys::kTarget, target);
-    return Internal::finishedDiagnosticsFuture(std::move(result));
-}
-
 QFuture<DiagResult> startHostLookup(const QString &target,
                                     const QCNetworkDiagnosticsOptions &options,
                                     QCNetworkCancelToken *cancelToken,
@@ -39,7 +28,7 @@ QFuture<DiagResult> startHostLookup(const QString &target,
     const QString operation = reverse ? QStringLiteral("反向 DNS 解析")
                                       : QStringLiteral("DNS 解析");
     if (!QAbstractEventDispatcher::instance(QThread::currentThread())) {
-        return dispatchFailure(operation, target);
+        return Internal::dispatchFailure(operation, target);
     }
 
     auto *state = new DiagnosticsOperation(operation,

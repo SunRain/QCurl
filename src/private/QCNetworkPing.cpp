@@ -3,7 +3,9 @@
 #include <QRegularExpression>
 
 #include <algorithm>
-#include <numeric>
+#include <array>
+#include <cmath>
+#include <limits>
 #include <optional>
 
 namespace QCurl::Internal {
@@ -11,17 +13,21 @@ namespace {
 
 std::optional<QPair<int, int>> pingPacketCounts(const QString &output)
 {
-    const QStringList patterns{QStringLiteral(
-                                   "(\\d+) packets transmitted, (\\d+) (?:packets )?received"),
-                               QStringLiteral("Sent\\s*=\\s*(\\d+),\\s*Received\\s*=\\s*(\\d+)"),
-                               QStringLiteral(
-                                   "已发送\\s*=\\s*(\\d+)[,，]\\s*已接收\\s*=\\s*(\\d+)")};
-    for (const auto &pattern : patterns) {
-        const auto match = QRegularExpression(pattern, QRegularExpression::CaseInsensitiveOption)
-                               .match(output);
-        if (!match.hasMatch())
+    static const std::array<QRegularExpression, 3> kPacketCountExpressions{
+        QRegularExpression(QStringLiteral(
+                               "(\\d+) packets transmitted, (\\d+) (?:packets )?received"),
+                           QRegularExpression::CaseInsensitiveOption),
+        QRegularExpression(QStringLiteral("Sent\\s*=\\s*(\\d+),\\s*Received\\s*=\\s*(\\d+)"),
+                           QRegularExpression::CaseInsensitiveOption),
+        QRegularExpression(QStringLiteral("已发送\\s*=\\s*(\\d+)[,，]\\s*已接收\\s*=\\s*(\\d+)"),
+                           QRegularExpression::CaseInsensitiveOption)};
+    for (const auto &expression : kPacketCountExpressions) {
+        const auto match = expression.match(output);
+        if (!match.hasMatch()) {
             continue;
-        bool sentOk = false, receivedOk = false;
+        }
+        bool sentOk        = false;
+        bool receivedOk    = false;
         const int sent     = match.captured(1).toInt(&sentOk);
         const int received = match.captured(2).toInt(&receivedOk);
         if (sentOk && receivedOk && sent > 0 && received >= 0 && received <= sent) {
@@ -29,6 +35,45 @@ std::optional<QPair<int, int>> pingPacketCounts(const QString &output)
         }
     }
     return std::nullopt;
+}
+
+QList<qint64> pingRoundTripTimes(const QString &output)
+{
+    static const QRegularExpression kRttExpression(QStringLiteral(
+                                                       "(?:time|时间)[=<](\\d+(?:\\.\\d+)?)\\s*ms"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+    // qint64 最大值转为 double 会向上舍入；2^63 必须作为排他的转换上界。
+    constexpr double kRttUpperBound = -static_cast<double>(std::numeric_limits<qint64>::min());
+    QList<qint64> roundTripTimes;
+    auto matches = kRttExpression.globalMatch(output);
+    while (matches.hasNext()) {
+        bool ok          = false;
+        const double rtt = matches.next().captured(1).toDouble(&ok);
+        if (!ok || !std::isfinite(rtt) || rtt < 0.0 || rtt >= kRttUpperBound) {
+            return {};
+        }
+        roundTripTimes.append(static_cast<qint64>(rtt));
+    }
+    return roundTripTimes;
+}
+
+qint64 averageRoundTripTime(const QList<qint64> &roundTripTimes)
+{
+    const qint64 count = roundTripTimes.size();
+    qint64 average     = 0;
+    qint64 remainder   = 0;
+    // 输入非空且均为非负整数；先分商余数，避免合法 RTT 的总和溢出。
+    for (const qint64 rtt : roundTripTimes) {
+        average += rtt / count;
+        const qint64 sampleRemainder = rtt % count;
+        if (remainder >= count - sampleRemainder) {
+            ++average;
+            remainder -= count - sampleRemainder;
+        } else {
+            remainder += sampleRemainder;
+        }
+    }
+    return average;
 }
 
 void parsePingOutput(DiagResult *result,
@@ -43,14 +88,7 @@ void parsePingOutput(DiagResult *result,
         result->setErrorString(QStringLiteral("无法解析 Ping 包统计"));
         return;
     }
-    QList<qint64> roundTripTimes;
-    const QRegularExpression expression(QStringLiteral("(?:time|时间)[=<]([0-9.]+)\\s*ms"),
-                                        QRegularExpression::CaseInsensitiveOption);
-    QRegularExpressionMatchIterator matches = expression.globalMatch(output);
-    while (matches.hasNext()) {
-        const QRegularExpressionMatch match = matches.next();
-        roundTripTimes.append(static_cast<qint64>(match.captured(1).toDouble()));
-    }
+    const auto roundTripTimes = pingRoundTripTimes(output);
 
     const int received    = counts->second;
     const int lost        = counts->first - received;
@@ -71,8 +109,7 @@ void parsePingOutput(DiagResult *result,
 
     const qint64 minimum = *std::min_element(roundTripTimes.cbegin(), roundTripTimes.cend());
     const qint64 maximum = *std::max_element(roundTripTimes.cbegin(), roundTripTimes.cend());
-    const qint64 average = std::accumulate(roundTripTimes.cbegin(), roundTripTimes.cend(), 0LL)
-                           / roundTripTimes.size();
+    const qint64 average = averageRoundTripTime(roundTripTimes);
     result->setDetail(QStringLiteral("minRTT"), minimum);
     result->setDetail(QStringLiteral("maxRTT"), maximum);
     result->setDetail(QStringLiteral("avgRTT"), average);

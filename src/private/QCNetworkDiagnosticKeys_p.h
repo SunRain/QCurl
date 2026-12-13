@@ -10,10 +10,29 @@
 
 namespace QCurl::Internal::diagnostickeys {
 
-inline const QString kTarget      = QStringLiteral("target");
-inline const QString kHost        = QStringLiteral("host");
-inline const QString kResolvedIp  = QStringLiteral("resolvedIP");
-inline const QString kErrorString = QStringLiteral("errorString");
+inline const QString &target()
+{
+    static const QString kTarget = QStringLiteral("target");
+    return kTarget;
+}
+
+inline const QString &host()
+{
+    static const QString kHost = QStringLiteral("host");
+    return kHost;
+}
+
+inline const QString &resolvedIp()
+{
+    static const QString kResolvedIp = QStringLiteral("resolvedIP");
+    return kResolvedIp;
+}
+
+inline const QString &errorString()
+{
+    static const QString kErrorString = QStringLiteral("errorString");
+    return kErrorString;
+}
 
 } // namespace QCurl::Internal::diagnostickeys
 

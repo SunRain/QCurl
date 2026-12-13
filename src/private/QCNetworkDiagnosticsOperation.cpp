@@ -2,7 +2,10 @@
 #include "private/QCNetworkDiagnosticKeys_p.h"
 #include "private/QCNetworkDiagnosticsOperation_p.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QPointer>
+#include <QThread>
 
 #include <limits>
 #include <utility>
@@ -28,6 +31,15 @@ DiagnosticsOperation::DiagnosticsOperation(QString operationName,
     });
     m_cancelWatcher.setFuture(m_promise.future());
 
+    // finished 在所属线程发射；此时只处理延迟删除，不能排队等待取消。
+    QObject::connect(thread(), &QThread::finished, this, &DiagnosticsOperation::cancel);
+    if (auto *application = QCoreApplication::instance()) {
+        QObject::connect(application,
+                         &QCoreApplication::aboutToQuit,
+                         this,
+                         &DiagnosticsOperation::cancel);
+    }
+
     if (cancelToken) {
         QObject::connect(cancelToken, &QCNetworkCancelToken::cancelled, this, [this]() {
             cancel();
@@ -42,13 +54,21 @@ DiagnosticsOperation::DiagnosticsOperation(QString operationName,
 DiagnosticsOperation::~DiagnosticsOperation()
 {
     if (!m_finished) {
+        m_finished = true;
+        m_stopping = true;
+        m_deadline.stop();
+        const auto cancelHandler = std::exchange(m_cancelHandler, {});
+        if (cancelHandler) {
+            cancelHandler();
+        }
         DiagResult result;
         result.setSuccess(false);
         result.setSummary(QStringLiteral("%1 owner 已销毁: %2").arg(m_operationName, m_target));
         result.setErrorString(QStringLiteral("OwnerDestroyed"));
-        result.setDetail(QCurl::Internal::diagnostickeys::kTarget, m_target);
+        result.setDetail(QCurl::Internal::diagnostickeys::target(), m_target);
         result.setDetail(QStringLiteral("ownerDestroyed"), true);
         result.setDurationMs(m_elapsed.elapsed());
+        result.setTimestamp(QDateTime::currentDateTime());
         m_promise.addResult(std::move(result));
         m_promise.finish();
     }
@@ -103,7 +123,7 @@ void DiagnosticsOperation::fail(const QString &summary, const QString &errorStri
     result.setSuccess(false);
     result.setSummary(summary);
     result.setErrorString(errorString);
-    result.setDetail(QCurl::Internal::diagnostickeys::kTarget, m_target);
+    result.setDetail(QCurl::Internal::diagnostickeys::target(), m_target);
     finish(std::move(result));
 }
 
@@ -113,15 +133,21 @@ void DiagnosticsOperation::cancel()
         return;
     }
     m_stopping = true;
-    if (m_cancelHandler) {
-        m_cancelHandler();
+    const QPointer<DiagnosticsOperation> guard(this);
+    // 回调可同步销毁操作；先移出以免析构再次调用或销毁正在执行的函数对象。
+    const auto cancelHandler = std::exchange(m_cancelHandler, {});
+    if (cancelHandler) {
+        cancelHandler();
+    }
+    if (!guard || m_finished) {
+        return;
     }
 
     DiagResult result;
     result.setSuccess(false);
     result.setSummary(QStringLiteral("%1 已取消: %2").arg(m_operationName, m_target));
     result.setErrorString(QStringLiteral("Cancelled"));
-    result.setDetail(QCurl::Internal::diagnostickeys::kTarget, m_target);
+    result.setDetail(QCurl::Internal::diagnostickeys::target(), m_target);
     result.setDetail(QStringLiteral("cancelled"), true);
     finish(std::move(result));
 }
@@ -132,17 +158,21 @@ void DiagnosticsOperation::timeout()
         return;
     }
     m_stopping = true;
-    if (m_timeoutHandler) {
-        m_timeoutHandler();
-    } else if (m_cancelHandler) {
-        m_cancelHandler();
+    const QPointer<DiagnosticsOperation> guard(this);
+    const auto stopHandler = m_timeoutHandler ? std::exchange(m_timeoutHandler, {})
+                                              : std::exchange(m_cancelHandler, {});
+    if (stopHandler) {
+        stopHandler();
+    }
+    if (!guard || m_finished) {
+        return;
     }
 
     DiagResult result;
     result.setSuccess(false);
     result.setSummary(QStringLiteral("%1 超时: %2").arg(m_operationName, m_target));
     result.setErrorString(QStringLiteral("Timeout"));
-    result.setDetail(QCurl::Internal::diagnostickeys::kTarget, m_target);
+    result.setDetail(QCurl::Internal::diagnostickeys::target(), m_target);
     result.setDetail(QStringLiteral("timedOut"), true);
     finish(std::move(result));
 }
@@ -154,6 +184,16 @@ QFuture<DiagResult> finishedDiagnosticsFuture(DiagResult result)
     promise.addResult(std::move(result));
     promise.finish();
     return promise.future();
+}
+
+QFuture<DiagResult> dispatchFailure(const QString &operation, const QString &target)
+{
+    DiagResult result;
+    result.setSuccess(false);
+    result.setSummary(QStringLiteral("%1 无法调度: %2").arg(operation, target));
+    result.setErrorString(QStringLiteral("DispatchFailed"));
+    result.setDetail(diagnostickeys::target(), target);
+    return finishedDiagnosticsFuture(std::move(result));
 }
 
 int diagnosticsTimeoutMs(const QCNetworkDiagnosticsOptions &options)
@@ -169,7 +209,7 @@ QVariantMap diagResultToVariantMap(const DiagResult &result)
     map.insert(QStringLiteral("summary"), result.summary());
     map.insert(QStringLiteral("durationMs"), result.durationMs());
     if (!result.errorString().isEmpty()) {
-        map.insert(QCurl::Internal::diagnostickeys::kErrorString, result.errorString());
+        map.insert(QCurl::Internal::diagnostickeys::errorString(), result.errorString());
     }
     return map;
 }

@@ -9,15 +9,21 @@
 #include "private/QCNetworkPing_p.h"
 
 #include <QAbstractEventDispatcher>
+#include <QGlobalStatic>
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QThread>
+#include <QThreadPool>
 
 #include <limits>
 #include <utility>
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+#include <atomic>
+#endif
 
 namespace QCurl {
 
@@ -27,6 +33,74 @@ using Internal::DiagnosticsOperation;
 
 constexpr int kProcessGraceTimeoutMs           = 5000;
 constexpr int kTracerouteProcessGraceTimeoutMs = 10000;
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+std::atomic<int> s_activeDiagnosticsProcesses        = 0;
+std::atomic<void (*)()> s_processReaperHook          = nullptr;
+std::atomic<void (*)(QProcess *)> s_processStartHook = nullptr;
+#endif
+
+class ProcessReaperPool final : public QThreadPool
+{
+    Q_OBJECT
+
+public:
+    /** 仅承接诊断进程收割；无 affinity，库卸载或进程结束时等待并销毁。 */
+    ProcessReaperPool()
+    {
+        setExpiryTimeout(0);
+        if (!moveToThread(nullptr)) {
+            qFatal("诊断收割线程池无法解除线程亲和性");
+        }
+    }
+
+private:
+    Q_DISABLE_COPY_MOVE(ProcessReaperPool)
+};
+
+Q_GLOBAL_STATIC(ProcessReaperPool, s_processReaperPool)
+
+void reapStoppedProcess(QProcess *process)
+{
+    // 无 affinity 的对象由收割线程接管；之后不再投递诊断回调或依赖 owner 的事件循环。
+    if (!process->moveToThread(QThread::currentThread())) {
+        qFatal("诊断进程无法转入收割线程");
+    }
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    if (const auto hook = s_processReaperHook.load()) {
+        hook();
+    }
+#endif
+    process->kill();
+    bool reportedFailure = false;
+    while (process->state() != QProcess::NotRunning) {
+        if (!process->waitForFinished(1000) && process->state() != QProcess::NotRunning) {
+            if (!reportedFailure) {
+                qWarning("诊断进程收割尚未完成，继续保留所有权并等待退出");
+                reportedFailure = true;
+            }
+            process->kill();
+        }
+    }
+    // I/O 与回调已停止，当前线程为 affinity thread，可在这个确定安全点直接销毁。
+    delete process;
+}
+
+void stopProcess(QProcess *process)
+{
+    process->setParent(nullptr);
+    if (process->state() == QProcess::NotRunning) {
+        process->deleteLater();
+        return;
+    }
+    process->kill();
+    // 线程退出后不再处理普通事件；线程池任务接管唯一所有权，避免 future 完成后泄漏。
+    if (!process->moveToThread(nullptr)) {
+        qFatal("诊断进程无法移交收割任务");
+    }
+    // 私有队列不会被调用方饱和或 clear() 丢弃，且不会先于尚在关闭的 owner 线程销毁。
+    s_processReaperPool->start([process] { reapStoppedProcess(process); });
+}
 
 bool derivedTimeout(int timeoutMs, int multiplier, int graceMs, int *result)
 {
@@ -44,15 +118,6 @@ QFuture<DiagResult> configurationFailure(const QString &operation, const QString
     result.setSuccess(false);
     result.setSummary(QStringLiteral("%1 配置无效: %2").arg(operation, host));
     result.setErrorString(QStringLiteral("派生进程 deadline 超过 int 表达范围"));
-    return Internal::finishedDiagnosticsFuture(std::move(result));
-}
-
-QFuture<DiagResult> dispatchFailure(const QString &operation, const QString &host)
-{
-    DiagResult result;
-    result.setSuccess(false);
-    result.setSummary(QStringLiteral("%1 无法调度: %2").arg(operation, host));
-    result.setErrorString(QStringLiteral("DispatchFailed"));
     return Internal::finishedDiagnosticsFuture(std::move(result));
 }
 
@@ -150,9 +215,13 @@ public:
             QHostInfo::abortHostLookup(m_lookupId);
             m_lookupId = -1;
         }
-        if (m_process && m_process->state() != QProcess::NotRunning) {
-            m_process->kill();
+        auto *process = std::exchange(m_process, nullptr);
+        if (!process) {
+            return;
         }
+
+        QObject::disconnect(process, nullptr, this, nullptr);
+        stopProcess(process);
     }
 
 private:
@@ -161,6 +230,12 @@ private:
     void startProcess()
     {
         m_process = new QProcess(this);
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        ++s_activeDiagnosticsProcesses;
+        QObject::connect(m_process, &QObject::destroyed, m_process, [] {
+            --s_activeDiagnosticsProcesses;
+        });
+#endif
 #ifdef Q_OS_LINUX
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
@@ -190,6 +265,11 @@ private:
         QStringList arguments;
         buildCommand(&program, &arguments);
         m_process->start(program, arguments);
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        if (const auto hook = s_processStartHook.load()) {
+            hook(m_process);
+        }
+#endif
     }
 
     void buildCommand(QString *program, QStringList *arguments) const
@@ -223,8 +303,8 @@ private:
         if (!m_traceroute && exitStatus == QProcess::NormalExit) {
             result = Internal::pingProcessResult(m_host, m_resolvedIp, output, exitCode);
         }
-        result.setDetail(QCurl::Internal::diagnostickeys::kHost, m_host);
-        result.setDetail(QCurl::Internal::diagnostickeys::kResolvedIp, m_resolvedIp);
+        result.setDetail(QCurl::Internal::diagnostickeys::host(), m_host);
+        result.setDetail(QCurl::Internal::diagnostickeys::resolvedIp(), m_resolvedIp);
         result.setDetail(QStringLiteral("processExitCode"), exitCode);
         result.setDetail(QStringLiteral("processExitStatus"), int(exitStatus));
         result.setDetail(QStringLiteral("arguments"), m_process->arguments());
@@ -282,7 +362,7 @@ QFuture<DiagResult> startProcessDiagnostics(const QString &operation,
                                             bool traceroute)
 {
     if (!QAbstractEventDispatcher::instance(QThread::currentThread())) {
-        return dispatchFailure(operation, host);
+        return Internal::dispatchFailure(operation, host);
     }
 
     const int multiplier = traceroute ? options.tracerouteMaxHops() : options.pingCount();
@@ -303,6 +383,23 @@ QFuture<DiagResult> startProcessDiagnostics(const QString &operation,
 }
 
 } // namespace
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+int Internal::activeDiagnosticsProcessesForTest() noexcept
+{
+    return s_activeDiagnosticsProcesses.load();
+}
+
+void Internal::setDiagnosticsProcessReaperHookForTest(void (*hook)()) noexcept
+{
+    s_processReaperHook.store(hook);
+}
+
+void Internal::setDiagnosticsProcessStartHookForTest(void (*hook)(QProcess *)) noexcept
+{
+    s_processStartHook.store(hook);
+}
+#endif
 
 QFuture<DiagResult> QCNetworkDiagnostics::ping(const QString &host,
                                                const QCNetworkDiagnosticsOptions &options,
