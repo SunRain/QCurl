@@ -215,11 +215,9 @@ class QCURL_EXPORT QCNetworkCache : public QObject
 
 public:
     /// 构造缓存抽象基类。
-    explicit QCNetworkCache(QObject *parent = nullptr)
-        : QObject(parent)
-    {}
+    explicit QCNetworkCache(QObject *parent = nullptr);
     /// 通过多态接口释放缓存实现。
-    ~QCNetworkCache() override = default;
+    ~QCNetworkCache() override;
 
     /**
      * @brief 标准缓存读取接口。

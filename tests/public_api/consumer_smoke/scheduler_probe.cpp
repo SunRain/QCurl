@@ -6,14 +6,55 @@
 #include <QCNetworkAccessManager.h>
 #include <QCNetworkReply.h>
 #include <QCNetworkRequest.h>
+#include <QCNetworkRequestPriority.h>
 #include <QCNetworkSchedulerPolicy.h>
 #include <QEventLoop>
+#include <QMetaType>
 #include <QPointer>
 #include <QTimer>
 
 using namespace QCurl;
 
 namespace {
+
+bool priorityContract()
+{
+    const int metaTypeId = registerQCNetworkRequestPriorityMetaType();
+    if (metaTypeId == QMetaType::UnknownType
+        || metaTypeId != QMetaType::fromName("QCurl::QCNetworkRequestPriority").id()) {
+        return false;
+    }
+
+    const struct
+    {
+        QCNetworkRequestPriority priority;
+        QString name;
+    } mappings[] = {
+        {QCNetworkRequestPriority::VeryLow, QStringLiteral("VeryLow")},
+        {QCNetworkRequestPriority::Low, QStringLiteral("Low")},
+        {QCNetworkRequestPriority::Normal, QStringLiteral("Normal")},
+        {QCNetworkRequestPriority::High, QStringLiteral("High")},
+        {QCNetworkRequestPriority::VeryHigh, QStringLiteral("VeryHigh")},
+        {QCNetworkRequestPriority::Critical, QStringLiteral("Critical")},
+    };
+    for (const auto &mapping : mappings) {
+        bool ok = false;
+        if (toString(mapping.priority) != mapping.name
+            || fromString(mapping.name.toLower(), &ok) != mapping.priority || !ok
+            || fromString(mapping.name) != mapping.priority) {
+            return false;
+        }
+    }
+
+    bool ok = true;
+    if (fromString(QStringLiteral("invalid"), &ok) != QCNetworkRequestPriority::Normal || ok) {
+        return false;
+    }
+    ok = true;
+    return fromString(QStringLiteral(" High "), &ok) == QCNetworkRequestPriority::Normal && !ok
+           && fromString(QString()) == QCNetworkRequestPriority::Normal
+           && toString(static_cast<QCNetworkRequestPriority>(-1)) == QStringLiteral("Unknown");
+}
 
 bool awaitFinished(QCNetworkReply *reply)
 {
@@ -135,6 +176,9 @@ bool pendingCommands(QCNetworkAccessManager &manager, Observations &events)
 
 int runSchedulerProbe()
 {
+    if (!priorityContract()) {
+        return 84;
+    }
     Observations events;
     QCNetworkAccessManager manager;
     manager.enableRequestScheduler(true);

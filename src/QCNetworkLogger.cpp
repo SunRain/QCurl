@@ -158,6 +158,10 @@ QString QCNetworkLogResult::error() const
     return d->error;
 }
 
+QCNetworkLogger::QCNetworkLogger() noexcept = default;
+
+QCNetworkLogger::~QCNetworkLogger() = default;
+
 QCNetworkLogResult QCNetworkLogger::log(NetworkLogLevel level,
                                         const QString &category,
                                         const QString &message)

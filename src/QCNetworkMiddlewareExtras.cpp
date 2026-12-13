@@ -45,6 +45,24 @@ constexpr const char kObservabilityRetryCountProperty[] = "_qcurl_observe_retry_
 
 } // namespace
 
+QCRedactingLoggingMiddleware::QCRedactingLoggingMiddleware() = default;
+
+QCRedactingLoggingMiddleware::~QCRedactingLoggingMiddleware() = default;
+
+QCObservabilityMiddleware::QCObservabilityMiddleware() = default;
+
+QCObservabilityMiddleware::~QCObservabilityMiddleware() = default;
+
+QString QCRedactingLoggingMiddleware::name() const
+{
+    return QStringLiteral("QCRedactingLoggingMiddleware");
+}
+
+QString QCObservabilityMiddleware::name() const
+{
+    return QStringLiteral("QCObservabilityMiddleware");
+}
+
 void QCRedactingLoggingMiddleware::onReplyCreated(QCNetworkReply *reply)
 {
     if (!reply) {

@@ -21,6 +21,7 @@ set(QCURL_CORE_SOURCES
     QCNetworkLaneCancelResult.cpp
     QCNetworkSchedulerPolicy.cpp
     QCNetworkRequest.cpp
+    QCNetworkRequestPriority.cpp
     QCNetworkRequestTransferAccessors.cpp
     QCNetworkRedirectConfig.cpp
     QCNetworkTransferConfig.cpp

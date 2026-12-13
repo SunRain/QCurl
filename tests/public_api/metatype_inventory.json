@@ -3,7 +3,7 @@
   "initializationEntryPoint": "QCurl::initialize",
   "registrationSources": [
     "QCGlobal.cpp",
-    "QCNetworkRequestPriority.h"
+    "QCNetworkRequestPriority.cpp"
   ],
   "canonicalNames": [
     {
@@ -73,7 +73,7 @@
       "type": "QCurl::QCNetworkRequestPriority",
       "canonicalName": "QCurl::QCNetworkRequestPriority",
       "compatibilityReason": "支持真实 typed queued 投递、QSignalSpy 与动态名称解析使用同一稳定名称。",
-      "registrationSource": "QCNetworkRequestPriority.h",
+      "registrationSource": "QCNetworkRequestPriority.cpp",
       "consumers": ["tests/public_api/consumer_metatype_smoke/main.cpp"]
     }
   ]

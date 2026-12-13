@@ -170,7 +170,7 @@ public:
      *
      * 关闭所有连接并清理资源。
      */
-    ~QCWebSocketPool();
+    ~QCWebSocketPool() override;
 
     // ==================
     // 核心 API

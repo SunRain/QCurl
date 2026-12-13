@@ -21,6 +21,12 @@ pkg-config --exists 'qcurl >= 2.4.0' 'qcurl < 2.5.0'
 
 Other Extras 对 `qcurl-other-extras` 使用相同范围，包内仍精确依赖同版 Core。Qt 6.10.3、libcurl 8.14.1、CMake 3.16 和 C++17/GCC 11 下限不变；HTTP/3 与 WebSocket 仍取决于实际依赖能力。Core 不新增 `Qt6::CorePrivate` 依赖。
 
+### 运行时基类与析构边界
+
+Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject 派生类析构使用明确的 override 边界；这不改变 handle 或 QObject parent 已有的所有权含义，但属于需要重新链接的 ABI 调整。
+
+`QCNetworkReply` 的 protected `event(QEvent *)` 在库内转发，独立 PIMPL 不依赖 `Qt6::CorePrivate`。消费者不需要包含私有实现头，也不应通过 QObject 私有数据布局访问 reply 状态。
+
 ## 11. 验收与发布边界
 
 本轮开发整改要求构建、相关严格行为回归、public-api 快慢路径、一致性门禁及独立 installed consumer；实际结果由主验收提供。本迁移文档不把目标变化写成测试通过或已发布。

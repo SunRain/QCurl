@@ -87,18 +87,12 @@ Q_ENUM_NS(QCNetworkRequestPriority)
  * 该 helper 只注册单一 canonical name：`QCurl::QCNetworkRequestPriority`。
  * 适用于 queued connection、QSignalSpy、QVariant 与运行时反射场景。
  *
- * @note static library consumer 通常应调用 `QCurl::initialize()`，不要直接依赖
- *       archive 自动抽取只含全局构造器的目标文件。
+ * @note 共享库和静态库使用方均应显式调用 `QCurl::initialize()` 完成公共元类型注册，
+ *       不依赖库加载时自动执行本函数。
  *
  * @return 注册后的 Qt 元类型 id
  */
-inline int registerQCNetworkRequestPriorityMetaType()
-{
-    // 函数内静态值确保整个进程只注册一次 canonical name。
-    static const int kMetaTypeId = qRegisterMetaType<QCNetworkRequestPriority>(
-        "QCurl::QCNetworkRequestPriority");
-    return kMetaTypeId;
-}
+QCURL_EXPORT int registerQCNetworkRequestPriorityMetaType();
 
 /**
  * @brief 将优先级枚举转换为字符串
@@ -111,25 +105,7 @@ inline int registerQCNetworkRequestPriorityMetaType()
  * // str == "High"
  * @endcode
  */
-inline QString toString(QCNetworkRequestPriority priority)
-{
-    switch (priority) {
-        case QCNetworkRequestPriority::VeryLow:
-            return QStringLiteral("VeryLow");
-        case QCNetworkRequestPriority::Low:
-            return QStringLiteral("Low");
-        case QCNetworkRequestPriority::Normal:
-            return QStringLiteral("Normal");
-        case QCNetworkRequestPriority::High:
-            return QStringLiteral("High");
-        case QCNetworkRequestPriority::VeryHigh:
-            return QStringLiteral("VeryHigh");
-        case QCNetworkRequestPriority::Critical:
-            return QStringLiteral("Critical");
-        default:
-            return QStringLiteral("Unknown");
-    }
-}
+QCURL_EXPORT QString toString(QCNetworkRequestPriority priority);
 
 /**
  * @brief 从字符串解析优先级枚举
@@ -146,47 +122,7 @@ inline QString toString(QCNetworkRequestPriority priority)
  * }
  * @endcode
  */
-inline QCNetworkRequestPriority fromString(const QString &str, bool *ok = nullptr)
-{
-    QString lowerStr = str.toLower();
-
-    if (lowerStr == QStringLiteral("verylow")) {
-        if (ok) {
-            *ok = true;
-        }
-        return QCNetworkRequestPriority::VeryLow;
-    } else if (lowerStr == QStringLiteral("low")) {
-        if (ok) {
-            *ok = true;
-        }
-        return QCNetworkRequestPriority::Low;
-    } else if (lowerStr == QStringLiteral("normal")) {
-        if (ok) {
-            *ok = true;
-        }
-        return QCNetworkRequestPriority::Normal;
-    } else if (lowerStr == QStringLiteral("high")) {
-        if (ok) {
-            *ok = true;
-        }
-        return QCNetworkRequestPriority::High;
-    } else if (lowerStr == QStringLiteral("veryhigh")) {
-        if (ok) {
-            *ok = true;
-        }
-        return QCNetworkRequestPriority::VeryHigh;
-    } else if (lowerStr == QStringLiteral("critical")) {
-        if (ok) {
-            *ok = true;
-        }
-        return QCNetworkRequestPriority::Critical;
-    }
-
-    if (ok) {
-        *ok = false;
-    }
-    return QCNetworkRequestPriority::Normal; // 默认返回 Normal
-}
+QCURL_EXPORT QCNetworkRequestPriority fromString(const QString &str, bool *ok = nullptr);
 
 } // namespace QCurl
 

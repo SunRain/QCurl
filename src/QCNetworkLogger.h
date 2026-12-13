@@ -169,7 +169,8 @@ private:
 class QCURL_EXPORT QCNetworkLogger
 {
 public:
-    virtual ~QCNetworkLogger() = default;
+    QCNetworkLogger() noexcept;
+    virtual ~QCNetworkLogger();
 
     /**
      * @brief 记录一条结构化日志。

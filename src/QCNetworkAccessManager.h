@@ -68,7 +68,7 @@ public:
     explicit QCNetworkAccessManager(QObject *parent = nullptr);
 
     /// 析构网络访问管理器；已创建的 reply 仍遵循 Qt 对象生命周期。
-    virtual ~QCNetworkAccessManager();
+    ~QCNetworkAccessManager() override;
 
     enum CookieFileModeFlag {
         NotOpen   = 0x0,

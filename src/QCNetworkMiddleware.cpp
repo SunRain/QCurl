@@ -53,6 +53,26 @@ QCNetworkMiddleware::~QCNetworkMiddleware()
     }
 }
 
+void QCNetworkMiddleware::onRequestPreSend(QCNetworkRequest &request)
+{
+    Q_UNUSED(request);
+}
+
+void QCNetworkMiddleware::onReplyCreated(QCNetworkReply *reply)
+{
+    Q_UNUSED(reply);
+}
+
+void QCNetworkMiddleware::onResponseReceived(QCNetworkReply *reply)
+{
+    Q_UNUSED(reply);
+}
+
+QString QCNetworkMiddleware::name() const
+{
+    return QStringLiteral("QCNetworkMiddleware");
+}
+
 void QCNetworkMiddleware::registerManager(QCNetworkAccessManager *manager)
 {
     if (manager) {

@@ -21,12 +21,15 @@ namespace QCurl {
 class QCURL_OTHER_EXTRAS_EXPORT QCRedactingLoggingMiddleware : public QCNetworkMiddleware
 {
 public:
+    /// 构造脱敏日志中间件。
+    QCRedactingLoggingMiddleware();
+    ~QCRedactingLoggingMiddleware() override;
     /// 在 reply 创建后挂接脱敏日志观察点。
     void onReplyCreated(QCNetworkReply *reply) override;
     /// 在响应完成后输出脱敏摘要。
     void onResponseReceived(QCNetworkReply *reply) override;
     /// 返回中间件标识名。
-    QString name() const override { return QStringLiteral("QCRedactingLoggingMiddleware"); }
+    QString name() const override;
 };
 
 /**
@@ -37,12 +40,15 @@ public:
 class QCURL_OTHER_EXTRAS_EXPORT QCObservabilityMiddleware : public QCNetworkMiddleware
 {
 public:
+    /// 构造观测埋点中间件。
+    QCObservabilityMiddleware();
+    ~QCObservabilityMiddleware() override;
     /// 在 reply 创建后绑定观测埋点。
     void onReplyCreated(QCNetworkReply *reply) override;
     /// 在响应完成后输出关键观测指标。
     void onResponseReceived(QCNetworkReply *reply) override;
     /// 返回中间件标识名。
-    QString name() const override { return QStringLiteral("QCObservabilityMiddleware"); }
+    QString name() const override;
 };
 
 } // namespace QCurl

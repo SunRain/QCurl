@@ -64,7 +64,7 @@ public:
      *
      * 在请求发送前调用，可以修改请求参数。
      */
-    virtual void onRequestPreSend(QCNetworkRequest &request) { Q_UNUSED(request); }
+    virtual void onRequestPreSend(QCNetworkRequest &request);
 
     /**
      * @brief Reply 创建后拦截
@@ -73,21 +73,23 @@ public:
      * 在 QCNetworkReply 构造完成后、执行前调用。
      * 适合用于挂接观测/日志（例如订阅 retryAttempt/finished 等信号）。
      */
-    virtual void onReplyCreated(QCNetworkReply *reply) { Q_UNUSED(reply); }
+    virtual void onReplyCreated(QCNetworkReply *reply);
 
     /**
      * @brief 响应接收后拦截
      * @param reply 网络响应对象
      *
-     * 在响应接收后调用，可以读取和处理响应数据。
+     * 在 reply 的 finished() 通知中调用，可读取响应或取消错误。令牌析构取消时，
+     * 存活 reply 的通知延迟分发；注销中间件、销毁 reply 或停止事件循环时不保证调用，
+     * 不能把此钩子作为任意销毁路径上必达的资源析构函数。
      */
-    virtual void onResponseReceived(QCNetworkReply *reply) { Q_UNUSED(reply); }
+    virtual void onResponseReceived(QCNetworkReply *reply);
 
     /**
      * @brief 中间件名称
      * @return 中间件的标识名称
      */
-    virtual QString name() const { return QStringLiteral("QCNetworkMiddleware"); }
+    virtual QString name() const;
 
 private:
     void registerManager(QCNetworkAccessManager *manager);

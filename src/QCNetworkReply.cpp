@@ -144,6 +144,11 @@ QCNetworkReply::QCNetworkReply(TestOnlyKey,
 {}
 #endif
 
+bool QCNetworkReply::event(QEvent *event)
+{
+    return QObject::event(event);
+}
+
 bool QCNetworkReply::isReceiveIdleTimeout() const noexcept
 {
     Q_D(const QCNetworkReply);

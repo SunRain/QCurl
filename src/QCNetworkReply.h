@@ -351,6 +351,9 @@ Q_SIGNALS:
      */
     void retryAttempt(int attemptCount, NetworkError error);
 
+protected:
+    bool event(QEvent *event) override;
+
 private:
     Q_DISABLE_COPY_MOVE(QCNetworkReply)
 
@@ -390,6 +393,7 @@ private:
     friend class QCNetworkResumableDownloadJob;
 
     Q_DECLARE_PRIVATE(QCNetworkReply)
+    // 独立 PIMPL，避免依赖 Qt6::CorePrivate。
     QScopedPointer<QCNetworkReplyPrivate> d_ptr;
 
     // ==================

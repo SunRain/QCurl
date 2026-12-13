@@ -71,9 +71,10 @@ constexpr const char *libcurlVersion()
 /**
  * @brief 初始化 QCurl 的进程级公共运行时注册项。
  *
- * 该函数会注册 QCurl 公共 Qt 元类型，供 queued connection、QSignalSpy、QVariant
- * 和 QMetaType::fromName() 使用。shared library 通常会在库加载时自动完成注册；
- * static library consumer 若只使用头文件类型，应在 main() 早期显式调用一次。
+ * 该函数注册 QCCookie、Cookie 操作/导出结果、lane、调度及请求优先级相关的 Qt 元类型，
+ * 供 queued connection、QSignalSpy、QVariant 和 QMetaType::fromName() 使用。
+ * 本函数不会在库加载时自动执行；共享库和静态库使用方均应在 main() 早期、
+ * 首次依赖这些类型的运行时注册信息之前显式调用。重复调用是安全的。
  */
 QCURL_EXPORT void initialize();
 

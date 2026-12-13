@@ -15,6 +15,12 @@
 
 namespace QCurl {
 
+QCNetworkCache::QCNetworkCache(QObject *parent)
+    : QObject(parent)
+{}
+
+QCNetworkCache::~QCNetworkCache() = default;
+
 namespace {
 
 constexpr QLatin1StringView kMaxAgeDirectivePrefix{"max-age="};
