@@ -11,10 +11,12 @@
 #include "QCNetworkRetryPolicy.h"
 #include "QCNetworkSslConfig.h"
 #include "QCNetworkTimeoutConfig.h"
+#include "private/QCNetworkRequestPolicy_p.h"
 
 #include <QtTest/QtTest>
 
 #include <chrono>
+#include <limits>
 
 using namespace QCurl;
 
@@ -39,6 +41,7 @@ private Q_SLOTS:
     void testRawHeaderList();
 
     // Range 测试
+    void testSetRange_data();
     void testSetRange();
     void testRangeStart();
     void testRangeEnd();
@@ -142,12 +145,38 @@ void TestQCNetworkRequest::testRawHeaderList()
     QCOMPARE(headers.size(), 2);
 }
 
+void TestQCNetworkRequest::testSetRange_data()
+{
+    QTest::addColumn<qint64>("start");
+    QTest::addColumn<qint64>("end");
+    QTest::addColumn<QByteArray>("expectedRange");
+    QTest::newRow("small") << qint64(100) << qint64(500) << QByteArray("100-500");
+    QTest::newRow("above-two-gib")
+        << qint64(2147483648LL) << qint64(4294967296LL) << QByteArray("2147483648-4294967296");
+    QTest::newRow("maximum") << std::numeric_limits<qint64>::max()
+                             << std::numeric_limits<qint64>::max()
+                             << QByteArray("9223372036854775807-9223372036854775807");
+    QTest::newRow("unset") << qint64(-1) << qint64(-1) << QByteArray();
+    QTest::newRow("reversed") << qint64(500) << qint64(100) << QByteArray();
+}
+
 void TestQCNetworkRequest::testSetRange()
 {
-    QCNetworkRequest request;
-    request.setRange(100, 500);
-    QCOMPARE(request.rangeStart(), 100);
-    QCOMPARE(request.rangeEnd(), 500);
+    QFETCH(qint64, start);
+    QFETCH(qint64, end);
+    QFETCH(QByteArray, expectedRange);
+    QCNetworkRequest request(QUrl(QStringLiteral("https://example.invalid/range")));
+    request.setRange(start, end);
+    QCOMPARE(request.rangeStart(), start);
+    QCOMPARE(request.rangeEnd(), end);
+
+    const auto result = Internal::compileRequestPolicy(request);
+    QVERIFY2(result.policy.has_value(), qPrintable(result.failure));
+    if (expectedRange.isEmpty()) {
+        QVERIFY(!result.policy->transfer.range.has_value());
+    } else {
+        QCOMPARE(result.policy->transfer.range, std::optional<QByteArray>(expectedRange));
+    }
 }
 
 void TestQCNetworkRequest::testRangeStart()

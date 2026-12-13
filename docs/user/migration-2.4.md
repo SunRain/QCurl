@@ -37,6 +37,40 @@ QObject::connect(reply, &QCurl::QCNetworkReply::errorOccurred,
 
 旧 `qOverload<NetworkError>(&QCNetworkReply::error)` 和相应的成员函数指针类型改为直接取新信号地址；`QSignalSpy` 同样使用 `&QCNetworkReply::errorOccurred`。通过元对象名称查找信号的消费方也须更名。`finished()`、`error()`、`errorString()` 的用途不因更名改变。
 
+## 3. Range 使用 `qint64`
+
+`setRange(qint64 start, qint64 end)`、`rangeStart()`、`rangeEnd()` 以及存储的偏移统一为 64 位，支持超过 2 GiB 的字节范围。区间仍包含终点；只有 `start >= 0 && end >= start` 才生成 Range 策略，默认 `-1` 表示未设置。
+
+```cpp
+const qint64 start = 3LL * 1024 * 1024 * 1024;
+const qint64 end = start + 1023;
+request.setRange(start, end);
+```
+
+应用的偏移字段、序列化边界、包装函数和成员函数指针也须改成 `qint64`，避免值在进入 API 前已经被 `int` 截断。此改动不引入 suffix-range 或开放终点等新语法。
+
+## 4. 两个网络路径 setter 返回结构化结果
+
+`setHappyEyeballsTimeout()` 与 `setLocalPortRange()` 不再返回可链式调用的 request 引用，而是 `[[nodiscard]] QCNetworkConfigUpdateResult`。
+
+| API | 接受条件 | 拒绝与清除 |
+| --- | --- | --- |
+| `setHappyEyeballsTimeout(std::chrono::milliseconds)` | 非负值；`0ms` 表示立即尝试，不表示清除 | 负值返回 `InvalidArgument`，原值保留；`clearHappyEyeballsTimeout()` 恢复未设置状态 |
+| `setLocalPortRange(int port, int range = 0)` | `port` 为 1–65535，`range` 为 0–65535；0 范围仅使用指定端口 | 任一参数越界返回 `InvalidArgument`，两项原值均保留；`clearLocalPortRange()` 同时清除端口和范围 |
+
+合法更新返回 `Applied`。调用方必须检查结果，不再用非法输入隐式清空配置；重复 clear 幂等，不改变其他配置。这是配置值的校验结果，不保证系统端口可用或连接成功，原生可表示范围仍在执行时校验。
+
+这两个 API 仍属于 `QCURL_ENABLE_ADVANCED_REQUEST_NETWORK_PATH_API` 控制的高级网络路径面；**2.4 不将该宏导出给普通安装 consumer，也不把整组能力提升为默认 Core 公共入口**。以下片段仅适用于已按相同配置显式启用该接口的内部消费者：
+
+```cpp
+const auto result = request.setHappyEyeballsTimeout(std::chrono::milliseconds(200));
+if (result != QCurl::QCNetworkConfigUpdateResult::Applied) {
+    return;
+}
+request.clearHappyEyeballsTimeout();
+request.clearLocalPortRange();
+```
+
 ## 7. 默认实参和比较运算符
 
 导出接口中的 `QUrl()`、`QString()`、`QByteArray()`、`HeaderList{}`、`QCBlockingRequestOptions{}` 等非平凡默认实参改为 out-of-line 重载，在库内构造默认值。普通省略参数调用仍保留其用途，但导出符号及重载集合改变，必须重建消费者。

@@ -124,8 +124,8 @@ QCNetworkConfigUpdateResult QCNetworkTransferConfig::setBackpressureLimitBytes(q
     if (bytes < 0) {
         return QCNetworkConfigUpdateResult::InvalidArgument;
     }
-    if (bytes > 0 && d->backpressureResumeBytes > 0
-        && d->backpressureResumeBytes >= bytes) {
+    const auto *data = d.constData();
+    if (bytes > 0 && data->backpressureResumeBytes > 0 && data->backpressureResumeBytes >= bytes) {
         return QCNetworkConfigUpdateResult::InvalidArgument;
     }
     if (bytes > 0 && bytes < 16 * 1024) {
@@ -149,7 +149,7 @@ QCNetworkConfigUpdateResult QCNetworkTransferConfig::setBackpressureResumeBytes(
     if (bytes < 0) {
         return QCNetworkConfigUpdateResult::InvalidArgument;
     }
-    const qint64 limit = d->backpressureLimitBytes;
+    const qint64 limit = d.constData()->backpressureLimitBytes;
     if (limit > 0 && bytes > 0 && bytes >= limit) {
         return QCNetworkConfigUpdateResult::InvalidArgument;
     }

@@ -1,7 +1,6 @@
 #include "QCNetworkRequest.h"
 #include "private/QCNetworkRequestPrivate_p.h"
 
-#include <QDebug>
 #include <QUrl>
 
 #include <algorithm>
@@ -115,6 +114,9 @@ QStringList QCNetworkRequest::acceptedEncodings() const
 
 QCNetworkConfigUpdateResult QCNetworkRequest::setMaxDownloadBytesPerSec(qint64 bytesPerSec)
 {
+    if (bytesPerSec < 0) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
     return d.data()->transferConfig.setMaxDownloadBytesPerSec(bytesPerSec);
 }
 
@@ -125,6 +127,9 @@ std::optional<qint64> QCNetworkRequest::maxDownloadBytesPerSec() const
 
 QCNetworkConfigUpdateResult QCNetworkRequest::setMaxUploadBytesPerSec(qint64 bytesPerSec)
 {
+    if (bytesPerSec < 0) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
     return d.data()->transferConfig.setMaxUploadBytesPerSec(bytesPerSec);
 }
 
@@ -135,6 +140,13 @@ std::optional<qint64> QCNetworkRequest::maxUploadBytesPerSec() const
 
 QCNetworkConfigUpdateResult QCNetworkRequest::setBackpressureLimitBytes(qint64 bytes)
 {
+    if (bytes < 0) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
+    const auto resume = d.constData()->transferConfig.backpressureResumeBytes();
+    if (bytes > 0 && resume > 0 && resume >= bytes) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
     return d.data()->transferConfig.setBackpressureLimitBytes(bytes);
 }
 
@@ -145,6 +157,13 @@ qint64 QCNetworkRequest::backpressureLimitBytes() const noexcept
 
 QCNetworkConfigUpdateResult QCNetworkRequest::setBackpressureResumeBytes(qint64 bytes)
 {
+    if (bytes < 0) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
+    const auto limit = d.constData()->transferConfig.backpressureLimitBytes();
+    if (limit > 0 && bytes > 0 && bytes >= limit) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
     return d.data()->transferConfig.setBackpressureResumeBytes(bytes);
 }
 
@@ -156,6 +175,9 @@ qint64 QCNetworkRequest::backpressureResumeBytes() const noexcept
 QCNetworkConfigUpdateResult QCNetworkRequest::setExpect100ContinueTimeout(
     std::chrono::milliseconds timeout)
 {
+    if (timeout.count() < 0) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
     return d.data()->transferConfig.setExpect100ContinueTimeout(timeout);
 }
 
@@ -212,16 +234,20 @@ QCNetworkResolveIsolation QCNetworkRequest::resolveIsolation() const noexcept
 }
 
 #ifdef QCURL_ENABLE_ADVANCED_REQUEST_NETWORK_PATH_API
-QCNetworkRequest &QCNetworkRequest::setHappyEyeballsTimeout(std::chrono::milliseconds timeout)
+QCNetworkConfigUpdateResult QCNetworkRequest::setHappyEyeballsTimeout(
+    std::chrono::milliseconds timeout)
 {
     if (timeout.count() < 0) {
-        qWarning() << "QCNetworkRequest: happyEyeballsTimeout must be >= 0, got" << timeout.count()
-                   << "(ignored)";
-        d.data()->happyEyeballsTimeout.reset();
-        return *this;
+        return QCNetworkConfigUpdateResult::InvalidArgument;
     }
 
     d.data()->happyEyeballsTimeout = timeout;
+    return QCNetworkConfigUpdateResult::Applied;
+}
+
+QCNetworkRequest &QCNetworkRequest::clearHappyEyeballsTimeout()
+{
+    d.data()->happyEyeballsTimeout.reset();
     return *this;
 }
 
@@ -247,26 +273,23 @@ std::optional<QString> QCNetworkRequest::networkInterface() const
     return d.constData()->networkInterface;
 }
 
-QCNetworkRequest &QCNetworkRequest::setLocalPortRange(int port, int range)
+QCNetworkConfigUpdateResult QCNetworkRequest::setLocalPortRange(int port, int range)
 {
-    if (port <= 0 || port > 65535) {
-        qWarning() << "QCNetworkRequest: localPort must be in [1, 65535], got" << port
-                   << "(ignored)";
-        d.data()->localPort.reset();
-        d.data()->localPortRange.reset();
-        return *this;
+    if (port <= 0 || port > 65535 || range < 0 || range > 65535) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
     }
 
-    if (range < 0 || range > 65535) {
-        qWarning() << "QCNetworkRequest: localPortRange must be in [0, 65535], got" << range
-                   << "(ignored)";
-        d.data()->localPort.reset();
-        d.data()->localPortRange.reset();
-        return *this;
-    }
+    auto *data           = d.data();
+    data->localPort      = port;
+    data->localPortRange = range;
+    return QCNetworkConfigUpdateResult::Applied;
+}
 
-    d.data()->localPort      = port;
-    d.data()->localPortRange = range;
+QCNetworkRequest &QCNetworkRequest::clearLocalPortRange()
+{
+    auto *data = d.data();
+    data->localPort.reset();
+    data->localPortRange.reset();
     return *this;
 }
 

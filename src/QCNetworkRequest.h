@@ -83,9 +83,12 @@ public:
     /// 按大小写无关的字段名查询；未设置时返回空数组。
     QByteArray rawHeader(const QByteArray &headerName) const;
 
-    QCNetworkRequest &setRange(int start, int end);
-    int rangeStart() const;
-    int rangeEnd() const;
+    /// 设置 64 位闭区间字节范围；仅 start >= 0 且 end >= start 时生成 Range 策略。
+    QCNetworkRequest &setRange(qint64 start, qint64 end);
+    /// 返回字节范围起点；默认 -1 表示未设置。
+    qint64 rangeStart() const;
+    /// 返回字节范围终点（含）；默认 -1 表示未设置。
+    qint64 rangeEnd() const;
 
     QCNetworkRequest &setSslConfig(const QCNetworkSslConfig &config);
     [[nodiscard]] QCNetworkSslConfig sslConfig() const;
@@ -194,13 +197,28 @@ public:
     [[nodiscard]] QCNetworkResolveIsolation resolveIsolation() const noexcept;
 
 #ifdef QCURL_ENABLE_ADVANCED_REQUEST_NETWORK_PATH_API
-    QCNetworkRequest &setHappyEyeballsTimeout(std::chrono::milliseconds timeout);
+    /**
+     * @brief 设置 Happy Eyeballs 连接尝试间隔；0ms 表示立即尝试。
+     * @return 非负值返回 Applied；负值返回 InvalidArgument，保留原配置。
+     */
+    [[nodiscard]] QCNetworkConfigUpdateResult setHappyEyeballsTimeout(
+        std::chrono::milliseconds timeout);
+    /// 清除显式间隔、恢复底层默认，并返回当前请求；重复清除不改变其它配置。
+    QCNetworkRequest &clearHappyEyeballsTimeout();
     [[nodiscard]] std::optional<std::chrono::milliseconds> happyEyeballsTimeout() const;
 
     QCNetworkRequest &setNetworkInterface(const QString &interfaceName);
     [[nodiscard]] std::optional<QString> networkInterface() const;
 
-    QCNetworkRequest &setLocalPortRange(int port, int range = 0);
+    /**
+     * @brief 原子设置本地端口及原生尝试范围；range 为 0 时仅使用指定端口。
+     * @param port 本地端口，取值为 [1, 65535]。
+     * @param range 原生端口尝试范围，取值为 [0, 65535]。
+     * @return 合法值返回 Applied；任一参数越界返回 InvalidArgument，保留两个原值。
+     */
+    [[nodiscard]] QCNetworkConfigUpdateResult setLocalPortRange(int port, int range = 0);
+    /// 同时清除端口及尝试范围、恢复系统默认分配，并返回当前请求。
+    QCNetworkRequest &clearLocalPortRange();
     [[nodiscard]] std::optional<int> localPort() const;
     [[nodiscard]] std::optional<int> localPortRange() const;
 

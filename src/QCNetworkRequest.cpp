@@ -4,6 +4,7 @@
 #include "private/QCNetworkRequestPrivate_p.h"
 
 #include <QDebug>
+#include <QDebugStateSaver>
 
 #include <chrono>
 #include <optional>
@@ -74,6 +75,9 @@ bool QCNetworkRequest::followLocation() const
 
 QCNetworkConfigUpdateResult QCNetworkRequest::setMaxRedirects(int maxRedirects)
 {
+    if (maxRedirects < 0) {
+        return QCNetworkConfigUpdateResult::InvalidArgument;
+    }
     return d.data()->redirectConfig.setMaxRedirects(maxRedirects);
 }
 
@@ -156,19 +160,19 @@ QByteArray QCNetworkRequest::rawHeader(const QByteArray &headerName) const
     return {};
 }
 
-QCNetworkRequest &QCNetworkRequest::setRange(int start, int end)
+QCNetworkRequest &QCNetworkRequest::setRange(qint64 start, qint64 end)
 {
     d.data()->rangeStart = start;
     d.data()->rangeEnd   = end;
     return *this;
 }
 
-int QCNetworkRequest::rangeStart() const
+qint64 QCNetworkRequest::rangeStart() const
 {
     return d.constData()->rangeStart;
 }
 
-int QCNetworkRequest::rangeEnd() const
+qint64 QCNetworkRequest::rangeEnd() const
 {
     return d.constData()->rangeEnd;
 }
@@ -348,13 +352,14 @@ QByteArray QCNetworkRequest::cachePartitionKey() const
 
 QDebug operator<<(QDebug dbg, const QCNetworkRequest &req)
 {
+    const QDebugStateSaver saver(dbg);
     dbg.nospace() << "QCNetworkRequest("
                   << "url="
                   << QCNetworkLogRedaction::redactUrl(req.url(), req.diagnosticQueryPolicy())
                   << ", followLocation=" << req.followLocation() << ", range=" << req.rangeStart()
                   << "-" << req.rangeEnd() << ", lane=" << req.lane().name()
                   << ", httpVersion=" << static_cast<int>(req.httpVersion()) << ")";
-    return dbg.space();
+    return dbg;
 }
 
 } // namespace QCurl

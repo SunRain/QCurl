@@ -3,14 +3,20 @@
  * @brief QCNetworkRequest canonical config API 语义回归测试
  */
 
+// 此测试显式启用高级请求接口，使 C++ 编译与 AUTOMOC 使用相同的声明。
+#ifndef QCURL_ENABLE_ADVANCED_REQUEST_NETWORK_PATH_API
+#define QCURL_ENABLE_ADVANCED_REQUEST_NETWORK_PATH_API
+#endif
+
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkMockHandler.h"
-#include "qcnetwork_mock_test_support.h"
-#include "QCNetworkRequest.h"
 #include "QCNetworkReply.h"
+#include "QCNetworkRequest.h"
 #include "QCNetworkTimeoutConfig.h"
+#include "qcnetwork_mock_test_support.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -19,6 +25,7 @@
 
 #include <chrono>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 
 using namespace QCurl;
@@ -66,6 +73,12 @@ private Q_SLOTS:
     void testComplexConfig();
     void testSendCustomDeleteWithBody();
     void testSendCustomRequestNoBodyPreservesMethodCase();
+    void testDebugPreservesStreamState_data();
+    void testDebugPreservesStreamState();
+    void testHappyEyeballsTimeoutUpdateIsTransactional_data();
+    void testHappyEyeballsTimeoutUpdateIsTransactional();
+    void testLocalPortRangeUpdateIsTransactional_data();
+    void testLocalPortRangeUpdateIsTransactional();
 
 private:
     QCNetworkAccessManager *m_manager = nullptr;
@@ -297,5 +310,97 @@ void TestQCNetworkRequestConfigCanonicalApi::testSendCustomRequestNoBodyPreserve
     reply->deleteLater();
 }
 
+void TestQCNetworkRequestConfigCanonicalApi::testDebugPreservesStreamState_data()
+{
+    QTest::addColumn<bool>("autoSpacing");
+    QTest::newRow("nospace") << false;
+    QTest::newRow("space") << true;
+}
+
+void TestQCNetworkRequestConfigCanonicalApi::testDebugPreservesStreamState()
+{
+    QFETCH(bool, autoSpacing);
+    QString output;
+    QDebug debug(&output);
+    debug.setAutoInsertSpaces(autoSpacing);
+    debug.noquote();
+    debug << QCNetworkRequest(QUrl(QStringLiteral("https://example.invalid/debug")));
+    QCOMPARE(debug.autoInsertSpaces(), autoSpacing);
+    QVERIFY(!debug.quoteStrings());
+    debug << QStringLiteral("tail");
+    QVERIFY(output.endsWith(autoSpacing ? QStringLiteral(" tail ") : QStringLiteral(")tail")));
+}
+
+void TestQCNetworkRequestConfigCanonicalApi::testHappyEyeballsTimeoutUpdateIsTransactional_data()
+{
+    QTest::addColumn<qint64>("timeoutMs");
+    QTest::newRow("negative") << qint64(-1);
+    QTest::newRow("minimum") << std::numeric_limits<qint64>::min();
+    QTest::newRow("zero") << qint64(0);
+    QTest::newRow("positive") << qint64(500);
+}
+
+void TestQCNetworkRequestConfigCanonicalApi::testHappyEyeballsTimeoutUpdateIsTransactional()
+{
+    QFETCH(qint64, timeoutMs);
+    using Milliseconds = std::chrono::milliseconds;
+    using UpdateResult = QCNetworkConfigUpdateResult;
+    QCNetworkRequest request;
+    QCOMPARE(request.setHappyEyeballsTimeout(Milliseconds(250)), UpdateResult::Applied);
+    QCOMPARE(request.setLocalPortRange(12345, 10), UpdateResult::Applied);
+    const QCNetworkRequest snapshot(request);
+    QCOMPARE(request.setHappyEyeballsTimeout(Milliseconds(timeoutMs)),
+             timeoutMs < 0 ? UpdateResult::InvalidArgument : UpdateResult::Applied);
+    QCOMPARE(request.happyEyeballsTimeout(),
+             std::optional<Milliseconds>(Milliseconds(timeoutMs < 0 ? 250 : timeoutMs)));
+    QCOMPARE(&request.clearHappyEyeballsTimeout(), &request);
+    QVERIFY(!request.happyEyeballsTimeout().has_value());
+    QCOMPARE(&request.clearHappyEyeballsTimeout(), &request);
+    QVERIFY(!request.happyEyeballsTimeout().has_value());
+    QCOMPARE(request.localPort(), std::optional<int>(12345));
+    QCOMPARE(request.localPortRange(), std::optional<int>(10));
+    QCOMPARE(snapshot.happyEyeballsTimeout(), std::optional<Milliseconds>(Milliseconds(250)));
+}
+
+void TestQCNetworkRequestConfigCanonicalApi::testLocalPortRangeUpdateIsTransactional_data()
+{
+    QTest::addColumn<int>("port");
+    QTest::addColumn<int>("range");
+    QTest::addColumn<bool>("valid");
+    QTest::newRow("zero-port") << 0 << 0 << false;
+    QTest::newRow("negative-port") << -1 << 0 << false;
+    QTest::newRow("port-too-large") << 65536 << 0 << false;
+    QTest::newRow("negative-range") << 12345 << -1 << false;
+    QTest::newRow("range-too-large") << 12345 << 65536 << false;
+    QTest::newRow("lowest-port") << 1 << 0 << true;
+    QTest::newRow("highest-port") << 65535 << 0 << true;
+    QTest::newRow("maximum-range") << 1 << 65535 << true;
+}
+
+void TestQCNetworkRequestConfigCanonicalApi::testLocalPortRangeUpdateIsTransactional()
+{
+    QFETCH(int, port);
+    QFETCH(int, range);
+    QFETCH(bool, valid);
+    using UpdateResult = QCNetworkConfigUpdateResult;
+    QCNetworkRequest request;
+    QCOMPARE(request.setLocalPortRange(12345, 10), UpdateResult::Applied);
+    QCOMPARE(request.setHappyEyeballsTimeout(std::chrono::milliseconds(250)), UpdateResult::Applied);
+    const QCNetworkRequest snapshot(request);
+    QCOMPARE(request.setLocalPortRange(port, range),
+             valid ? UpdateResult::Applied : UpdateResult::InvalidArgument);
+    QCOMPARE(request.localPort(), std::optional<int>(valid ? port : 12345));
+    QCOMPARE(request.localPortRange(), std::optional<int>(valid ? range : 10));
+    QCOMPARE(&request.clearLocalPortRange(), &request);
+    QVERIFY(!request.localPort().has_value());
+    QVERIFY(!request.localPortRange().has_value());
+    QCOMPARE(&request.clearLocalPortRange(), &request);
+    QVERIFY(!request.localPort().has_value());
+    QVERIFY(!request.localPortRange().has_value());
+    QCOMPARE(request.happyEyeballsTimeout(),
+             std::optional<std::chrono::milliseconds>(std::chrono::milliseconds(250)));
+    QCOMPARE(snapshot.localPort(), std::optional<int>(12345));
+    QCOMPARE(snapshot.localPortRange(), std::optional<int>(10));
+}
 QTEST_MAIN(TestQCNetworkRequestConfigCanonicalApi)
 #include "tst_QCNetworkRequestConfigCanonicalApi.moc"

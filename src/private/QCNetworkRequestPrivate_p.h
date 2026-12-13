@@ -38,8 +38,8 @@ public:
         , lane(QCNetworkLaneKey::defaultLane())
     {}
 
-    int rangeStart = -1;
-    int rangeEnd   = -1;
+    qint64 rangeStart = -1;
+    qint64 rangeEnd   = -1;
     QMap<QByteArray, QByteArray> rawHeaderMap;
     QUrl requestUrl;
 

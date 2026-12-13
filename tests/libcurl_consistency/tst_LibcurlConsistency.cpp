@@ -442,8 +442,8 @@ NetworkError httpRangeToFile(QCNetworkAccessManager &manager,
                              const QUrl &url,
                              QCNetworkHttpVersion httpVersion,
                              const QString &filePath,
-                             int rangeStart,
-                             int rangeEnd)
+                             qint64 rangeStart,
+                             qint64 rangeEnd)
 {
     Q_UNUSED(manager);
 

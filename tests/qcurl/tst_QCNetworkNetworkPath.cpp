@@ -77,7 +77,8 @@ void TestQCNetworkNetworkPath::testSettersAndGetters()
     QVERIFY(request.ipResolve().has_value());
     QCOMPARE(request.ipResolve().value(), QCNetworkIpResolve::Ipv4);
 
-    request.setHappyEyeballsTimeout(std::chrono::milliseconds(123));
+    QCOMPARE(request.setHappyEyeballsTimeout(std::chrono::milliseconds(123)),
+             QCNetworkConfigUpdateResult::Applied);
     QVERIFY(request.happyEyeballsTimeout().has_value());
     QCOMPARE(request.happyEyeballsTimeout()->count(), 123);
 
@@ -85,7 +86,7 @@ void TestQCNetworkNetworkPath::testSettersAndGetters()
     QVERIFY(request.networkInterface().has_value());
     QCOMPARE(request.networkInterface().value(), QStringLiteral("lo"));
 
-    request.setLocalPortRange(12345, 10);
+    QCOMPARE(request.setLocalPortRange(12345, 10), QCNetworkConfigUpdateResult::Applied);
     QVERIFY(request.localPort().has_value());
     QVERIFY(request.localPortRange().has_value());
     QCOMPARE(request.localPort().value(), 12345);
@@ -135,17 +136,18 @@ void TestQCNetworkNetworkPath::testInvalidInputs()
     request.setIpResolve(QCNetworkIpResolve::Any);
     QVERIFY(!request.ipResolve().has_value());
 
-    request.setHappyEyeballsTimeout(std::chrono::milliseconds(-1));
+    QCOMPARE(request.setHappyEyeballsTimeout(std::chrono::milliseconds(-1)),
+             QCNetworkConfigUpdateResult::InvalidArgument);
     QVERIFY(!request.happyEyeballsTimeout().has_value());
 
     request.setNetworkInterface(QString());
     QVERIFY(!request.networkInterface().has_value());
 
-    request.setLocalPortRange(0, 0);
+    QCOMPARE(request.setLocalPortRange(0, 0), QCNetworkConfigUpdateResult::InvalidArgument);
     QVERIFY(!request.localPort().has_value());
     QVERIFY(!request.localPortRange().has_value());
 
-    request.setLocalPortRange(70000, 0);
+    QCOMPARE(request.setLocalPortRange(70000, 0), QCNetworkConfigUpdateResult::InvalidArgument);
     QVERIFY(!request.localPort().has_value());
     QVERIFY(!request.localPortRange().has_value());
 
@@ -175,9 +177,10 @@ void TestQCNetworkNetworkPath::testConfigureCurlOptionsSmoke()
     request.setUnsupportedSecurityOptionPolicy(QCUnsupportedSecurityOptionPolicy::Warn);
 
     request.setIpResolve(QCNetworkIpResolve::Ipv4);
-    request.setHappyEyeballsTimeout(std::chrono::milliseconds(200));
+    QCOMPARE(request.setHappyEyeballsTimeout(std::chrono::milliseconds(200)),
+             QCNetworkConfigUpdateResult::Applied);
     request.setNetworkInterface(QStringLiteral("lo"));
-    request.setLocalPortRange(12345, 1);
+    QCOMPARE(request.setLocalPortRange(12345, 1), QCNetworkConfigUpdateResult::Applied);
     QCOMPARE(request.setResolveOverride(QStringList{QStringLiteral("example.com:443:127.0.0.1")}),
              QCNetworkConfigUpdateResult::Applied);
     request.setConnectTo(QStringList{QStringLiteral("example.com:443:127.0.0.1:443")});
