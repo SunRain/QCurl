@@ -31,7 +31,6 @@
 
 #include <atomic>
 #include <future>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -94,42 +93,63 @@ void reentrantQtMessageHandler(QtMsgType type,
 } // namespace
 
 /**
- * @brief 验证 logger Core contract、默认实现与 manager wiring。
+ * @brief 验证文件输出失败不阻断通知、重入队列和后续记录。
  */
-
-void TestQCNetworkLogger::testCallbackExceptionDoesNotStopWriter()
+void TestQCNetworkLogger::testDefaultLoggerFileOutputFailureDoesNotStopWriter()
 {
-    if (!isReentrancyProbeChild("callback-exception")) {
-        verifyReentrancyProbeCompletes("callback-exception",
-                                       "testCallbackExceptionDoesNotStopWriter");
+    if (!isReentrancyProbeChild("file-output-failure")) {
+        verifyReentrancyProbeCompletes("file-output-failure",
+                                       "testDefaultLoggerFileOutputFailureDoesNotStopWriter");
         return;
     }
-    QCNetworkDefaultLogger logger;
-    logger.enableConsoleOutput(false);
-    QStringList messages;
-    std::future<QCNetworkLogResult> crossThread;
-    logger.setCustomCallback([&](const NetworkLogEntry &entry) {
-        messages.append(entry.message());
-        if (entry.message() == "first") {
-            static_cast<void>(logger.log(NetworkLogLevel::Info, "test", "nested"));
-            crossThread = std::async(std::launch::async, [&] {
-                return logger.log(NetworkLogLevel::Info, "test", "cross-thread");
-            });
-            throw std::runtime_error("private exception detail");
-        }
-    });
-    const auto first = logger.log(NetworkLogLevel::Info, "test", "first");
-    QCOMPARE(first.status(), QCNetworkLogResult::Status::CallbackFailed);
-    QVERIFY(!first.error().contains("private"));
-    QVERIFY(crossThread.get().isSuccess());
-    QVERIFY(logger.log(NetworkLogLevel::Info, "test", "after").isSuccess());
-    QCOMPARE(messages, QStringList({"first", "nested", "cross-thread", "after"}));
+
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
+
+    QCNetworkDefaultLogger logger;
+    logger.enableConsoleOutput(false);
     QVERIFY(logger.enableFileOutput(directory.path()).isSuccess());
-    logger.setCustomCallback([](const NetworkLogEntry &) { throw 7; });
-    const auto failed = logger.log(NetworkLogLevel::Info, "test", "file-and-callback");
-    QCOMPARE(failed.status(), QCNetworkLogResult::Status::OpenFailed);
+
+    QStringList messages;
+    std::future<QCNetworkLogResult> crossThread;
+    QCNetworkLogResult nested;
+    logger.setCustomCallback([&](const NetworkLogEntry &entry) {
+        messages.append(entry.message());
+        if (entry.message() == QStringLiteral("first")) {
+            nested      = logger.log(NetworkLogLevel::Info,
+                                     QStringLiteral("test"),
+                                     QStringLiteral("nested"));
+            crossThread = std::async(std::launch::async, [&logger] {
+                return logger.log(NetworkLogLevel::Info,
+                                  QStringLiteral("test"),
+                                  QStringLiteral("cross-thread"));
+            });
+        }
+    });
+
+    const auto first = logger.log(NetworkLogLevel::Info,
+                                  QStringLiteral("test"),
+                                  QStringLiteral("first"));
+    QCOMPARE(first.status(), QCNetworkLogResult::Status::OpenFailed);
+    QVERIFY(!first.error().isEmpty());
+    QCOMPARE(nested.status(), QCNetworkLogResult::Status::Queued);
+    QVERIFY(crossThread.valid());
+    QCOMPARE(crossThread.get().status(), QCNetworkLogResult::Status::OpenFailed);
+
+    const auto next = logger.log(NetworkLogLevel::Info,
+                                 QStringLiteral("test"),
+                                 QStringLiteral("next"));
+    QCOMPARE(next.status(), QCNetworkLogResult::Status::OpenFailed);
+
+    logger.disableFileOutput();
+    QVERIFY(logger.log(NetworkLogLevel::Info, QStringLiteral("test"), QStringLiteral("after"))
+                .isSuccess());
+    QCOMPARE(messages,
+             QStringList({QStringLiteral("first"),
+                          QStringLiteral("nested"),
+                          QStringLiteral("cross-thread"),
+                          QStringLiteral("next"),
+                          QStringLiteral("after")}));
 }
 
 void TestQCNetworkLogger::testDefaultLoggerReportsBackupRemovalFailure()

@@ -57,12 +57,13 @@ public:
     void disableFileOutput();
 
     /**
-     * @brief 设置自定义日志回调。
+     * @brief 设置自定义日志通知回调。
+     * @param callback 不抛异常的通知函数；空值禁用通知。
      *
      * 回调由串行输出器在不持有 logger 状态锁时调用，可以同步重入本 logger。
      * 重入产生的日志会在当前记录完成后继续输出，避免递归执行外部代码。
-     * 回调异常返回 CallbackFailed 并继续处理队列，诊断文本不包含异常内容。
-     * 同条记录已有输出失败时保留该错误分类。
+     * 即使文件输出失败，通知仍会执行，日志结果保留原有输出错误分类。
+     * `std::function` 的类型不强制不抛异常；调用方必须遵守此约束，库不捕获或恢复回调异常。
      */
     void setCustomCallback(std::function<void(const NetworkLogEntry &)> callback);
 
@@ -84,7 +85,7 @@ public:
     /**
      * @brief 记录一条结构化日志。
      * @param entry 要记录的日志值。
-     * @return 当前 entry 的过滤、排队、成功、输出失败或回调失败结果。
+     * @return 当前 entry 的过滤、排队、成功或输出失败结果。
      *
      * entry 在接受后先写入有界内存记录，再按调用时配置快照串行执行 console、文件和
      * callback。函数不在 logger 状态锁内执行文件 I/O、Qt logging 或用户 callback。

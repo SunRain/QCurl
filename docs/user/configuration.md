@@ -168,7 +168,10 @@ manager.setLogger(logger);
 
 `implementation` 是非 owning 借用，只能在至少一个同控制块 handle 存活期间使用。文件输出配置和
 日志写入均返回 `[[nodiscard]] QCNetworkLogResult`，调用方必须检查失败或显式声明丢弃。
-自定义回调抛出的异常返回 `CallbackFailed`，队列继续处理后续记录。同条记录已有输出错误时保留该分类，诊断使用固定文本。
+自定义回调是 `std::function<void(const NetworkLogEntry &)>` 通知函数，必须不抛异常；类型本身不强制
+此约束，库不捕获或恢复回调异常。回调在不持有 logger 状态锁时串行执行，可以同步重入；重入日志
+进入队列，在当前记录完成后输出。即使文件输出失败，通知仍会执行，后续记录仍可继续处理；日志
+结果保留控制台错误优先于文件错误的原有规则，不再提供独立的回调失败状态。
 
 内建 Qt 日志、request 调试输出、logger 与 trace 默认隐藏整个 query（`?[REDACTED]`）。
 若已确认初始 query 不含凭据，可对单个 request 显式设置 Full，查看路由/分页等参数：

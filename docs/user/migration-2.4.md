@@ -99,9 +99,17 @@ request.setAcceptedEncodings({QString(QCurl::contentencoding::kGzip),
 
 ### 运行时基类与析构边界
 
-Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject 派生类析构使用明确的 override 边界；这不改变 handle 或 QObject parent 已有的所有权含义，但属于需要重新链接的 ABI 调整。
+`QCNetworkLogger` 明确禁止拷贝和移动；自定义 logger 不应按值复制或隐式依赖可拷贝基类，共享日志目标继续使用 `QCNetworkLoggerHandle`。Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject 派生类析构使用明确的 override 边界；这不改变 handle 或 QObject parent 已有的所有权含义，但属于需要重新链接的 ABI 调整。
 
 `QCNetworkReply` 的 protected `event(QEvent *)` 在库内转发，独立 PIMPL 不依赖 `Qt6::CorePrivate`。消费者不需要包含私有实现头，也不应通过 QObject 私有数据布局访问 reply 状态。
+
+### 默认日志器的无异常通知回调
+
+`setCustomCallback(std::function<void(const NetworkLogEntry &)>)` 保留通知签名；callback 必须不抛异常，
+该类型本身不强制此约束，库不再捕获或恢复其异常。删除 `QCNetworkLogResult::Status::CallbackFailed`，
+调用方应移除相关分支，不用抛异常表达可恢复输出失败。console／文件仍通过既有结果报告失败，
+同条记录文件失败也会执行通知，串行和同步重入排队语义保持不变。当前配置说明见
+[日志器与诊断配置](configuration.md#日志器与诊断配置)，2.3 迁移说明保留旧合同的历史原义。
 
 ## 8. TestSupport 捕获 timeout 统一为 set + clear
 

@@ -32,7 +32,7 @@ private Q_SLOTS:
     void testDefaultLoggerReportsWriteFailure();
     void testDefaultLoggerCallbackAndClear();
     void testDefaultLoggerCustomCallbackReentrant();
-    void testCallbackExceptionDoesNotStopWriter();
+    void testDefaultLoggerFileOutputFailureDoesNotStopWriter();
     void testDefaultLoggerQtMessageHandlerReentrant();
     void testDefaultLoggerFileOutput();
     void testSetAndGetLogger();

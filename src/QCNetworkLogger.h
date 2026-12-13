@@ -117,7 +117,6 @@ public:
         RemoveFailed,    ///< 轮转时无法删除当前或目标备份文件。
         RenameFailed,    ///< 轮转时无法重命名日志或备份文件。
         WriteFailed,     ///< 写入或 flush 日志文件失败。
-        CallbackFailed,  ///< 自定义日志回调抛出异常，队列继续处理后续记录。
     };
 
     /// 构造成功结果。
@@ -164,8 +163,9 @@ private:
 /**
  * @brief Core 级网络日志抽象基类。
  *
- * 自定义实现通过 `QCNetworkLoggerHandle::create<LoggerType>()` 创建，确保最终删除发生在
- * QCurl 库内。所有可能失败的输出使用 `QCNetworkLogResult` 表达；调用方必须显式处理或
+ * 自定义实现通过 `QCNetworkLoggerHandle::create<LoggerType>()` 创建，由库内控制块管理
+ * 生命周期，并在最后一个句柄释放时调用模板实例化模块提供的删除回调。
+ * 所有可能失败的输出使用 `QCNetworkLogResult` 表达；调用方必须显式处理或
  * 使用 `static_cast<void>(...)` 声明有意丢弃。
  */
 class QCURL_EXPORT QCNetworkLogger
@@ -188,19 +188,24 @@ public:
     [[nodiscard]] QCNetworkLogResult log(NetworkLogLevel level,
                                          const QString &category,
                                          const QString &message);
+
+private:
+    Q_DISABLE_COPY_MOVE(QCNetworkLogger)
 };
 
 /**
  * @brief 跨 QCurl 公共 ABI 保持 logger 共享生命周期的不透明值句柄。
  *
- * 句柄的共享控制块、allocator、deleter、复制和析构均在 QCurl 库内实现，公共 ABI
- * 不暴露 owning smart pointer。`get()` 与 `operator->()` 返回非 owning 借用；借用仅在
- * 当前句柄或同一控制块的其他句柄存活期间有效。
+ * 共享控制块、对象接管及句柄复制和释放由 QCurl 库内实现管理，公共 ABI 不暴露
+ * owning smart pointer。具体类型的 `new LoggerType(...)` 与 `destroy<LoggerType>`
+ * 由使用模板的模块实例化；库内负责调用该删除回调，不负责生成具体类型的删除代码。
+ * `get()` 与 `operator->()` 返回非 owning 借用；借用仅在当前句柄或同一控制块的其他
+ * 句柄存活期间有效。
  *
  * @note `QCNetworkAccessManager` 保存当前句柄，创建 reply 时复制快照；替换 manager 的
  * 当前 logger 不会改变既有 reply 的 snapshot。
- * @note 句柄或借用不得跨越提供具体 logger 类型的动态模块卸载；卸载前必须释放所有
- * 句柄，因为类型析构函数与 `create()` 记录的 deleter 代码都属于该模块。
+ * @note 句柄或借用不得跨越提供具体 logger 类型或实例化创建模板的动态模块卸载；
+ * 卸载前必须释放所有句柄，确保类型析构函数与记录的删除回调代码始终可用。
  */
 class QCURL_EXPORT QCNetworkLoggerHandle
 {
@@ -224,11 +229,12 @@ public:
     QCNetworkLoggerHandle &operator=(QCNetworkLoggerHandle &&other) noexcept;
 
     /**
-     * @brief 在 QCurl 库内创建并持有指定 logger 类型。
+     * @brief 创建指定 logger 类型，并交由库内控制块持有。
      * @tparam LoggerType `QCNetworkLogger` 的具体派生类型。
      * @tparam Args 构造 logger 所需的参数类型。
      * @param args 转发给 logger 构造函数的参数。
-     * @return 持有新 logger 的句柄；logger 的最终删除发生在 QCurl 库内。
+     * @return 持有新 logger 的句柄；最后一个句柄释放时由库内调用删除回调。
+     * @note 具体类型的分配、构造和删除适配代码在使用此模板的模块中实例化。
      */
     template<typename LoggerType, typename... Args>
     [[nodiscard]] static QCNetworkLoggerHandle create(Args &&...args)
@@ -247,6 +253,7 @@ public:
      * @return 持有新 logger 的 opaque 句柄。
      *
      * `loggerOut` 仅用于配置或查询具体实现，借用在返回句柄及其副本全部销毁后立即失效。
+     * 具体类型的构造与删除适配和 `create()` 一样在使用此模板的模块中实例化。
      */
     template<typename LoggerType, typename... Args>
     [[nodiscard]] static QCNetworkLoggerHandle createWithBorrow(LoggerType **loggerOut,
@@ -256,10 +263,11 @@ public:
                       "LoggerType must derive from QCNetworkLogger");
         Q_ASSERT(loggerOut);
         auto *logger = new LoggerType(std::forward<Args>(args)...);
+        auto handle  = adopt(logger, &destroy<LoggerType>);
         if (loggerOut) {
             *loggerOut = logger;
         }
-        return adopt(logger, &destroy<LoggerType>);
+        return handle;
     }
 
     /**

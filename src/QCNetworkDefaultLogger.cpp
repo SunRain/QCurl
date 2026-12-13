@@ -182,21 +182,13 @@ QCNetworkLogResult writeRecord(const LoggerRecord &record)
     const QString formatted                = formatRecord(record);
     const QCNetworkLogResult consoleResult = writeRecordToConsole(record, formatted);
     const QCNetworkLogResult fileResult    = writeRecordToFile(record, formatted);
-    QCNetworkLogResult callbackResult;
     if (record.output.callback) {
-        try {
-            record.output.callback(record.entry);
-        } catch (...) {
-            callbackResult
-                = QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::CallbackFailed,
-                                                 QStringLiteral(
-                                                     "Custom log callback threw an exception"));
-        }
+        record.output.callback(record.entry);
     }
     if (!consoleResult.isSuccess()) {
         return consoleResult;
     }
-    return fileResult.isSuccess() ? callbackResult : fileResult;
+    return fileResult;
 }
 
 } // namespace
@@ -204,7 +196,7 @@ QCNetworkLogResult writeRecord(const LoggerRecord &record)
 /**
  * @brief 保存默认日志器的输出配置、回调和内存日志。
  *
- * stateMutex 只保护状态与快照；writerMutex 只保护串行输出队列，二者均不
+ * stateMutex 只保护状态与快照；m_writerMutex 只保护串行输出队列，二者均不
  * 覆盖格式化、I/O、Qt logging 或用户回调。
  */
 class QCNetworkDefaultLoggerPrivate
@@ -229,14 +221,14 @@ public:
 
     WriterRole enqueueRecord(LoggerRecord record)
     {
-        QMutexLocker locker(&writerMutex);
-        pendingRecords.enqueue(std::move(record));
-        if (!writerActive) {
-            writerActive       = true;
-            activeWriterThread = QThread::currentThread();
+        QMutexLocker locker(&m_writerMutex);
+        m_pendingRecords.enqueue(std::move(record));
+        if (!m_writerActive) {
+            m_writerActive       = true;
+            m_activeWriterThread = QThread::currentThread();
             return WriterRole::Drain;
         }
-        if (activeWriterThread == QThread::currentThread()) {
+        if (m_activeWriterThread == QThread::currentThread()) {
             return WriterRole::Reentrant;
         }
         return WriterRole::Wait;
@@ -247,56 +239,56 @@ public:
         while (true) {
             LoggerRecord record;
             {
-                QMutexLocker locker(&writerMutex);
-                if (pendingRecords.isEmpty()) {
-                    writerActive       = false;
-                    activeWriterThread = nullptr;
-                    writerCondition.wakeAll();
+                QMutexLocker locker(&m_writerMutex);
+                if (m_pendingRecords.isEmpty()) {
+                    m_writerActive       = false;
+                    m_activeWriterThread = nullptr;
+                    m_writerCondition.wakeAll();
                     return;
                 }
-                record = pendingRecords.dequeue();
+                record = m_pendingRecords.dequeue();
             }
 
             const QCNetworkLogResult result = writeRecord(record);
 
-            QMutexLocker locker(&writerMutex);
-            lastWrittenSequence = record.sequence;
-            completedResults.insert(record.sequence, result);
-            if (unobservedSequences.remove(record.sequence)) {
-                completedResults.remove(record.sequence);
+            QMutexLocker locker(&m_writerMutex);
+            m_lastWrittenSequence = record.sequence;
+            m_completedResults.insert(record.sequence, result);
+            if (m_unobservedSequences.remove(record.sequence)) {
+                m_completedResults.remove(record.sequence);
             }
-            writerCondition.wakeAll();
+            m_writerCondition.wakeAll();
         }
     }
 
     QCNetworkLogResult takeResult(quint64 sequence)
     {
-        QMutexLocker locker(&writerMutex);
-        while (lastWrittenSequence < sequence) {
-            writerCondition.wait(&writerMutex);
+        QMutexLocker locker(&m_writerMutex);
+        while (m_lastWrittenSequence < sequence) {
+            m_writerCondition.wait(&m_writerMutex);
         }
-        return completedResults.take(sequence);
+        return m_completedResults.take(sequence);
     }
 
     void discardResult(quint64 sequence)
     {
-        QMutexLocker locker(&writerMutex);
-        if (lastWrittenSequence >= sequence) {
-            completedResults.remove(sequence);
+        QMutexLocker locker(&m_writerMutex);
+        if (m_lastWrittenSequence >= sequence) {
+            m_completedResults.remove(sequence);
         } else {
-            unobservedSequences.insert(sequence);
+            m_unobservedSequences.insert(sequence);
         }
     }
 
 private:
-    QMutex writerMutex;
-    QWaitCondition writerCondition;
-    QQueue<LoggerRecord> pendingRecords;
-    QHash<quint64, QCNetworkLogResult> completedResults;
-    QSet<quint64> unobservedSequences;
-    quint64 lastWrittenSequence = 0;
-    QThread *activeWriterThread = nullptr;
-    bool writerActive           = false;
+    QMutex m_writerMutex;
+    QWaitCondition m_writerCondition;
+    QQueue<LoggerRecord> m_pendingRecords;
+    QHash<quint64, QCNetworkLogResult> m_completedResults;
+    QSet<quint64> m_unobservedSequences;
+    quint64 m_lastWrittenSequence = 0;
+    QThread *m_activeWriterThread = nullptr;
+    bool m_writerActive           = false;
 };
 
 QCNetworkDefaultLogger::QCNetworkDefaultLogger()
