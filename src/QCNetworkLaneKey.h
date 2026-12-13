@@ -57,7 +57,7 @@ public:
 
     friend bool operator==(const QCNetworkLaneKey &lhs, const QCNetworkLaneKey &rhs)
     {
-        return lhs.name() == rhs.name() && lhs.isValid() == rhs.isValid();
+        return comparesEqual(lhs, rhs);
     }
 
     friend bool operator!=(const QCNetworkLaneKey &lhs, const QCNetworkLaneKey &rhs)
@@ -66,6 +66,9 @@ public:
     }
 
 private:
+    /// 按名称和有效性比较键值；默认通道也遵循此规则。
+    friend QCURL_EXPORT bool comparesEqual(const QCNetworkLaneKey &lhs, const QCNetworkLaneKey &rhs);
+
     explicit QCNetworkLaneKey(QString name, bool valid);
 
     QSharedDataPointer<QCNetworkLaneKeyData> d;

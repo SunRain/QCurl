@@ -44,6 +44,11 @@ QCNetworkLaneKey &QCNetworkLaneKey::operator=(const QCNetworkLaneKey &other) = d
 
 QCNetworkLaneKey &QCNetworkLaneKey::operator=(QCNetworkLaneKey &&other) noexcept = default;
 
+bool comparesEqual(const QCNetworkLaneKey &lhs, const QCNetworkLaneKey &rhs)
+{
+    return lhs.d->name == rhs.d->name && lhs.d->valid == rhs.d->valid;
+}
+
 QCNetworkLaneKey::QCNetworkLaneKey(QString name, bool valid)
     : d(new QCNetworkLaneKeyData)
 {

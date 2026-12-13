@@ -3,6 +3,7 @@
 #include "private/QCNetworkLogRedaction_p.h"
 #include "private/QCNetworkRequestPrivate_p.h"
 
+#include <QByteArrayView>
 #include <QDebug>
 #include <QDebugStateSaver>
 
@@ -10,6 +11,30 @@
 #include <optional>
 
 namespace QCurl {
+
+namespace {
+
+bool rawHeadersEqual(const QMap<QByteArray, QByteArray> &lhs,
+                     const QMap<QByteArray, QByteArray> &rhs)
+{
+    if (lhs.size() != rhs.size()) {
+        return false;
+    }
+    for (auto left = lhs.cbegin(); left != lhs.cend(); ++left) {
+        auto right = rhs.cbegin();
+        for (; right != rhs.cend(); ++right) {
+            if (QByteArrayView(left.key()).compare(right.key(), Qt::CaseInsensitive) == 0) {
+                break;
+            }
+        }
+        if (right == rhs.cend() || left.value() != right.value()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
 
 QCNetworkRequest::QCNetworkRequest()
     : d(new QCNetworkRequestPrivate())
@@ -35,20 +60,18 @@ QCNetworkRequest &QCNetworkRequest::operator=(const QCNetworkRequest &other)
     return *this;
 }
 
-bool QCNetworkRequest::operator==(const QCNetworkRequest &other) const
+bool comparesEqual(const QCNetworkRequest &left, const QCNetworkRequest &right)
 {
-    const QCNetworkRequestPrivate *lhs = d.constData();
-    const QCNetworkRequestPrivate *rhs = other.d.constData();
+    const QCNetworkRequestPrivate *lhs = left.d.constData();
+    const QCNetworkRequestPrivate *rhs = right.d.constData();
 
+    if (lhs == rhs) {
+        return true;
+    }
     return lhs->redirectConfig.followLocation() == rhs->redirectConfig.followLocation()
-           && lhs->requestUrl == rhs->requestUrl && lhs->rawHeaderMap == rhs->rawHeaderMap
-           && lhs->rangeStart == rhs->rangeStart && lhs->rangeEnd == rhs->rangeEnd
-           && lhs->httpVersion == rhs->httpVersion && lhs->lane == rhs->lane;
-}
-
-bool QCNetworkRequest::operator!=(const QCNetworkRequest &other) const
-{
-    return !(*this == other);
+           && lhs->requestUrl == rhs->requestUrl && lhs->rangeStart == rhs->rangeStart
+           && lhs->rangeEnd == rhs->rangeEnd && lhs->httpVersion == rhs->httpVersion
+           && lhs->lane == rhs->lane && rawHeadersEqual(lhs->rawHeaderMap, rhs->rawHeaderMap);
 }
 
 QUrl QCNetworkRequest::url() const

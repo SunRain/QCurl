@@ -114,6 +114,7 @@ auto *uploadReply = manager.post(request, body.data());
 ### 值语义与 `operator==`
 
 - `QCNetworkRequest` 是值语义配置对象，但 `operator==` 当前只比较 URL、follow redirect、raw headers、Range、HTTP version 与 `lane`。
+- raw header 的字段名比较忽略大小写，字段值仍区分大小写；运算符通过 hidden friend 提供，调用方使用 `lhs == rhs` / `lhs != rhs`。
 - `sslConfig()` / `proxyConfig()` / `timeoutConfig()` / `retryPolicy()` / `httpAuth()` / `diagnosticQueryPolicy()` 以及 `priority`、cache 等执行配置族 **不参与** `operator==`。
 - 如果你需要判断“完整执行配置是否一致”，请分别读取这些 config family，而不要把 `operator==` 当作全量 diff。
 

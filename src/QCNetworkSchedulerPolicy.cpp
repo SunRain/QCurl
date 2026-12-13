@@ -164,10 +164,14 @@ void QCNetworkSchedulerPolicy::LaneConfig::setReservedPerHost(int value)
     d->reservedPerHost = value;
 }
 
-bool QCNetworkSchedulerPolicy::LaneConfig::operator==(const LaneConfig &other) const
+bool comparesEqual(const QCNetworkSchedulerPolicy::LaneConfig &left,
+                   const QCNetworkSchedulerPolicy::LaneConfig &right)
 {
-    return d->weight == other.d->weight && d->reservedGlobal == other.d->reservedGlobal
-           && d->reservedPerHost == other.d->reservedPerHost;
+    const auto *lhs = left.d.constData();
+    const auto *rhs = right.d.constData();
+    return lhs == rhs
+           || (lhs->weight == rhs->weight && lhs->reservedGlobal == rhs->reservedGlobal
+               && lhs->reservedPerHost == rhs->reservedPerHost);
 }
 
 /// @brief 保存请求调度器的隐式共享策略配置。
@@ -226,12 +230,15 @@ QCNetworkSchedulerPolicy &QCNetworkSchedulerPolicy::operator=(
 QCNetworkSchedulerPolicy &QCNetworkSchedulerPolicy::operator=(
     QCNetworkSchedulerPolicy &&other) noexcept = default;
 
-bool QCNetworkSchedulerPolicy::operator==(const QCNetworkSchedulerPolicy &other) const
+bool comparesEqual(const QCNetworkSchedulerPolicy &left, const QCNetworkSchedulerPolicy &right)
 {
-    return d->laneOrder == other.d->laneOrder && d->laneConfigs == other.d->laneConfigs
-           && d->maxConcurrentRequests == other.d->maxConcurrentRequests
-           && d->maxRequestsPerHost == other.d->maxRequestsPerHost
-           && d->admissionByteBudget == other.d->admissionByteBudget;
+    const auto *lhs = left.d.constData();
+    const auto *rhs = right.d.constData();
+    return lhs == rhs
+           || (lhs->laneOrder == rhs->laneOrder && lhs->laneConfigs == rhs->laneConfigs
+               && lhs->maxConcurrentRequests == rhs->maxConcurrentRequests
+               && lhs->maxRequestsPerHost == rhs->maxRequestsPerHost
+               && lhs->admissionByteBudget == rhs->admissionByteBudget);
 }
 
 bool QCNetworkSchedulerPolicy::isLaneRegistered(const QCNetworkLaneKey &lane) const

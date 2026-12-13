@@ -3,11 +3,41 @@
 #include <QCNetworkContentEncoding.h>
 #include <QCNetworkHttpHeaders.h>
 #include <QCNetworkRequest.h>
+#include <QCNetworkSchedulerPolicy.h>
 #include <QString>
 
 #include <type_traits>
 
 namespace {
+bool checkSchedulerEquality()
+{
+    using namespace QCurl;
+    QCNetworkSchedulerPolicy::LaneConfig lane;
+    auto changedLane = lane;
+    changedLane.setReservedPerHost(1);
+    if (!operator==(lane, lane) || !operator==(lane, QCNetworkSchedulerPolicy::LaneConfig{})
+        || operator==(lane, changedLane)) {
+        return false;
+    }
+    const auto original = QCNetworkSchedulerPolicy::defaultPolicy();
+    auto changed        = original;
+    if (!operator==(original, changed)
+        || !operator==(original, QCNetworkSchedulerPolicy::defaultPolicy())
+        || !changed.setLaneConfig(QCNetworkLaneKey::control(), changedLane)
+        || operator==(original, changed)) {
+        return false;
+    }
+    QCNetworkSchedulerPolicy reordered;
+    for (const auto &key : {QCNetworkLaneKey::control(),
+                            QCNetworkLaneKey::defaultLane(),
+                            QCNetworkLaneKey::transfer(),
+                            QCNetworkLaneKey::background()}) {
+        if (!reordered.setLaneConfig(key, lane)) {
+            return false;
+        }
+    }
+    return !operator==(original, reordered);
+}
 
 int checkResolveIsolation(QCurl::QCNetworkRequest &request)
 {
@@ -67,6 +97,9 @@ int runRequestConfigProbe(QCurl::QCNetworkRequest &request)
     static_assert(!std::is_invocable_v<decltype(&QCurl::QCNetworkRequest::setAllowedProtocols),
                                        QCurl::QCNetworkRequest &,
                                        QStringList>);
+    if (!checkSchedulerEquality()) {
+        return 8;
+    }
     request.setRawHeader(QCurl::httpheaders::kContentType, QByteArrayLiteral("application/json"));
     if (request.rawHeader(QByteArrayLiteral("content-type"))
         != QByteArrayLiteral("application/json")) {

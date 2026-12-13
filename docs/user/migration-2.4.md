@@ -77,6 +77,8 @@ request.clearLocalPortRange();
 
 影响面包括 Blocking client/result、异步 Cookie 结果与 manager、Multipart、Logger、WebSocket、Pool 及相关结果类型。若以前通过 `auto fn = &Type::method` 取得函数地址，新增重载后需明确完整成员函数指针类型；不要重新在应用的公共包装层复制 QCurl 的复杂默认对象表达式。
 
+`QCNetworkRequest`、`QCNetworkSchedulerPolicy` 及其 `LaneConfig` 使用 hidden-friend equality，委托库内比较逻辑。使用 `lhs == rhs` / `lhs != rhs`，不要显式调用旧成员运算符。Request 比较中的 header 名现在忽略大小写，值仍区分大小写；比较范围仍只是请求身份子集，不是 SSL、proxy、timeout、retry 等所有执行配置的全量比较。
+
 ### 运行时基类与析构边界
 
 Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject 派生类析构使用明确的 override 边界；这不改变 handle 或 QObject parent 已有的所有权含义，但属于需要重新链接的 ABI 调整。

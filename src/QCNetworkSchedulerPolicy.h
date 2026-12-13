@@ -116,9 +116,14 @@ public:
         void setReservedPerHost(int value);
 
         /// 按全部配额值比较。
-        bool operator==(const LaneConfig &other) const;
+        friend bool operator==(const LaneConfig &lhs, const LaneConfig &rhs)
+        {
+            return comparesEqual(lhs, rhs);
+        }
 
     private:
+        friend QCURL_EXPORT bool comparesEqual(const LaneConfig &lhs, const LaneConfig &rhs);
+
         QSharedDataPointer<QCNetworkSchedulerPolicyLaneConfigData> d;
     };
 
@@ -131,7 +136,10 @@ public:
     QCNetworkSchedulerPolicy &operator=(QCNetworkSchedulerPolicy &&other) noexcept;
 
     /// 按配额和 lane 注册顺序比较；相同策略不会重置调度轮次。
-    bool operator==(const QCNetworkSchedulerPolicy &other) const;
+    friend bool operator==(const QCNetworkSchedulerPolicy &lhs, const QCNetworkSchedulerPolicy &rhs)
+    {
+        return comparesEqual(lhs, rhs);
+    }
 
     [[nodiscard]] bool isLaneRegistered(const QCNetworkLaneKey &lane) const;
     [[nodiscard]] QList<QCNetworkLaneKey> registeredLanes() const;
@@ -160,6 +168,9 @@ public:
     [[nodiscard]] static QCNetworkSchedulerPolicy defaultPolicy();
 
 private:
+    friend QCURL_EXPORT bool comparesEqual(const QCNetworkSchedulerPolicy &lhs,
+                                           const QCNetworkSchedulerPolicy &rhs);
+
     QSharedDataPointer<QCNetworkSchedulerPolicyData> d;
 };
 

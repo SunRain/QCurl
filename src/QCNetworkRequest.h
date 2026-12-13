@@ -42,9 +42,16 @@ public:
     ~QCNetworkRequest();
 
     QCNetworkRequest &operator=(const QCNetworkRequest &other);
-    /// 比较请求身份字段；执行配置族不参与相等性判定。
-    bool operator==(const QCNetworkRequest &other) const;
-    bool operator!=(const QCNetworkRequest &other) const;
+    /// 比较请求身份字段；header 名忽略大小写，值保持大小写敏感，执行配置族不参与判定。
+    friend bool operator==(const QCNetworkRequest &lhs, const QCNetworkRequest &rhs)
+    {
+        return comparesEqual(lhs, rhs);
+    }
+    /// 返回请求身份字段是否不同；比较规则与 operator== 相同。
+    friend bool operator!=(const QCNetworkRequest &lhs, const QCNetworkRequest &rhs)
+    {
+        return !comparesEqual(lhs, rhs);
+    }
 
     /// 返回请求 URL；默认构造时为空 URL。
     QUrl url() const;
@@ -275,6 +282,8 @@ public:
     [[nodiscard]] QByteArray cachePartitionKey() const;
 
 private:
+    friend QCURL_EXPORT bool comparesEqual(const QCNetworkRequest &lhs, const QCNetworkRequest &rhs);
+
     QSharedDataPointer<QCurl::QCNetworkRequestPrivate> d;
 };
 

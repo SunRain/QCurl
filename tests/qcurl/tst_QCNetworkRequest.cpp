@@ -60,6 +60,7 @@ private Q_SLOTS:
     void testSetLaneAcceptsInvalidLaneAsFailClosedSnapshot();
     void testCopyAndEqualityPreserveLane();
     void testEqualityIgnoresExecutionConfigFamily();
+    void testEqualityIgnoresHeaderNameCase();
     void testDiagnosticQueryPolicyValueSemantics();
 
     // P1：Expect: 100-continue
@@ -421,6 +422,32 @@ void TestQCNetworkRequest::testEqualityIgnoresExecutionConfigFamily()
 
     // operator== 只比较 request identity/routing 子集，不把 execution config family 纳入比较。
     QVERIFY(lhs == rhs);
+}
+
+void TestQCNetworkRequest::testEqualityIgnoresHeaderNameCase()
+{
+    const QUrl url(QStringLiteral("https://example.invalid/headers"));
+    QCNetworkRequest lhs(url);
+    lhs.setRawHeader("X-Z", "One").setRawHeader("x-a", "Two").setRawHeader("X-Empty", {});
+    QCNetworkRequest rhs(url);
+    rhs.setRawHeader("x-z", "One").setRawHeader("X-A", "Two").setRawHeader("x-empty", {});
+
+    QVERIFY(lhs == lhs);
+    const QCNetworkRequest shared(lhs);
+    QVERIFY(lhs == shared);
+    QVERIFY(lhs == rhs);
+    QVERIFY(rhs == lhs);
+    QVERIFY(operator==(lhs, rhs));
+
+    rhs.setRawHeader("x-z", "one");
+    QVERIFY(lhs != rhs);
+    QVERIFY(operator!=(lhs, rhs));
+    rhs.setRawHeader("x-z", "One").setRawHeader("X-Extra", {});
+    QVERIFY(lhs != rhs);
+
+    QCNetworkRequest different(url);
+    different.setRawHeader("x-z", "One").setRawHeader("X-A", "Two").setRawHeader("X-Different", {});
+    QVERIFY(lhs != different);
 }
 
 void TestQCNetworkRequest::testExpect100ContinueTimeoutDefaults()

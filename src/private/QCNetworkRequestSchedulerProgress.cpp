@@ -9,6 +9,11 @@
 #include <limits>
 
 namespace QCurl {
+namespace {
+
+constexpr qint64 kBandwidthWindowMs = 1000;
+
+} // namespace
 
 void QCNetworkRequestScheduler::connectProgressTracking(RequestId id)
 {
@@ -43,7 +48,7 @@ void QCNetworkRequestScheduler::updateProgress(RequestId id, qint64 bytes, bool 
     bytes              = qMax<qint64>(bytes, 0);
     const qint64 delta = bytes > previous ? bytes - previous : 0;
     previous           = bytes;
-    if (m_bandwidthWindow.elapsed() >= 1000) {
+    if (m_bandwidthWindow.elapsed() >= kBandwidthWindowMs) {
         m_throttleTimer.stop();
         m_bandwidthWindow.restart();
         m_bytesTransferredInWindow = 0;
@@ -58,7 +63,7 @@ void QCNetworkRequestScheduler::updateProgress(RequestId id, qint64 bytes, bool 
 
 bool QCNetworkRequestScheduler::admissionThrottled()
 {
-    if (m_bandwidthWindow.elapsed() >= 1000) {
+    if (m_bandwidthWindow.elapsed() >= kBandwidthWindowMs) {
         m_throttleTimer.stop();
         m_bandwidthWindow.restart();
         m_bytesTransferredInWindow = 0;
@@ -70,7 +75,7 @@ bool QCNetworkRequestScheduler::admissionThrottled()
 void QCNetworkRequestScheduler::armAdmissionWakeup()
 {
     if (!m_throttleTimer.isActive()) {
-        const qint64 remaining = qMax<qint64>(1, 1000 - m_bandwidthWindow.elapsed());
+        const qint64 remaining = qMax<qint64>(1, kBandwidthWindowMs - m_bandwidthWindow.elapsed());
         m_throttleTimer.start(int(remaining));
     }
 }
