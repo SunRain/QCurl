@@ -5,7 +5,6 @@
 #include "QCWebSocket.h"
 #include "private/QCWebSocketPoolPrivate_p.h"
 
-#include <QDateTime>
 #include <QMetaObject>
 #include <QPointer>
 #include <QPromise>
@@ -74,15 +73,16 @@ QCWebSocketPool::~QCWebSocketPool()
 
 QFuture<QCWebSocketAcquireResult> QCWebSocketPool::acquire(const QUrl &url)
 {
-    if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
-        return finishedFuture(
-            QCWebSocketAcquireResult::failure(QCWebSocketAcquireResult::Status::PoolDestroyed,
-                                              QStringLiteral("pool is destroying")));
-    }
+    // lifecycleState 仅由所属线程读写，跨线程拒绝不能先读取该状态。
     if (QThread::currentThread() != thread()) {
         return finishedFuture(QCWebSocketAcquireResult::failure(
             QCWebSocketAcquireResult::Status::WrongThread,
             QStringLiteral("QCWebSocketPool::acquire requires the owner thread")));
+    }
+    if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
+        return finishedFuture(
+            QCWebSocketAcquireResult::failure(QCWebSocketAcquireResult::Status::PoolDestroyed,
+                                              QStringLiteral("pool is destroying")));
     }
 
     if (auto pool = d_ptr->pools.find(url); pool != d_ptr->pools.end()) {
@@ -99,9 +99,9 @@ QFuture<QCWebSocketAcquireResult> QCWebSocketPool::acquire(const QUrl &url)
             }
             conn.resetKeepAlive();
             ++conn.idleGeneration;
-            conn.inUse        = true;
-            conn.leaseId      = leaseId.value();
-            conn.lastUsedTime = QDateTime::currentDateTime();
+            conn.inUse   = true;
+            conn.leaseId = leaseId.value();
+            conn.lastUsedTimer.start();
             conn.reuseCount++;
             d_ptr->hitCounts[url]++;
             const auto future = finishedFuture(QCWebSocketAcquireResult::success(leaseId.value()));
@@ -146,10 +146,10 @@ QFuture<QCWebSocketAcquireResult> QCWebSocketPool::createPendingAcquire(const QU
     }
 
     QCWebSocketPoolPrivate::PooledConnection conn;
-    conn.socket         = socket;
-    conn.identity       = socket;
-    conn.lastUsedTime   = QDateTime::currentDateTime();
-    conn.createdTime    = conn.lastUsedTime;
+    conn.socket   = socket;
+    conn.identity = socket;
+    conn.lastUsedTimer.start();
+    conn.createdTimer   = conn.lastUsedTimer;
     conn.inUse          = true;
     conn.leaseId        = leaseId.value();
     conn.acquirePromise = promise;
@@ -162,8 +162,8 @@ QFuture<QCWebSocketAcquireResult> QCWebSocketPool::createPendingAcquire(const QU
 
 bool QCWebSocketPool::contains(const QUrl &url) const
 {
-    if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying
-        || QThread::currentThread() != thread()) {
+    if (QThread::currentThread() != thread()
+        || d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
         return false;
     }
     const auto it = d_ptr->pools.constFind(url);
@@ -180,19 +180,19 @@ bool QCWebSocketPool::contains(const QUrl &url) const
 
 QFuture<QCWebSocketPreWarmResult> QCWebSocketPool::preWarm(const QUrl &url, int count)
 {
-    if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
-        return finishedFuture(
-            QCWebSocketPreWarmResult::failure(QCWebSocketPreWarmResult::Status::PoolDestroyed,
-                                              count,
-                                              0,
-                                              QStringLiteral("pool is destroying")));
-    }
     if (QThread::currentThread() != thread()) {
         return finishedFuture(QCWebSocketPreWarmResult::failure(
             QCWebSocketPreWarmResult::Status::WrongThread,
             count,
             0,
             QStringLiteral("QCWebSocketPool::preWarm requires the owner thread")));
+    }
+    if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
+        return finishedFuture(
+            QCWebSocketPreWarmResult::failure(QCWebSocketPreWarmResult::Status::PoolDestroyed,
+                                              count,
+                                              0,
+                                              QStringLiteral("pool is destroying")));
     }
     const auto validation = QCWebSocketPoolPrivate::validatePreWarmCount(count);
     if (!validation.valid) {
@@ -251,8 +251,8 @@ QFuture<QCWebSocketPreWarmResult> QCWebSocketPool::startPreWarm(const QUrl &url,
 
 QCWebSocketPoolConfig QCWebSocketPool::config() const
 {
-    if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying
-        || QThread::currentThread() != thread()) {
+    if (QThread::currentThread() != thread()
+        || d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
         return {};
     }
     return d_ptr->config;

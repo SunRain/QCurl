@@ -8,7 +8,8 @@
 
 #include "QCWebSocketPool.h"
 
-#include <QDateTime>
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QMap>
 #include <QPointer>
@@ -48,14 +49,14 @@ public:
         QPointer<QCWebSocket> socket; ///< 由 QCWebSocketPool 通过 QObject parent 持有。
         QObject *identity = nullptr;  ///< 仅用于 destroyed 信号匹配，不解引用该指针。
         QCWebSocketAcquireResult::LeaseId leaseId = 0; ///< 当前活动借用；0 表示未借出。
-        QDateTime lastUsedTime;
+        QElapsedTimer lastUsedTimer;
         quint64 idleGeneration = 0; ///< 借出/归还均结束旧的空闲保活周期。
-        QDateTime createdTime;
+        QElapsedTimer createdTimer;
         bool inUse     = false; ///< true 时不得被其他 acquire() 调用复用。
         int reuseCount = 0;     ///< 成功从池中再次取得该连接的累计次数。
         std::shared_ptr<QPromise<QCWebSocketAcquireResult>> acquirePromise;
         QByteArray keepAliveNonce;
-        QDateTime keepAliveDeadline;
+        QDeadlineTimer keepAliveDeadline;
 
         /// 结束旧 Ping 的等待；迟到 Pong 不得影响下一次保活。
         void resetKeepAlive()

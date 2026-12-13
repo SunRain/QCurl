@@ -220,7 +220,7 @@ void QCWebSocketPool::onSocketConnected()
         conn.keepAliveNonce.clear();
         conn.keepAliveDeadline = {};
         if (!conn.inUse) {
-            conn.lastUsedTime = QDateTime::currentDateTime();
+            conn.lastUsedTimer.start();
             ++conn.idleGeneration;
         }
         promise = std::move(conn.acquirePromise);

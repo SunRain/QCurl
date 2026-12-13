@@ -5,7 +5,6 @@
 #include "QCWebSocket.h"
 #include "private/QCWebSocketPoolPrivate_p.h"
 
-#include <QDateTime>
 #include <QThread>
 #include <QTimer>
 
@@ -33,7 +32,7 @@ constexpr int kMaxIdleTimeSeconds = 7 * 24 * 60 * 60;
 constexpr int kMaxKeepAliveIntervalSeconds = std::numeric_limits<int>::max() / 1000;
 
 /// 为每个连接池实例分配进程内不复用的 32 位 generation。
-std::atomic<quint64> s_nextLeasePoolGeneration{1};
+Q_CONSTINIT std::atomic<quint64> s_nextLeasePoolGeneration{1};
 
 /**
  * @brief 写入同步 mutator 的失败诊断。
@@ -209,9 +208,9 @@ QCWebSocketPool::LeaseResult QCWebSocketPool::release(const LeaseId leaseId)
             return LeaseResult::InactiveLease;
         }
         d_ptr->invalidateLease(leaseId);
-        conn.leaseId      = 0;
-        conn.inUse        = false;
-        conn.lastUsedTime = QDateTime::currentDateTime();
+        conn.leaseId = 0;
+        conn.inUse   = false;
+        conn.lastUsedTimer.start();
         conn.resetKeepAlive();
         ++conn.idleGeneration;
         return LeaseResult::Success;

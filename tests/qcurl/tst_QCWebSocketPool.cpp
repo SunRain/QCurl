@@ -27,6 +27,7 @@
 #include <QJsonObject>
 #include <QObjectCleanupHandler>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTimer>
 #include <QUrlQuery>
@@ -46,6 +47,13 @@ public:
     static qsizetype retainedUrlCount(const QCWebSocketPool &pool)
     {
         return pool.d_ptr->pools.size();
+    }
+
+    /// 在所属线程切换销毁标记但保持对象存活，验证跨线程拒绝的优先级。
+    static void setDestroying(QCWebSocketPool &pool, bool destroying)
+    {
+        pool.d_ptr->lifecycleState = destroying ? QCWebSocketPoolPrivate::LifecycleState::Destroying
+                                                : QCWebSocketPoolPrivate::LifecycleState::Running;
     }
 };
 
@@ -83,6 +91,7 @@ private Q_SLOTS:
     void testRejectedUrlsAreNotRetained();
     void testAcquireResultCarriesPureValueLease();
     void testLeaseResolveReleaseLifecycle();
+    void testWrongThreadAcquireFailsWithoutSideEffects_data();
     void testWrongThreadAcquireFailsWithoutSideEffects();
     void testWrongThreadMutatorsFailWithoutSideEffects();
     void testPublicSignalsAllowSynchronousReentry_data();
@@ -831,17 +840,39 @@ void TestQCWebSocketPool::testLeaseResolveReleaseLifecycle()
              QCWebSocketPool::LeaseResult::UnknownLease);
 }
 
+void TestQCWebSocketPool::testWrongThreadAcquireFailsWithoutSideEffects_data()
+{
+    QTest::addColumn<bool>("destroying");
+    QTest::newRow("running") << false;
+    QTest::newRow("destroying") << true;
+}
+
 void TestQCWebSocketPool::testWrongThreadAcquireFailsWithoutSideEffects()
 {
-    pool = new QCWebSocketPool();
+    QFETCH(bool, destroying);
+    QCWebSocketPoolConfig config;
+    config.setMaxPoolSize(2);
+    pool                    = new QCWebSocketPool(config);
+    const auto restoreState = qScopeGuard(
+        [this] { Internal::QCWebSocketPoolTestAccess::setDestroying(*pool, false); });
     applyLocalWssConfig(pool);
     const QUrl url(m_testServerUrl);
+    auto *socket = acquireIdleSocket(url);
+    QVERIFY(socket != nullptr);
+    const auto childCount = pool->findChildren<QCWebSocket *>().size();
+    if (destroying) {
+        Internal::QCWebSocketPoolTestAccess::setDestroying(*pool, true);
+    }
     QFuture<QCWebSocketAcquireResult> future;
     QFuture<QCWebSocketPreWarmResult> preWarmFuture;
+    bool observedContains = true;
+    QCWebSocketPoolConfig observedConfig;
 
-    std::thread worker([this, &future, &preWarmFuture, url]() {
-        future        = pool->acquire(url);
-        preWarmFuture = pool->preWarm(url, 2);
+    std::thread worker([&]() {
+        future           = pool->acquire(url);
+        preWarmFuture    = pool->preWarm(url, 2);
+        observedContains = pool->contains(url);
+        observedConfig   = pool->config();
     });
     worker.join();
 
@@ -851,7 +882,16 @@ void TestQCWebSocketPool::testWrongThreadAcquireFailsWithoutSideEffects()
     QVERIFY(preWarmFuture.isFinished());
     QCOMPARE(preWarmFuture.result().status(), QCWebSocketPreWarmResult::Status::WrongThread);
     QCOMPARE(preWarmFuture.result().warmedCount(), 0);
-    QCOMPARE(pool->statistics().totalConnections(), 0);
+    QVERIFY(!observedContains);
+    QCOMPARE(observedConfig.maxPoolSize(), QCWebSocketPoolConfig{}.maxPoolSize());
+    QCOMPARE(pool->findChildren<QCWebSocket *>().size(), childCount);
+    QCOMPARE(Internal::QCWebSocketPoolTestAccess::retainedUrlCount(*pool), qsizetype{1});
+    QCOMPARE(socket->state(), QCWebSocket::State::Connected);
+    if (!destroying) {
+        QCOMPARE(pool->statistics().totalConnections(), 1);
+        QCOMPARE(pool->statistics().idleConnections(), 1);
+        QCOMPARE(pool->config().maxPoolSize(), config.maxPoolSize());
+    }
 }
 
 void TestQCWebSocketPool::testWrongThreadMutatorsFailWithoutSideEffects()

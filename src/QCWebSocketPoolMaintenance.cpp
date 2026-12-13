@@ -6,7 +6,6 @@
 #include "QCWebSocketReconnectPolicy.h"
 #include "private/QCWebSocketPoolPrivate_p.h"
 
-#include <QDateTime>
 #include <QPointer>
 #include <QRandomGenerator>
 #include <QThread>
@@ -32,7 +31,7 @@ struct KeepAliveTask
     QPointer<QCWebSocket> socket;
     quint64 idleGeneration;
     QByteArray nonce;
-    QDateTime deadline;
+    QDeadlineTimer deadline;
 };
 
 struct KeepAliveTasks
@@ -61,8 +60,7 @@ struct KeepAliveTasks
 }
 
 // 收集阶段只复制身份与空闲状态，不登记尚未发送的 Ping。
-[[nodiscard]] KeepAliveTasks collectKeepAliveTasks(const QCWebSocketPoolPrivate *d,
-                                                  const QDateTime &now)
+[[nodiscard]] KeepAliveTasks collectKeepAliveTasks(const QCWebSocketPoolPrivate *d)
 {
     KeepAliveTasks tasks;
     for (auto pool = d->pools.cbegin(); pool != d->pools.cend(); ++pool) {
@@ -71,11 +69,14 @@ struct KeepAliveTasks
                 || conn.socket->state() != QCWebSocket::State::Connected) {
                 continue;
             }
-            const KeepAliveTask task{pool.key(), conn.socket, conn.idleGeneration,
-                                     conn.keepAliveNonce, conn.keepAliveDeadline};
+            const KeepAliveTask task{pool.key(),
+                                     conn.socket,
+                                     conn.idleGeneration,
+                                     conn.keepAliveNonce,
+                                     conn.keepAliveDeadline};
             if (conn.keepAliveNonce.isEmpty()) {
                 tasks.pings.append(task);
-            } else if (conn.keepAliveDeadline <= now) {
+            } else if (conn.keepAliveDeadline.hasExpired()) {
                 tasks.expired.append(task);
             }
         }
@@ -93,7 +94,7 @@ void sendKeepAlivePing(QCWebSocketPool *owner, QCWebSocketPoolPrivate *d, KeepAl
             return;
         }
         task.nonce    = keepAliveNonce();
-        task.deadline = QDateTime::currentDateTimeUtc().addSecs(interval);
+        task.deadline = QDeadlineTimer(std::chrono::seconds(interval), Qt::PreciseTimer);
         // 同步 Pong/错误回调必须看见完整等待状态。
         conn->keepAliveNonce    = task.nonce;
         conn->keepAliveDeadline = task.deadline;
@@ -105,11 +106,25 @@ void sendKeepAlivePing(QCWebSocketPool *owner, QCWebSocketPoolPrivate *d, KeepAl
     if (auto *conn = currentKeepAliveConnection(d, task)) {
         if (accepted) {
             // 已接受（包括排队）的 Ping 从接受时开始等待，不继承收集任务的时间。
-            conn->keepAliveDeadline = QDateTime::currentDateTimeUtc().addSecs(interval);
+            conn->keepAliveDeadline = QDeadlineTimer(std::chrono::seconds(interval),
+                                                     Qt::PreciseTimer);
         } else {
             conn->resetKeepAlive();
         }
     }
+}
+
+[[nodiscard]] bool idleTimeExpired(const QCWebSocketPoolPrivate::PooledConnection &connection,
+                                   int maxIdleSeconds)
+{
+    // 保留整秒超过上限才淘汰的边界，但不再依赖可跳变的墙钟。
+    if (!connection.lastUsedTimer.isValid()) {
+        return false;
+    }
+    const auto elapsedSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                    connection.lastUsedTimer.durationElapsed())
+                                    .count();
+    return elapsedSeconds > maxIdleSeconds;
 }
 
 } // namespace
@@ -152,14 +167,13 @@ void QCWebSocketPool::cleanupIdleConnections()
         QPointer<QCWebSocket> socket;
         quint64 idleGeneration;
     };
-    const auto now  = QDateTime::currentDateTime();
     const auto idle = [](const auto &conn) {
         return conn.socket && !conn.inUse && conn.socket->state() == QCWebSocket::State::Connected;
     };
     QList<Candidate> expired;
     for (auto it = d_ptr->pools.cbegin(); it != d_ptr->pools.cend(); ++it) {
         for (const auto &conn : it.value()) {
-            if (idle(conn) && conn.lastUsedTime.secsTo(now) > d_ptr->config.maxIdleTime()) {
+            if (idle(conn) && idleTimeExpired(conn, d_ptr->config.maxIdleTime())) {
                 expired.append({it.key(), conn.socket, conn.idleGeneration});
             }
         }
@@ -181,7 +195,7 @@ void QCWebSocketPool::cleanupIdleConnections()
             }
             return std::any_of(connections.cbegin(), connections.cend(), [&](const auto &conn) {
                 return conn.socket == socket && idle(conn) && conn.idleGeneration == idleGeneration
-                       && conn.lastUsedTime.secsTo(now) > d_ptr->config.maxIdleTime();
+                       && idleTimeExpired(conn, d_ptr->config.maxIdleTime());
             });
         }();
         if (!canRemove) {
@@ -209,7 +223,7 @@ void QCWebSocketPool::sendKeepAlive()
     }
     const QPointer<QCWebSocketPool> safePool(this);
     // ping() 和 close() 都可同步发射信号并移除记录；离开容器遍历后只按弱引用和值逐项处理。
-    const auto tasks = collectKeepAliveTasks(d_ptr.data(), QDateTime::currentDateTimeUtc());
+    const auto tasks = collectKeepAliveTasks(d_ptr.data());
     for (const auto &task : tasks.pings) {
         sendKeepAlivePing(this, d_ptr.data(), task);
         if (!safePool) {
@@ -217,8 +231,7 @@ void QCWebSocketPool::sendKeepAlive()
         }
     }
     for (const auto &task : tasks.expired) {
-        if (!currentKeepAliveConnection(d_ptr.data(), task)
-            || task.deadline > QDateTime::currentDateTimeUtc()) {
+        if (!currentKeepAliveConnection(d_ptr.data(), task) || !task.deadline.hasExpired()) {
             continue;
         }
         const auto socket = task.socket;
