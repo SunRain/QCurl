@@ -69,13 +69,12 @@ public:
      * @param q 公共类指针（q_ptr）
      * @param req 网络请求配置
      * @param method HTTP 方法
-     * @param body 请求体数据（用于 POST/PUT/PATCH）
+     * @param requestBodySource 已归一化的请求体来源
      */
     explicit QCNetworkReplyPrivate(QCNetworkReply *q,
                                    const QCNetworkRequest &req,
                                    HttpMethod method,
-                                   const Internal::RequestBody &requestBodySource,
-                                   const QByteArray &body);
+                                   const Internal::RequestBody &requestBodySource);
 
     /**
      * @brief 析构函数

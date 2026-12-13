@@ -65,58 +65,42 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::dispatchManagedSendRequest(
     const QCNetworkRequest &request,
     HttpMethod method,
     const Internal::RequestBody &requestBodySource,
-    const QByteArray &body,
     const char *apiName)
 {
-    return dispatchSendRequest(request,
-                               method,
-                               requestBodySource,
-                               body,
-                               apiName,
-                               [this, request, method, requestBodySource, body]() {
-                                   const auto middlewaresSnapshot = middlewares;
-                                   const auto modifiedRequest
-                                       = prepareManagedRequest(request,
-                                                               middlewaresSnapshot,
-                                                               q_func());
-                                   if (!modifiedRequest) {
-                                       return static_cast<QCNetworkReply *>(nullptr);
-                                   }
-                                   return createManagedReply(*modifiedRequest,
-                                                             method,
-                                                             requestBodySource,
-                                                             body,
-                                                             middlewaresSnapshot);
-                               });
+    return dispatchSendRequest(
+        request, method, requestBodySource, apiName, [this, request, method, requestBodySource]() {
+            const auto middlewaresSnapshot = middlewares;
+            const auto modifiedRequest     = prepareManagedRequest(request,
+                                                                   middlewaresSnapshot,
+                                                                   q_func());
+            if (!modifiedRequest) {
+                return static_cast<QCNetworkReply *>(nullptr);
+            }
+            return createManagedReply(*modifiedRequest,
+                                      method,
+                                      requestBodySource,
+                                      middlewaresSnapshot);
+        });
 }
 
 QCNetworkReply *QCNetworkAccessManagerPrivate::dispatchSendRequest(
     const QCNetworkRequest &request,
     HttpMethod method,
     const Internal::RequestBody &requestBodySource,
-    const QByteArray &body,
     const char *apiName,
     const ReplyFactory &impl)
 {
     if (QThread::currentThread() != q_func()->thread()) {
-        return createInvalidRequestReply(request,
-                                         method,
-                                         sendOwnerThreadErrorMessage(apiName),
-                                         nullptr);
+        return createInvalidRequestReply(request, method, sendOwnerThreadErrorMessage(apiName));
     }
 
     QString protocolError;
     if (!Internal::QCNetworkProtocolPolicy::validateCoreUrl(request.url(), &protocolError)) {
-        return createInvalidRequestReply(request, method, protocolError, nullptr);
+        return createInvalidRequestReply(request, method, protocolError);
     }
 
     if (!Internal::hasEventDispatcher(q_func()->thread())) {
-        return createNoEventLoopErrorReply(request,
-                                           method,
-                                           requestBodySource,
-                                           body,
-                                           q_func(),
-                                           apiName);
+        return createNoEventLoopErrorReply(request, method, requestBodySource, q_func(), apiName);
     }
 
     return impl();
@@ -127,7 +111,6 @@ QCNetworkReply *QCNetworkAccessManager::head(const QCNetworkRequest &request)
     return d_func()->dispatchManagedSendRequest(request,
                                                 HttpMethod::Head,
                                                 Internal::makeEmptyRequestBody(),
-                                                QByteArray(),
                                                 "QCNetworkAccessManager::head");
 }
 
@@ -136,7 +119,6 @@ QCNetworkReply *QCNetworkAccessManager::get(const QCNetworkRequest &request)
     return d_func()->dispatchManagedSendRequest(request,
                                                 HttpMethod::Get,
                                                 Internal::makeEmptyRequestBody(),
-                                                QByteArray(),
                                                 "QCNetworkAccessManager::get");
 }
 
@@ -145,7 +127,6 @@ QCNetworkReply *QCNetworkAccessManager::post(const QCNetworkRequest &request, co
     return d_func()->dispatchManagedSendRequest(request,
                                                 HttpMethod::Post,
                                                 Internal::makeInlineRequestBody(data),
-                                                data,
                                                 "QCNetworkAccessManager::post");
 }
 
@@ -163,8 +144,7 @@ QCNetworkReply *QCNetworkAccessManager::post(const QCNetworkRequest &request,
     if (QThread::currentThread() != thread()) {
         return d_func()->createInvalidRequestReply(request,
                                                    HttpMethod::Post,
-                                                   rawBodyOwnerThreadErrorMessage(apiName),
-                                                   nullptr);
+                                                   rawBodyOwnerThreadErrorMessage(apiName));
     }
 
     return d_func()->dispatchManagedSendRequest(request,
@@ -172,7 +152,6 @@ QCNetworkReply *QCNetworkAccessManager::post(const QCNetworkRequest &request,
                                                 Internal::makeDeviceRequestBody(device,
                                                                                 sizeBytes,
                                                                                 true),
-                                                QByteArray(),
                                                 apiName);
 }
 
@@ -181,7 +160,6 @@ QCNetworkReply *QCNetworkAccessManager::put(const QCNetworkRequest &request, con
     return d_func()->dispatchManagedSendRequest(request,
                                                 HttpMethod::Put,
                                                 Internal::makeInlineRequestBody(data),
-                                                data,
                                                 "QCNetworkAccessManager::put");
 }
 
@@ -199,8 +177,7 @@ QCNetworkReply *QCNetworkAccessManager::put(const QCNetworkRequest &request,
     if (QThread::currentThread() != thread()) {
         return d_func()->createInvalidRequestReply(request,
                                                    HttpMethod::Put,
-                                                   rawBodyOwnerThreadErrorMessage(apiName),
-                                                   nullptr);
+                                                   rawBodyOwnerThreadErrorMessage(apiName));
     }
 
     return d_func()->dispatchManagedSendRequest(request,
@@ -208,7 +185,6 @@ QCNetworkReply *QCNetworkAccessManager::put(const QCNetworkRequest &request,
                                                 Internal::makeDeviceRequestBody(device,
                                                                                 sizeBytes,
                                                                                 false),
-                                                QByteArray(),
                                                 apiName);
 }
 
@@ -217,7 +193,6 @@ QCNetworkReply *QCNetworkAccessManager::deleteResource(const QCNetworkRequest &r
     return d_func()->dispatchManagedSendRequest(request,
                                                 HttpMethod::Delete,
                                                 Internal::makeEmptyRequestBody(),
-                                                QByteArray(),
                                                 "QCNetworkAccessManager::deleteResource");
 }
 
@@ -227,7 +202,6 @@ QCNetworkReply *QCNetworkAccessManager::patch(const QCNetworkRequest &request,
     return d_func()->dispatchManagedSendRequest(request,
                                                 HttpMethod::Patch,
                                                 Internal::makeInlineRequestBody(data),
-                                                data,
                                                 "QCNetworkAccessManager::patch");
 }
 
@@ -243,15 +217,13 @@ QCNetworkReply *QCNetworkAccessManager::sendCustomRequest(const QCNetworkRequest
     if (!Internal::QCNetworkProtocolPolicy::isValidHttpMethodToken(method)) {
         return d_func()->createInvalidRequestReply(request,
                                                    HttpMethod::Custom,
-                                                   invalidCustomMethodMessage(method),
-                                                   this);
+                                                   invalidCustomMethodMessage(method));
     }
 
     const QByteArray methodToken = method.toByteArray();
     return d_func()->dispatchManagedSendRequest(request,
                                                 HttpMethod::Custom,
                                                 Internal::makeCustomRequestBody(methodToken),
-                                                QByteArray(),
                                                 "QCNetworkAccessManager::sendCustomRequest");
 }
 
@@ -262,8 +234,7 @@ QCNetworkReply *QCNetworkAccessManager::sendCustomRequest(const QCNetworkRequest
     if (!Internal::QCNetworkProtocolPolicy::isValidHttpMethodToken(method)) {
         return d_func()->createInvalidRequestReply(request,
                                                    HttpMethod::Custom,
-                                                   invalidCustomMethodMessage(method),
-                                                   this);
+                                                   invalidCustomMethodMessage(method));
     }
 
     const QByteArray methodToken = method.toByteArray();
@@ -271,7 +242,6 @@ QCNetworkReply *QCNetworkAccessManager::sendCustomRequest(const QCNetworkRequest
                                                 HttpMethod::Custom,
                                                 Internal::makeCustomInlineRequestBody(methodToken,
                                                                                       data),
-                                                data,
                                                 "QCNetworkAccessManager::sendCustomRequest");
 }
 

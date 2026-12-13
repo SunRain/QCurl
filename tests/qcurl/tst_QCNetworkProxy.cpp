@@ -404,8 +404,7 @@ void TestQCNetworkProxy::testProxyTlsUnsupportedFail()
     QCNetworkReplyPrivate replyPrivate(nullptr,
                                        request,
                                        HttpMethod::Get,
-                                       Internal::makeEmptyRequestBody(),
-                                       QByteArray());
+                                       Internal::makeEmptyRequestBody());
 
     QVERIFY(!replyPrivate.configureCurlOptions());
     QCOMPARE(replyPrivate.transferState->lifecycle.error(), NetworkError::InvalidRequest);
@@ -443,8 +442,7 @@ void TestQCNetworkProxy::testProxyTlsUnsupportedWarn()
     QCNetworkReplyPrivate replyPrivate(nullptr,
                                        request,
                                        HttpMethod::Get,
-                                       Internal::makeEmptyRequestBody(),
-                                       QByteArray());
+                                       Internal::makeEmptyRequestBody());
 
     QVERIFY(replyPrivate.configureCurlOptions());
     QCOMPARE(replyPrivate.transferState->lifecycle.error(), NetworkError::NoError);

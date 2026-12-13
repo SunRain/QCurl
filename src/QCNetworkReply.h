@@ -115,8 +115,7 @@ public:
                             const QCNetworkRequest &request,
                             HttpMethod method,
                             const Internal::RequestBody &requestBodySource,
-                            const QByteArray &requestBody = QByteArray(),
-                            QObject *parent               = nullptr);
+                            QObject *parent = nullptr);
 
     explicit QCNetworkReply(TestOnlyKey,
                             const QCNetworkRequest &request,
@@ -374,7 +373,7 @@ private:
      * @param key 仅 `QCNetworkAccessManager` 可构造的工厂通行证
      * @param request 网络请求配置
      * @param method HTTP 方法
-     * @param requestBody 请求体数据（用于 POST/PUT/PATCH）
+     * @param requestBodySource 已归一化的请求体来源
      * @param parent 父对象
      *
      * @note reply 只能通过 `QCNetworkAccessManager` 工厂路径创建
@@ -383,8 +382,7 @@ private:
                             const QCNetworkRequest &request,
                             HttpMethod method,
                             const Internal::RequestBody &requestBodySource,
-                            const QByteArray &requestBody = QByteArray(),
-                            QObject *parent               = nullptr);
+                            QObject *parent = nullptr);
 
     // ==================
     // 私有实现（Pimpl 模式）

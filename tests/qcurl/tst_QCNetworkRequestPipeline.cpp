@@ -191,8 +191,7 @@ void TestQCNetworkRequestPipeline::testDiagnosticPolicyPreservesIdentityAndSnaps
     QCNetworkReplyPrivate snapshot(nullptr,
                                    request,
                                    HttpMethod::Get,
-                                   Internal::makeEmptyRequestBody(),
-                                   {});
+                                   Internal::makeEmptyRequestBody());
     request.setDiagnosticQueryPolicy(QCNetworkDiagnosticQueryPolicy::Redacted);
     QCOMPARE(reply->diagnosticQueryPolicy(), QCNetworkDiagnosticQueryPolicy::Full);
     for (bool resetIdle : {false, true}) {

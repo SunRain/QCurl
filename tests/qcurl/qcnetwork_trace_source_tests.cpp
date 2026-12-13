@@ -127,8 +127,7 @@ void TestQCNetworkLogger::testLibIdsProductionCallbacks()
     QCNetworkReplyPrivate snapshot(&observer,
                                    request,
                                    HttpMethod::Get,
-                                   Internal::makeEmptyRequestBody(),
-                                   {});
+                                   Internal::makeEmptyRequestBody());
     QCNetworkDefaultLogger *capture = nullptr;
     const auto logger               = QCNetworkLoggerHandle::createWithBorrow(&capture);
     capture->enableConsoleOutput(false);

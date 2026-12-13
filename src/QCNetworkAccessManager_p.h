@@ -73,7 +73,6 @@ public:
         const QCNetworkRequest &request,
         HttpMethod method,
         const Internal::RequestBody &requestBodySource,
-        const QByteArray &body,
         const MiddlewareSnapshot &middlewares,
         QObject *context);
     void startPreparedReply(QCNetworkReply *reply, const QCNetworkRequest &request) const;
@@ -95,41 +94,34 @@ public:
     [[nodiscard]] QCNetworkReply *dispatchSendRequest(const QCNetworkRequest &request,
                                                       HttpMethod method,
                                                       const Internal::RequestBody &requestBodySource,
-                                                      const QByteArray &body,
                                                       const char *apiName,
                                                       const ReplyFactory &impl);
     [[nodiscard]] QCNetworkReply *dispatchManagedSendRequest(
         const QCNetworkRequest &request,
         HttpMethod method,
         const Internal::RequestBody &requestBodySource,
-        const QByteArray &body,
         const char *apiName);
     [[nodiscard]] QCNetworkReply *createReply(const QCNetworkRequest &request,
                                               HttpMethod method,
                                               const Internal::RequestBody &requestBodySource,
-                                              const QByteArray &body,
                                               QObject *parent);
     [[nodiscard]] QCNetworkReply *createManagedReply(const QCNetworkRequest &request,
                                                      HttpMethod method,
                                                      const Internal::RequestBody &requestBodySource,
-                                                     const QByteArray &body,
                                                      const MiddlewareSnapshot &middlewares);
     [[nodiscard]] QCNetworkReply *createNoEventLoopErrorReply(
         const QCNetworkRequest &request,
         HttpMethod method,
         const Internal::RequestBody &requestBodySource,
-        const QByteArray &body,
         QObject *parent,
         const char *apiName);
     [[nodiscard]] QCNetworkReply *createCacheAwareReply(
         const QCNetworkRequest &request,
         HttpMethod method,
-        const Internal::RequestBody &requestBodySource,
-        const QByteArray &body);
+        const Internal::RequestBody &requestBodySource);
     [[nodiscard]] QCNetworkReply *createInvalidRequestReply(const QCNetworkRequest &request,
                                                             HttpMethod method,
-                                                            const QString &message,
-                                                            QObject *parent);
+                                                            const QString &message);
     void applyReplyDefaults(QCNetworkReply *reply) const;
     void prepareManagedReply(QCNetworkReply *reply,
                              const MiddlewareSnapshot &middlewares,

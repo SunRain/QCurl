@@ -21,8 +21,7 @@ namespace QCurl {
 QCNetworkReplyPrivate::QCNetworkReplyPrivate(QCNetworkReply *q,
                                              const QCNetworkRequest &req,
                                              HttpMethod method,
-                                             const Internal::RequestBody &requestBodySource,
-                                             const QByteArray &body)
+                                             const Internal::RequestBody &requestBodySource)
     : request(req)
     , httpMethod(method)
     , transferState(QSharedPointer<QCNetworkReplyTransferState>::create(
@@ -30,9 +29,7 @@ QCNetworkReplyPrivate::QCNetworkReplyPrivate(QCNetworkReply *q,
     , logger(transferState->logger)
     , debugTraceEnabled(transferState->debugTraceEnabled)
     , q_ptr(q)
-{
-    Q_UNUSED(body);
-}
+{}
 
 QCNetworkReplyPrivate::~QCNetworkReplyPrivate()
 {
@@ -80,10 +77,9 @@ QCNetworkReply::QCNetworkReply(FactoryKey,
                                const QCNetworkRequest &request,
                                HttpMethod method,
                                const Internal::RequestBody &requestBodySource,
-                               const QByteArray &requestBody,
                                QObject *parent)
     : QObject(parent)
-    , d_ptr(new QCNetworkReplyPrivate(this, request, method, requestBodySource, requestBody))
+    , d_ptr(new QCNetworkReplyPrivate(this, request, method, requestBodySource))
 {
     Q_D(QCNetworkReply);
 
@@ -108,10 +104,9 @@ QCNetworkReply::QCNetworkReply(TestOnlyKey,
                                const QCNetworkRequest &request,
                                HttpMethod method,
                                const Internal::RequestBody &requestBodySource,
-                               const QByteArray &requestBody,
                                QObject *parent)
     : QObject(parent)
-    , d_ptr(new QCNetworkReplyPrivate(this, request, method, requestBodySource, requestBody))
+    , d_ptr(new QCNetworkReplyPrivate(this, request, method, requestBodySource))
 {
     Q_D(QCNetworkReply);
 
@@ -139,7 +134,6 @@ QCNetworkReply::QCNetworkReply(TestOnlyKey,
                      method,
                      requestBody.isEmpty() ? Internal::makeEmptyRequestBody()
                                            : Internal::makeInlineRequestBody(requestBody),
-                     requestBody,
                      parent)
 {}
 #endif

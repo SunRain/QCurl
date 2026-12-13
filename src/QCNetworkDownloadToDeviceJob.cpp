@@ -167,7 +167,6 @@ void QCNetworkDownloadToDeviceJob::doStart()
                              ->createPreparedManagedReply(*preparedRequest,
                                                           HttpMethod::Get,
                                                           Internal::makeEmptyRequestBody(),
-                                                          QByteArray(),
                                                           middlewaresSnapshot,
                                                           this);
     if (!safeJob || isFinished()) {

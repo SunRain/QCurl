@@ -149,14 +149,12 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createReply(
     const QCNetworkRequest &request,
     HttpMethod method,
     const Internal::RequestBody &requestBodySource,
-    const QByteArray &body,
     QObject *parent)
 {
     auto *reply = new QCNetworkReply(QCNetworkReply::FactoryKey{},
                                      request,
                                      method,
                                      requestBodySource,
-                                     body,
                                      parent);
     if (QThread::currentThread() == q_func()->thread()) {
         applyReplyDefaults(reply);
@@ -168,14 +166,12 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createManagedReply(
     const QCNetworkRequest &request,
     HttpMethod method,
     const Internal::RequestBody &requestBodySource,
-    const QByteArray &body,
     const MiddlewareSnapshot &middlewares)
 {
     const QPointer<const QCNetworkAccessManager> safeManager(q_func());
     auto *reply = createPreparedManagedReply(request,
                                              method,
                                              requestBodySource,
-                                             body,
                                              middlewares,
                                              q_func());
     if (!safeManager || !reply) {
@@ -190,13 +186,12 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createPreparedManagedReply(
     const QCNetworkRequest &request,
     HttpMethod method,
     const Internal::RequestBody &requestBodySource,
-    const QByteArray &body,
     const MiddlewareSnapshot &middlewares,
     QObject *context)
 {
     const QPointer<const QCNetworkAccessManager> safeManager(q_func());
     const QPointer<QObject> safeContext(context);
-    auto *reply = createCacheAwareReply(request, method, requestBodySource, body);
+    auto *reply = createCacheAwareReply(request, method, requestBodySource);
     if (!safeManager || !reply) {
         return nullptr;
     }
@@ -216,13 +211,11 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createPreparedManagedReply(
 QCNetworkReply *QCNetworkAccessManagerPrivate::createCacheAwareReply(
     const QCNetworkRequest &request,
     HttpMethod method,
-    const Internal::RequestBody &requestBodySource,
-    const QByteArray &body)
+    const Internal::RequestBody &requestBodySource)
 {
     const QPointer<const QCNetworkAccessManager> observer(q_func());
     const auto requestSnapshot    = request;
     const auto sourceSnapshot     = requestBodySource;
-    const auto bodySnapshot       = body;
     const bool managerUsesCookies = shareHandleConfig.shareCookies() || !cookieFilePath.isEmpty();
     auto prepared                 = Internal::QCReplyCache::prepareRequest(requestSnapshot,
                                                                            method,
@@ -231,7 +224,7 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createCacheAwareReply(
     if (!observer) {
         return nullptr;
     }
-    auto *reply = createReply(prepared.request, method, sourceSnapshot, bodySnapshot, q_func());
+    auto *reply = createReply(prepared.request, method, sourceSnapshot, q_func());
     if (reply) {
         reply->d_func()->cache = std::move(prepared.cache);
     }
@@ -242,11 +235,10 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createNoEventLoopErrorReply(
     const QCNetworkRequest &request,
     HttpMethod method,
     const Internal::RequestBody &requestBodySource,
-    const QByteArray &body,
     QObject *parent,
     const char *apiName)
 {
-    auto *reply = createReply(request, method, requestBodySource, body, parent);
+    auto *reply = createReply(request, method, requestBodySource, parent);
     if (!reply) {
         return nullptr;
     }
@@ -258,14 +250,12 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createNoEventLoopErrorReply(
 }
 
 QCNetworkReply *QCNetworkAccessManagerPrivate::createInvalidRequestReply(
-    const QCNetworkRequest &request, HttpMethod method, const QString &message, QObject *parent)
+    const QCNetworkRequest &request, HttpMethod method, const QString &message)
 {
-    Q_UNUSED(parent);
     const bool ownerThread = QThread::currentThread() == q_func()->thread();
     auto *reply            = createReply(request,
                                          method,
                                          Internal::makeEmptyRequestBody(),
-                                         QByteArray(),
                                          ownerThread ? q_func() : nullptr);
     if (!reply) {
         return nullptr;
@@ -332,26 +322,18 @@ void QCNetworkAccessManagerPrivate::startPreparedReply(QCNetworkReply *reply,
             return;
         }
 
-        if (scheduler) {
-            const SchedulerCommandResult result = scheduler->scheduleReply(reply,
-                                                                           request.lane(),
-                                                                           request.priority());
-            if (!safeManager || !safeReply) {
-                return;
-            }
-            if (result != SchedulerCommandResult::Applied) {
-                queueReplyFailure(
-                    reply,
-                    NetworkError::InvalidRequest,
-                    QStringLiteral(
-                        "QCNetworkAccessManager: scheduler rejected request command (%1)")
-                        .arg(static_cast<int>(result)));
-            }
-        } else {
+        const SchedulerCommandResult result = scheduler->scheduleReply(reply,
+                                                                       request.lane(),
+                                                                       request.priority());
+        if (!safeManager || !safeReply) {
+            return;
+        }
+        if (result != SchedulerCommandResult::Applied) {
             queueReplyFailure(reply,
                               NetworkError::InvalidRequest,
                               QStringLiteral(
-                                  "QCNetworkAccessManager: owner 线程无法提供请求调度器"));
+                                  "QCNetworkAccessManager: scheduler rejected request command (%1)")
+                                  .arg(static_cast<int>(result)));
         }
         return;
     }
