@@ -6,6 +6,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POISON_CASES = (
+    "driver-detach-failure",
     "internal",
     "bad-easy",
     "bad-handle",
