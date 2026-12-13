@@ -1,5 +1,6 @@
 #include "QCCurlMultiManager.h"
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkCancelToken.h"
 #include "QCNetworkConnectionPoolManager.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
@@ -15,6 +16,8 @@
 #include <QPointer>
 #include <QSignalSpy>
 #include <QtTest>
+
+#include <memory>
 
 using namespace QCurl;
 using namespace std::chrono_literals;
@@ -62,6 +65,73 @@ void tst_QCCurlHttpAdmission::callbackCancelAndAbort()
     QCOMPARE(pool->statistics().totalRequests(), 1);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
     QCOMPARE(finished.size(), 1);
+}
+
+void tst_QCCurlHttpAdmission::tokenDestructionStopsTransfer_data()
+{
+    QTest::addColumn<int>("phase");
+    QTest::newRow("outside-callback") << 0;
+    QTest::newRow("ready-read-callback") << 1;
+    QTest::newRow("backpressure-callback") << 2;
+}
+
+/// @brief 原生取消在安全点 detach，计账一次；背压立即归零而通知延迟且有序。
+void tst_QCCurlHttpAdmission::tokenDestructionStopsTransfer()
+{
+    QFETCH(int, phase);
+    auto response        = HttpScriptServer::response(200, QByteArray(16384, 'x'));
+    response.bodyDelayMs = 1000;
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    auto *pool = QCNetworkConnectionPoolManager::instance();
+    pool->resetStatistics();
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(server.url());
+    QCOMPARE(request.setBackpressureLimitBytes(4), QCNetworkConfigUpdateResult::Applied);
+    auto *reply = manager.get(request);
+    auto token  = std::make_unique<QCNetworkCancelToken>();
+    QCOMPARE(token->attach(reply), QCNetworkCancelToken::AttachResult::Attached);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    QSignalSpy cancelled(reply, &QCNetworkReply::cancelled);
+    QSignalSpy backpressure(reply, &QCNetworkReply::backpressureStateChanged);
+    const auto stop = [&]() {
+        if (!token) {
+            return;
+        }
+        token.reset();
+        QCOMPARE(reply->state(), ReplyState::Cancelled);
+        QCOMPARE(reply->error(), NetworkError::OperationCancelled);
+        QVERIFY(!reply->isBackpressureActive());
+        QCOMPARE(finished.size(), 0);
+        QCOMPARE(cancelled.size(), 0);
+        QCOMPARE(backpressure.size(), phase == 2 ? 1 : 0);
+        QCOMPARE(pool->statistics().activeRequests(), 0);
+        QCOMPARE(pool->statistics().totalRequests(), 1);
+        QCOMPARE(QCCurlMultiManager::instance()->runningRequestsCount(), phase == 0 ? 0 : 1);
+    };
+    connect(reply, &QCNetworkReply::readyRead, reply, [&]() {
+        if (phase == 1) {
+            stop();
+        }
+    });
+    connect(reply, &QCNetworkReply::backpressureStateChanged, reply, [&](bool active) {
+        if (phase == 2 && active) {
+            stop();
+        }
+    });
+    if (phase == 0) {
+        QTRY_COMPARE(server.requests().size(), 1);
+        stop();
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 4000);
+    QTRY_COMPARE(QCCurlMultiManager::instance()->runningRequestsCount(), 0);
+    QTRY_COMPARE(server.activeRequests(), 0);
+    QCOMPARE(cancelled.size(), 1);
+    QCOMPARE(backpressure.size(), phase == 2 ? 2 : 0);
+    if (phase == 2) {
+        QVERIFY(!backpressure.last().at(0).toBool());
+    }
+    QCOMPARE(pool->statistics().totalRequests(), 1);
 }
 
 void tst_QCCurlHttpAdmission::replyDestroyedInCallback()

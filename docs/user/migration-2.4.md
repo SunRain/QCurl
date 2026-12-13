@@ -120,6 +120,25 @@ Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject
 - 重试清理背压/上传暂停状态时发布对应解除通知，并尊重同步槽的取消或销毁。
 - 缓存身份尊重空 raw header 的覆盖意图；重复设置同名缓存元数据头会替换去重。空磁盘缓存目录被拒绝，不退到扫描工作目录。没有新的磁盘格式迁移或旧格式兼容层。
 
+<a id="cancel-token-destruction"></a>
+## 10. CancelToken 析构：同步停止，延迟完成通知
+
+2.4 采用 D-005 方案 B，替代原先“析构取消后永久静默”的行为。以下为当前行为合同；开发回归与正式发布资格仍分别验收。
+
+- **线程与所有权不变**：token、关联 Reply 及取消/销毁操作均在对象所属线程（owner thread）。`attach()` / `attachMultiple()` 仍只借用 Reply，不接管所有权、不改 parent，也不因延迟通知持有 Reply 强引用或延长 Reply、manager、Job 的寿命。
+- **停止同步生效**：token 析构同步停止关联的未终态 Reply，提交 `Cancelled` / `OperationCancelled`，撤销自身定时器与关联；原生传输解绑仍遵循既有安全点。token 派生析构内不发 Reply 业务信号，但这不表示整个对象图没有内部观察或其他回调。
+- **通知延迟且至多一次**：仅对本次析构从非终态提交为 `Cancelled`、尚未通知且仍存活的 Reply，在 owner-thread 事件循环继续处理事件时，经统一终态分发发布 `stateChanged(Cancelled) → cancelled → finished`。需要的 flow 退出通知保持既有终态顺序；每个信号发射后检查 Reply 是否仍存活，任一槽同步删除 Reply（包括删除其 parent）即停止后续通知。
+- **不重复完成**：显式 `cancel()` 保持原有同步通知语义；析构不重提已提交的终态，延迟分发也不再次取消、释放调度槽或重复 Scheduler 计账。token 析构不发 token 自身的 `cancelled` / `requestCompleted`，销毁后也不补发。
+- **销毁或停循环时的边界**：Reply 或其 parent 在通知前销毁，撤销待发通知。事件循环停止时不保证通知必达，仍由原 owner 负责销毁清理，不增加保活、公共模式开关、兼容路径或备用完成通道。
+
+### 调用方需要调整的完成与清理逻辑
+
+存活 Reply 的 `finished` 恢复既有响应 middleware、`QCNetworkDownloadToDeviceJob`、`QCNetworkResumableDownloadJob` 及 `finished → deleteLater()` 消费链；不在 token 析构内直接调用 middleware 或 Job 建立第二条完成管线。**Reply 已为 `Cancelled` 不等于 Job 已完成**：依赖 Job 结果、设备收尾或续传输出恢复的业务，应等待 Job 自身的 `finished`。通用设备下载不因此获得回滚能力，续传仍按既有文件恢复规则处理。middleware 注销、对象销毁和事件循环停止等边界仍有效，响应回调不是任意销毁路径上必达的资源析构钩子。详见[中间件生命周期](configuration.md#middleware-lifecycle)和[下载 Job 生命周期](configuration.md#download-job-lifecycle)。
+
+原先依赖析构后“永远没有 Reply 回调”的消费者须调整观察者生命周期；需要同步通知时，应在对象仍正常存活的阶段显式 `cancel()`，而不是进入析构后再等待信号。不要继续等待已销毁 token 的 `requestCompleted`，应观察存活 Reply 或 Job 的完成。
+
+**延迟通知不承诺任意父对象的析构栈已经退出。** owner 若在析构中主动推进 nested event loop，必须先断开相关业务连接或使业务观察失效；不能把排队投递当作整个对象图已安全析构的屏障。事件循环停止或观察对象提前销毁时，不能只依赖 `finished` 完成资源释放。
+
 ## 11. 验收与发布边界
 
 本轮开发整改要求构建、相关严格行为回归、public-api 快慢路径、一致性门禁及独立 installed consumer；实际结果由主验收提供。本迁移文档不把目标变化写成测试通过或已发布。

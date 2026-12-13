@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2025 QCurl Project
 
+#include "tst_QCNetworkCancelToken.h"
+
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkCancelToken.h"
 #include "QCNetworkMockHandler.h"
@@ -19,45 +21,6 @@
 #include <future>
 
 using namespace QCurl;
-
-/**
- * @brief 验证 cancel token 的 attach/detach/cancel/timeout 合同。
- */
-class TestQCNetworkCancelToken : public QObject
-{
-    Q_OBJECT
-
-private Q_SLOTS:
-    void initTestCase();
-    void cleanupTestCase();
-    void init();
-    void cleanup();
-
-    // 基础功能测试
-    void testCreateToken();
-    void testAttachReply();
-    void testAttachResultContract();
-    void testAttachRejectsWrongThreadAndForeignAffinity();
-    void testCommandsRejectWrongThreadWithoutMutation();
-    void testDestroyedReplyRemovesRegistration();
-    void testDetachReply();
-    void testAttachMultiple();
-
-    // 取消功能测试
-    void testCancelSignal();
-    void testCancelSurvivesTokenDestructionDuringReplyCancellation();
-    void testCancelAttachedReplies();
-    void testDestructorTeardownIsSilent();
-    void testClearReplies();
-
-    // 自动超时测试
-    void testAutoTimeout();
-
-private:
-    QCNetworkAccessManager *m_manager = nullptr;
-    QCNetworkCancelToken *m_token     = nullptr;
-    QCNetworkMockHandler m_mock;
-};
 
 void TestQCNetworkCancelToken::initTestCase() {}
 
@@ -369,40 +332,6 @@ void TestQCNetworkCancelToken::testCancelAttachedReplies()
     m_mock.setGlobalDelay(0);
 }
 
-/// @brief 验证析构同步取消 reply，但不发射 token 或 reply 的业务信号。
-void TestQCNetworkCancelToken::testDestructorTeardownIsSilent()
-{
-    m_mock.setGlobalDelay(5000);
-
-    QCNetworkRequest request(QUrl("http://example.com"));
-    auto *reply = m_manager->get(request);
-    QSignalSpy replyCancelledSpy(reply, &QCNetworkReply::cancelled);
-    QSignalSpy replyFinishedSpy(reply, &QCNetworkReply::finished);
-
-    QObject observer;
-    int tokenCancelledCount = 0;
-    {
-        QObject tokenOwner;
-        auto *token = new QCNetworkCancelToken(&tokenOwner);
-        QObject::connect(token,
-                         &QCNetworkCancelToken::cancelled,
-                         &observer,
-                         [&tokenCancelledCount]() { ++tokenCancelledCount; });
-        QCOMPARE(token->attach(reply), QCNetworkCancelToken::AttachResult::Attached);
-        QCOMPARE(token->setAutoTimeout(5000), QCNetworkCancelToken::CommandResult::Applied);
-        QCOMPARE(token->attachedCount(), 1);
-    }
-
-    QCOMPARE(tokenCancelledCount, 0);
-    QCOMPARE(replyCancelledSpy.count(), 0);
-    QCOMPARE(replyFinishedSpy.count(), 0);
-    QCOMPARE(reply->state(), ReplyState::Cancelled);
-    QCOMPARE(reply->error(), NetworkError::OperationCancelled);
-
-    reply->deleteLater();
-    m_mock.setGlobalDelay(0);
-}
-
 /**
  * @brief 验证 clear() 只清空附着列表，不会把 token 标记为已取消。
  */
@@ -455,4 +384,3 @@ void TestQCNetworkCancelToken::testAutoTimeout()
 }
 
 QTEST_MAIN(TestQCNetworkCancelToken)
-#include "tst_QCNetworkCancelToken.moc"

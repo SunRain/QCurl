@@ -20,6 +20,8 @@ class QCNetworkReplyExecution final
 {
 public:
     static void run(QCNetworkReply *reply);
+    /// 同步取消；仅 token 派生析构完成后排队通知，不借此延长 reply 寿命。
+    static void cancelForTokenDestruction(QCNetworkReply *reply, QObject *token);
     static void initializeReceiveIdle(QCNetworkReply *reply);
     static void expireReceiveIdle(QCNetworkReply *reply);
     /// 在 reply owner thread 创建弱观察 adapter；完成投递负责回收 handle 而非延长 QObject 寿命。

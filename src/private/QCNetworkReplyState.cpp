@@ -15,7 +15,10 @@
 #include "private/QCNetworkReplyResponse_p.h"
 #include "private/QCNetworkReplyRuntime_p.h"
 
+#include <QMetaObject>
 #include <QPointer>
+
+#include <utility>
 
 namespace QCurl {
 
@@ -64,11 +67,10 @@ Internal::SignalEmissionResult emitTerminalSignals(QCNetworkReplyPrivate *reply,
 
 } // namespace
 
-Internal::SignalEmissionResult QCNetworkReplyPrivate::setState(ReplyState newState)
+Internal::SignalEmissionResult QCNetworkReplyPrivate::setState(ReplyState newState,
+                                                               QObject *notificationBarrier)
 {
     Q_Q(QCNetworkReply);
-    const QPointer<QCNetworkReply> observer(q);
-
     const auto holder = transferState;
     auto &lifecycle   = holder->lifecycle;
     if (lifecycle.state() == newState || lifecycle.isTerminal()) {
@@ -89,6 +91,7 @@ Internal::SignalEmissionResult QCNetworkReplyPrivate::setState(ReplyState newSta
         const auto observer = terminalCommitObserver;
         observer();
     }
+    Internal::ReplyFlowChange terminalFlowChange;
     if (lifecycle.isTerminal()) {
         holder->receiveIdle.stop();
         holder->trace.stop();
@@ -97,13 +100,49 @@ Internal::SignalEmissionResult QCNetworkReplyPrivate::setState(ReplyState newSta
         if (newState != ReplyState::Finished) {
             holder->response.releaseCacheCandidate();
         }
-        if (Internal::clearReplyFlowControlOnTerminalState(this)
-            == Internal::SignalEmissionResult::Destroyed) {
-            return Internal::SignalEmissionResult::Destroyed;
-        }
+        terminalFlowChange = Internal::clearReplyFlowControlOnTerminalState(this);
     }
     if (newState == ReplyState::Finished || newState == ReplyState::Error) {
         holder->response.parseHeaders();
+    }
+    if (notificationBarrier) {
+        queueStateNotification(notificationBarrier, newState, terminalFlowChange);
+        return Internal::SignalEmissionResult::Alive;
+    }
+    return publishState(newState, terminalFlowChange);
+}
+
+void QCNetworkReplyPrivate::queueStateNotification(QObject *barrier,
+                                                   ReplyState state,
+                                                   const Internal::ReplyFlowChange &flowChange)
+{
+    // 不在 token 派生析构栈内投递；receiver 销毁会撤销事件，闭包不访问 token。
+    // destroyed 回调或外层 owner 析构若推进嵌套循环，仍可能提前处理本通知。
+    pendingTerminalNotification = QSharedPointer<bool>::create(true);
+    QObject::connect(
+        barrier,
+        &QObject::destroyed,
+        qObject(),
+        [this,
+         observer = QPointer<QCNetworkReply>(qObject()),
+         pending  = pendingTerminalNotification,
+         state,
+         flowChange]() {
+            // 成员析构早于 QPointer 失效；独立通知票据必须先撤销，分发前也先消费。
+            if (observer && std::exchange(*pending, false)) {
+                Q_UNUSED(publishState(state, flowChange));
+            }
+        },
+        Qt::QueuedConnection);
+}
+
+Internal::SignalEmissionResult QCNetworkReplyPrivate::publishState(
+    ReplyState newState, const Internal::ReplyFlowChange &terminalFlowChange)
+{
+    const QPointer<QCNetworkReply> observer(qObject());
+    if (Internal::publishReplyTerminalFlowChange(this, terminalFlowChange)
+        == Internal::SignalEmissionResult::Destroyed) {
+        return Internal::SignalEmissionResult::Destroyed;
     }
     if (Internal::emitReplySignal(observer,
                                   [newState](QCNetworkReply *reply) {

@@ -132,11 +132,21 @@ void scheduleReplyBackpressureResumeAfterRead(QCNetworkReply *reply,
         Qt::QueuedConnection);
 }
 
-SignalEmissionResult clearReplyFlowControlOnTerminalState(QCNetworkReplyPrivate *reply)
+ReplyFlowChange clearReplyFlowControlOnTerminalState(QCNetworkReplyPrivate *reply)
+{
+    const auto holder = reply->transferState;
+    ReplyFlowChange change;
+    change.backpressureChanged = holder->flow.leaveBackpressure();
+    change.uploadPauseChanged  = holder->flow.leaveUploadPause();
+    return change;
+}
+
+SignalEmissionResult publishReplyTerminalFlowChange(QCNetworkReplyPrivate *reply,
+                                                    const ReplyFlowChange &change)
 {
     const QPointer<QCNetworkReply> observer(reply->qObject());
     const auto holder = reply->transferState;
-    if (holder->flow.leaveBackpressure()) {
+    if (change.backpressureChanged) {
         const qint64 bytes = holder->response.bytesAvailable();
         const qint64 limit = holder->flow.limitBytes();
         if (emitReplySignal(observer,
@@ -147,7 +157,7 @@ SignalEmissionResult clearReplyFlowControlOnTerminalState(QCNetworkReplyPrivate 
             return SignalEmissionResult::Destroyed;
         }
     }
-    if (holder->flow.leaveUploadPause()) {
+    if (change.uploadPauseChanged) {
         return emitReplySignal(observer,
                                [](QCNetworkReply *q) { Q_EMIT q->uploadSendPausedChanged(false); });
     }

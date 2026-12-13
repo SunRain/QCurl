@@ -94,7 +94,13 @@ public:
     /**
      * @brief 析构函数
      *
-     * 析构时自动取消所有附加的 reply。
+     * 必须在 owner thread 析构。同步取消尚未终态的附加 reply，不接管其所有权，
+     * 不发射本令牌的 cancelled() 或 requestCompleted()。
+     * 本次取消的存活 reply 在事件循环继续时延迟发布 stateChanged(Cancelled)、
+     * cancelled()、finished()；任一槽同步销毁 reply 后不再发射后续信号。
+     * reply 或其 parent 先销毁会撤销待通知；事件循环停止时不保证通知必达。
+     * @note 不保证外层 owner 析构栈已经退出；析构或 destroyed 槽若主动推进嵌套循环，
+     * 应先断开或失效业务观察者。需要同步收尾时，应在 owner 析构前显式 cancel()。
      */
     ~QCNetworkCancelToken() override;
 
@@ -159,12 +165,12 @@ public:
 
 Q_SIGNALS:
     /**
-     * @brief 当令牌被取消时发射此信号
+     * @brief 显式 cancel() 或自动超时取消时发射；析构不发射。
      */
     void cancelled();
 
     /**
-     * @brief 当某个请求完成时发射此信号
+     * @brief 仍处于附着状态的请求完成时发射；cancel() 或析构取走的关联不发射。
      * @param reply 已完成的响应对象
      */
     void requestCompleted(QCNetworkReply *reply);

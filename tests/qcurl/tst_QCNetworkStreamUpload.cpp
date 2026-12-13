@@ -8,6 +8,7 @@
  */
 
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkCancelToken.h"
 #include "QCNetworkError.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
@@ -513,6 +514,7 @@ private Q_SLOTS:
     void testUploadDeviceDestroyedDuringTransferFails();
     void testUploadDeviceReadFailureFails();
     void testCancelStopsFurtherDeviceReads();
+    void testTokenDestructionClearsUploadPause();
     void testSourceReadyWhileAnnouncingPause_data();
     void testSourceReadyWhileAnnouncingPause();
 };
@@ -569,6 +571,44 @@ void TestQCNetworkStreamUpload::testSourceReadyWhileAnnouncingPause()
         QCOMPARE(reply->readAll().value(), payload);
     }
     reply->deleteLater();
+}
+
+/// @brief token 析构取消上传等待，立即停止读源，延迟通知 pause 退出及完成。
+void TestQCNetworkStreamUpload::testTokenDestructionClearsUploadPause()
+{
+    UploadEchoServer server;
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    WaitingUploadDevice source;
+    const QByteArray payload(32768, 'w');
+    QCNetworkRequest request(server.url("/echo_put"));
+    request.setFollowLocation(false);
+    request.setTimeout(std::chrono::milliseconds(1500));
+    auto *reply = manager.put(request, &source, payload.size());
+    auto token  = std::make_unique<QCNetworkCancelToken>();
+    QCOMPARE(token->attach(reply), QCNetworkCancelToken::AttachResult::Attached);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QSignalSpy pauseChanges(reply, &QCNetworkReply::uploadSendPausedChanged);
+    int readsOnCancel = -1;
+    QObject callbackContext;
+    connect(reply, &QCNetworkReply::uploadSendPausedChanged, &callbackContext, [&](bool active) {
+        if (!active) {
+            return;
+        }
+        source.supply(payload);
+        token.reset();
+        QVERIFY(!reply->isUploadSendPaused());
+        QCOMPARE(reply->error(), NetworkError::OperationCancelled);
+        QCOMPARE(pauseChanges.size(), 1);
+        QCOMPARE(done.size(), 0);
+        readsOnCancel = source.reads;
+    });
+    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 3000);
+    QCOMPARE(pauseChanges.size(), 2);
+    QVERIFY(!pauseChanges.last().at(0).toBool());
+    QTest::qWait(30);
+    QCOMPARE(source.reads, readsOnCancel);
+    QCOMPARE(done.size(), 1);
 }
 
 void TestQCNetworkStreamUpload::testSeekablePutEchoAndOwnershipPreserved()

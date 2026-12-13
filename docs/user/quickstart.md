@@ -98,6 +98,14 @@ manager 与 reply 在 `QCoreApplication` 所在线程使用，事件循环驱动
 
 `diagnosticCurlCode()` 是辅助诊断，不能代替 `error()` 与 HTTP 状态判断；例如 HTTP 404 也可能有 curl code 0。完整生命周期和线程约束见[公开头注释](../../src/QCNetworkReply.h)，本教程不复制 API 参考。
 
+### 使用 CancelToken 时的完成与销毁
+
+2.4 已批准的[析构取消合同](migration-2.4.md#cancel-token-destruction)区分“同步停止”和“完成通知”：token 在 owner thread 析构时立即停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。本次提交为 `Cancelled` 的存活 Reply 在事件循环继续时统一延迟发出 `stateChanged(Cancelled) → cancelled → finished`，flow 通知保持既有终态顺序；每个信号槽同步删除 Reply 后即停止后续通知。显式 `cancel()` 的通知仍同步，重复取消不重复终态或 Scheduler 计账。
+
+token 只借用 Reply，不改变其 parent，也不持有强引用或替你删除 Reply。Reply/parent 在通知前销毁则撤销通知；token 析构不发自身的 `cancelled` / `requestCompleted`。原有 `finished → deleteLater()` 清理可在 Reply 存活且事件循环继续时执行，但不能代替停循环后的 owner 清理。接入下载 Job 时应等待 Job 自身的 `finished` 再处理结果与资源，见[Job 生命周期](configuration.md#download-job-lifecycle)。
+
+延迟不等于任意父对象析构栈已退出。owner 若在析构中主动推进 nested event loop，必须先断开相关业务连接或使观察失效；事件循环停止不保证通知必达。Reply 已取消不等于 Job 已完成，应等待对应 Job 的完成信号。
+
 <a id="local-fixture"></a>
 ## 3. 用本地 fixture 核对响应
 

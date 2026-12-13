@@ -85,6 +85,8 @@ lane 配置校验失败不修改 policy；manager setter 失败也不改变有�
 
 重复处理空队列不再次发清空通知；重新入队后再次清空会再次通知。优先级未变化不发任何变化通知。
 
+2.4 已批准的[CancelToken 析构合同](migration-2.4.md#cancel-token-destruction)不把调度收尾改为等待公开 `finished`：token 在 owner thread 析构时同步提交关联未终态 Reply 的取消，Scheduler 仍由内部终态观察按既有时机释放槽位、唯一计账。存活 Reply 的终态业务信号延迟分发，不会再次提交终态或重复计账；显式 `cancel()` 的同步语义不变。因此调度取消已提交与 Reply/Job 完成通知已送达仍是不同事实。
+
 reply 是非 owning 借用，不延长生命周期。lane/origin/priority 是事件产生时已提交的值快照，
 复制后不随请求变化或销毁而变化。不要保存裸指针、容器引用或字符串 view 供异步使用。
 queued 收件描述历史事件，不保证 reply 仍活着，也没有启动否决权。

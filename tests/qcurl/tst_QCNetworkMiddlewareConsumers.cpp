@@ -1,4 +1,5 @@
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkCancelToken.h"
 #include "QCNetworkDownloadToDeviceJob.h"
 #include "QCNetworkMockHandler.h"
 #include "QCNetworkReply.h"
@@ -7,9 +8,12 @@
 #include "qcnetwork_mock_test_support.h"
 
 #include <QBuffer>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QFile>
 #include <QPointer>
 #include <QSignalSpy>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -64,6 +68,73 @@ void startDownloadJob(QCNetworkTransferJob *job, bool resumable)
     }
 }
 
+void destroyTokenAndVerifySilentCommit(QCNetworkReply *reply)
+{
+    auto token = std::make_unique<QCNetworkCancelToken>();
+    QSignalSpy cancelled(token.get(), &QCNetworkCancelToken::cancelled);
+    QSignalSpy completed(token.get(), &QCNetworkCancelToken::requestCompleted);
+    QCOMPARE(token->attach(reply), QCNetworkCancelToken::AttachResult::Attached);
+    const QPointer<QCNetworkReply> safeReply(reply);
+    token.reset();
+
+    QVERIFY(safeReply);
+    QVERIFY(reply->isFinished());
+    QCOMPARE(reply->state(), ReplyState::Cancelled);
+    QCOMPARE(reply->error(), NetworkError::OperationCancelled);
+    QCOMPARE(cancelled.count(), 0);
+    QCOMPARE(completed.count(), 0);
+}
+
+void verifyDeferredConsumerCancellation(QCNetworkTransferJob *job,
+                                        const CallbackMiddleware &middleware)
+{
+    QPointer<QCNetworkReply> reply(job->reply());
+    QSignalSpy jobFinished(job, &QCNetworkTransferJob::finished);
+    QSignalSpy jobFailed(job, &QCNetworkTransferJob::failed);
+    QStringList notifications;
+    QObject observer;
+    QObject::connect(reply, &QCNetworkReply::stateChanged, &observer, [&](ReplyState state) {
+        QCOMPARE(state, ReplyState::Cancelled);
+        notifications.append(QStringLiteral("stateChanged"));
+    });
+    QObject::connect(reply, &QCNetworkReply::cancelled, &observer, [&]() {
+        notifications.append(QStringLiteral("cancelled"));
+    });
+    QObject::connect(reply, &QCNetworkReply::finished, &observer, [&]() {
+        notifications.append(QStringLiteral("finished"));
+        // 必须由完成通知收尾，不能把 Reply 销毁兜底误当成 Job 完成传播。
+        QVERIFY(reply);
+        QVERIFY(job->isFinished());
+        QCOMPARE(job->error(), NetworkError::OperationCancelled);
+    });
+    QObject::connect(reply, &QCNetworkReply::finished, reply, &QObject::deleteLater);
+
+    destroyTokenAndVerifySilentCommit(reply.data());
+    QVERIFY(reply);
+    QVERIFY(!job->isFinished());
+    QCOMPARE(jobFinished.count(), 0);
+    QCOMPARE(jobFailed.count(), 0);
+    QVERIFY(notifications.isEmpty());
+    QCOMPARE(middleware.calls, QList<int>({0, 1}));
+
+    QTRY_COMPARE(jobFinished.count(), 1);
+    QVERIFY(job->isFinished());
+    QCOMPARE(job->error(), NetworkError::OperationCancelled);
+    // 单独派发延迟删除，验证 finished 接线确实回收 Reply，且销毁不重复完成。
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QTRY_VERIFY(reply.isNull());
+    QCoreApplication::processEvents();
+    QCOMPARE(job->reply(), nullptr);
+    QCOMPARE(jobFinished.count(), 1);
+    QCOMPARE(jobFailed.count(), 1);
+    QCOMPARE(jobFailed.at(0).at(0).value<NetworkError>(), NetworkError::OperationCancelled);
+    QCOMPARE(notifications,
+             QStringList({QStringLiteral("stateChanged"),
+                          QStringLiteral("cancelled"),
+                          QStringLiteral("finished")}));
+    QCOMPARE(middleware.calls, QList<int>({0, 1, 2}));
+}
+
 } // namespace
 
 class tst_QCNetworkMiddlewareConsumers : public QObject
@@ -83,6 +154,8 @@ private Q_SLOTS:
     void factoryDestruction();
     void downloadDestruction_data();
     void downloadDestruction();
+    void tokenDestructionCompletesDownloadConsumers_data();
+    void tokenDestructionCompletesDownloadConsumers();
 };
 
 void tst_QCNetworkMiddlewareConsumers::unregisterAcrossConsumers_data()
@@ -270,6 +343,61 @@ void tst_QCNetworkMiddlewareConsumers::downloadDestruction()
         if (device) {
             QVERIFY(device->data().isEmpty());
         }
+    }
+}
+
+void tst_QCNetworkMiddlewareConsumers::tokenDestructionCompletesDownloadConsumers_data()
+{
+    QTest::addColumn<bool>("resumable");
+    QTest::addColumn<bool>("scheduled");
+    QTest::newRow("device-direct") << false << false;
+    QTest::newRow("device-scheduled") << false << true;
+    QTest::newRow("resumable-direct") << true << false;
+    QTest::newRow("resumable-scheduled") << true << true;
+}
+
+void tst_QCNetworkMiddlewareConsumers::tokenDestructionCompletesDownloadConsumers()
+{
+    QFETCH(bool, resumable);
+    QFETCH(bool, scheduled);
+    QCNetworkAccessManager manager;
+    manager.enableRequestScheduler(scheduled);
+    QCNetworkMockHandler mock;
+    mock.setGlobalDelay(60000);
+    const QUrl url(QStringLiteral("http://example.com/middleware-token-destruction"));
+    mock.mockResponse(HttpMethod::Get, url, QByteArrayLiteral("late-payload"), 200);
+    TestSupport::setMockHandler(manager, &mock);
+    CallbackMiddleware middleware;
+    manager.addMiddleware(&middleware);
+    QBuffer device;
+    QVERIFY(device.open(QIODevice::WriteOnly));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    std::unique_ptr<QCNetworkTransferJob> job;
+    if (resumable) {
+        job = std::make_unique<QCNetworkResumableDownloadJob>(&manager,
+                                                              url,
+                                                              directory.filePath(
+                                                                  QStringLiteral("output")));
+    } else {
+        job = std::make_unique<QCNetworkDownloadToDeviceJob>(&manager, url, &device);
+    }
+    startDownloadJob(job.get(), resumable);
+    QTRY_VERIFY(job->reply());
+    QTRY_COMPARE(job->reply()->state(), ReplyState::Running);
+    QVERIFY(!job->isFinished());
+    const auto statisticsBefore = manager.schedulerStatistics();
+    if (scheduled) {
+        QCOMPARE(statisticsBefore.runningRequests(), 1);
+    }
+    verifyDeferredConsumerCancellation(job.get(), middleware);
+    if (scheduled) {
+        // 完成通知、Reply 销毁及后续事件已处理，取消只能计账一次并释放槽位。
+        const auto statisticsAfter = manager.schedulerStatistics();
+        QCOMPARE(statisticsAfter.cancelledRequests(), statisticsBefore.cancelledRequests() + 1);
+        QCOMPARE(statisticsAfter.completedRequests(), statisticsBefore.completedRequests());
+        QCOMPARE(statisticsAfter.pendingRequests(), 0);
+        QCOMPARE(statisticsAfter.runningRequests(), 0);
     }
 }
 

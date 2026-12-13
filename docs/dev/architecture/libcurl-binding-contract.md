@@ -105,6 +105,14 @@ Reply 编排终态前的缓存恢复、提交、trace/domain/pool 收尾、flow 
 cache、mock/chaos、retry 与 public accessor 使用同一领域接口；module 不反向访问 Private
 或共享 holder，也不发布 Qt 信号。原生 callback 和跨信号检查仍由现有 adapter 承接。
 
+### CancelToken 析构：终态提交与通知分离
+
+2.4 的 D-005 B 合同要求 token 在 owner thread 析构时同步停止关联的未终态 Reply、提交 `Cancelled` / `OperationCancelled`，保留原生 detach 安全点、内部终态观察和 Scheduler 唯一计账；token 派生析构内不发 Reply 业务信号。显式 `cancel()` 保持同步通知，已提交终态不再次取消或计账。
+
+仅本次提交取消、尚未通知的存活 Reply 进入延迟分发，仍由统一终态分发负责 `stateChanged(Cancelled) → cancelled → finished`，flow 退出通知保持既有终态顺序。每个信号后都检查 Reply 存活性，槽同步删除 Reply 即停止后续通知；Reply/parent 提前销毁则撤销通知。投递不依赖已销毁的 token，不发 token 自身的 `cancelled` / `requestCompleted`，不持有 Reply 强引用或改变 borrowed ownership。middleware 与 download/resumable Job 只沿既有 `finished` 路径收尾，不另建完成管线。
+
+事件循环继续且目标仍存活是延迟通知的前提；停循环不保证送达，原 owner 清理责任不变。延迟不承诺任意父对象析构栈退出，owner 析构若主动推进 nested event loop，须先断开或失效化业务观察。此处是目标合同，不是实现验证证据；调用方边界见[迁移说明](../../user/migration-2.4.md#cancel-token-destruction)。
+
 ## 接收空闲计时
 
 `QCNetworkReceiveIdleTimeout` 只接受单调时间和连接、字节到达、接收暂停等事实，集中

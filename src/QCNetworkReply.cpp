@@ -159,6 +159,11 @@ QCNetworkReply::~QCNetworkReply()
     }
     Q_D(QCNetworkReply);
 
+    // logger 等成员析构可推进嵌套循环；此时 QPointer 尚未失效，先撤销业务通知。
+    if (d->pendingTerminalNotification) {
+        *d->pendingTerminalNotification = false;
+    }
+
     // 如果正在运行，先取消
     if (d->transferState->lifecycle.state() == ReplyState::Running
         || d->transferState->lifecycle.state() == ReplyState::Paused) {

@@ -4,12 +4,12 @@
 #include "QCNetworkCancelToken.h"
 
 #include "QCNetworkReply.h"
+#include "private/QCNetworkReplyExecution_p.h"
 
 #include <QDebug>
 #include <QHash>
 #include <QMetaObject>
 #include <QPointer>
-#include <QSignalBlocker>
 #include <QThread>
 #include <QTimer>
 
@@ -78,7 +78,7 @@ public:
         return result;
     }
 
-    /// 同步撤销析构期关联；取消 reply 时屏蔽业务信号，且不依赖 DeferredDelete。
+    /// 同步撤销关联并停止传输；存活 reply 的业务通知经 token 的 destroyed 信号排队。
     void teardownForDestruction()
     {
         if (destructionTeardownComplete) {
@@ -99,8 +99,7 @@ public:
             if (!reply) {
                 continue;
             }
-            const QSignalBlocker blocker(reply);
-            reply->cancel();
+            Internal::QCNetworkReplyExecution::cancelForTokenDestruction(reply, q_ptr);
         }
     }
 

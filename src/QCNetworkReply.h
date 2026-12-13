@@ -315,7 +315,13 @@ public:
     // ==================
 
 Q_SIGNALS:
-    /// 当 reply 进入终态时发射。
+    /**
+     * @brief 终态完成通知；每个 reply 最多发射一次。
+     *
+     * QCNetworkCancelToken 析构会先同步提交取消，再向存活 reply 延迟分发通知。
+     * reply 提前销毁或事件循环停止时不保证通知必达；任一前置信号槽销毁 reply 后
+     * 不再发射 finished()。显式 cancel() 的通知仍为同步分发。
+     */
     void finished();
     /// 当 reply 进入 Error 终态时发射。
     void errorOccurred(NetworkError errorCode);
@@ -325,7 +331,7 @@ Q_SIGNALS:
     void downloadProgress(qint64 bytesReceived, qint64 bytesTotal);
     /// 上传进度变化时发射。
     void uploadProgress(qint64 bytesSent, qint64 bytesTotal);
-    /// reply 状态发生切换时发射。
+    /// 状态切换通知；token 析构取消时延迟发射，查询状态先于通知生效。
     void stateChanged(ReplyState newState);
 
     /**
@@ -341,7 +347,7 @@ Q_SIGNALS:
      * 仅表达内部流控，不改变 ReplyState。
      */
     void uploadSendPausedChanged(bool paused);
-    /// 当请求被显式取消时发射。
+    /// 取消完成通知，在 stateChanged(Cancelled) 后、finished() 前；token 析构时延迟发射。
     void cancelled();
 
     /**

@@ -30,6 +30,8 @@ private Q_SLOTS:
     void warningsPrecedeQueuedFailure();
     void callbackCancelAndAbort_data();
     void callbackCancelAndAbort();
+    void tokenDestructionStopsTransfer_data();
+    void tokenDestructionStopsTransfer();
     void replyDestroyedInCallback();
     void retryCountsOneLogicalRequest();
     void retryKeepsProgressCallbacksEnabled();

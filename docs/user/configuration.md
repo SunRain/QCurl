@@ -143,6 +143,17 @@ auto *uploadReply = manager.post(request, body.data());
 
 当你需要在全局层面统一策略（如日志、中间件、连接池/调度器等），建议通过 `QCNetworkAccessManager` 管理与注入（入口定义见 `src/QCNetworkAccessManager.h`）。
 
+<a id="middleware-lifecycle"></a>
+### 中间件的响应与生命周期
+
+响应阶段沿用 Reply 的 `finished` 完成链，manager 在接线时发现 Reply 已完成仍按既有规则补跑。注销立即使当前注册失效，已开始请求跳过尚未执行的阶段；同地址重注册只参与新请求。
+
+2.4 的[CancelToken 析构合同](migration-2.4.md#cancel-token-destruction)采用同步停止、延迟通知：本次取消的 Reply、manager 和有效注册仍存活且事件循环继续时，由延迟的 `finished` 触发 `onResponseReceived` 收尾，不在 token 派生析构内直接调用 middleware，也不增加第二条完成管线。终态分发中若较早的信号槽同步删除 Reply，则不再发后续 `finished`；Reply/parent 提前销毁也撤销待发通知。
+
+因此响应回调不是任意销毁路径上必达的资源析构钩子。业务资源仍须有独立的 owner/RAII 清理；owner 析构主动推进 nested event loop 前须先断开或失效化相关业务观察，事件循环停止时不能等待回调兜底。此处描述已批准的候选合同，不代表运行时验证已完成。
+
+### 日志器与诊断配置
+
 日志器使用 opaque handle 注入。共享控制块与最终删除留在 QCurl 库内；manager 和已经创建的
 reply 会各自保留 handle 快照，因此替换 manager 当前 logger 不会改变既有请求的日志目标：
 
@@ -304,6 +315,17 @@ job->start();
 收到 `416` 时，只有 `Content-Range: bytes */N` 的总长等于本地长度才视为完成。
 没有可靠 validator 又要求版本一致时，可用 `overwrite=true` 和未设 Range 的请求从头下载。
 见 [QCNetworkResumableDownloadJob](../../src/QCNetworkResumableDownloadJob.h)。
+
+<a id="download-job-lifecycle"></a>
+### 下载 Job 的完成与资源恢复
+
+`QCNetworkDownloadToDeviceJob` 与 `QCNetworkResumableDownloadJob` 沿用 Reply 的 `finished` 触发正常完成处理。将 `job->reply()` 关联到 CancelToken 后，2.4 已批准的 B 合同要求 token 析构同步停止请求，存活 Job 在 Reply 的延迟 `finished` 到达后收尾；**Reply 已为 `Cancelled` 不代表 Job 已完成或输出已恢复**。在 `start()` 前连接 Job 自身的 `finished`，按该信号读取 Job 结果并安排设备与 Job 的释放。
+
+通用设备下载不承诺回滚已写入的数据；续传任务仍按既有规则清理已打开的目标、恢复本次输出，恢复成功时沿用原请求错误。token 不接管或延长 Reply、Job、manager、设备的寿命；通知前 Reply/parent 已销毁则撤销通知，既有 Reply 销毁处理与 Job/writer 析构清理仍按各自职责执行，不新增专用恢复或兼容路径。
+
+终态分发中任一信号槽同步删除 Reply 都会停止后续通知，事件循环停止也不保证 `finished` 必达；不能依赖延迟通知替代 owner 清理。owner 析构若主动推进 nested event loop，须先断开或失效化业务观察，不把延迟当作任意父析构栈已退出的保证。完整时序与验收边界见[析构取消迁移](migration-2.4.md#cancel-token-destruction)。
+
+### 缓存行为
 
 缓存通过 `setCache()` 显式注入。`OnlyCache` 在后端缺失或未命中时异步返回 `InvalidRequest`，零网络请求。
 缓存请求键包含 method、规范化 URL、正文解码方式、参与 `Vary` 的请求头和 `cachePartitionKey`。自定义缓存也必须

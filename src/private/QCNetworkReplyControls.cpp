@@ -7,6 +7,7 @@
 #include "QCNetworkError.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkReply_p.h"
+#include "private/QCNetworkReplyExecution_p.h"
 #include "private/QCNetworkReplyFlowControlExecution_p.h"
 #include "private/QCNetworkReplyProperties_p.h"
 
@@ -24,34 +25,44 @@ void QCNetworkReply::cancel()
     }
 
     Q_D(QCNetworkReply);
-    const QPointer<QCNetworkReply> observer(this);
+    d->cancel();
+}
+
+void Internal::QCNetworkReplyExecution::cancelForTokenDestruction(QCNetworkReply *reply,
+                                                                  QObject *token)
+{
+    reply->d_func()->cancel(token);
+}
+
+void QCNetworkReplyPrivate::cancel(QObject *notificationBarrier)
+{
+    Q_Q(QCNetworkReply);
+    const QPointer<QCNetworkReply> observer(q);
 
     // 如果已经取消或已完成，不需要再操作
-    if (d->transferState->lifecycle.isTerminal()) {
+    if (transferState->lifecycle.isTerminal()) {
         return;
     }
 
-    d->transferState->lifecycle.clearNativeDiagnostic();
-    if (d->transferToken != 0) {
+    transferState->lifecycle.clearNativeDiagnostic();
+    if (transferToken != 0) {
         // 回调内取消由 manager 延迟 detach；token 保留到 completion 完成所有权回收。
-        d->transferRemovalRequested = true;
-        QCCurlMultiManager::instance()->removeTransfer(d->transferToken);
+        transferRemovalRequested = true;
+        QCCurlMultiManager::instance()->removeTransfer(transferToken);
         if (!observer) {
             return;
         }
     }
     // 取消属于可观测错误语义：外部应能稳定区分“用户取消”与“空 body / 尚无数据”等情况
-    d->setError(NetworkError::OperationCancelled,
-                QCurl::errorString(NetworkError::OperationCancelled));
+    setError(NetworkError::OperationCancelled, QCurl::errorString(NetworkError::OperationCancelled));
 
-    if (property(Internal::replyproperties::kDestroying).toBool()) {
-        d->transferState->lifecycle.cancelSilently();
+    if (q->property(Internal::replyproperties::kDestroying).toBool()) {
+        transferState->lifecycle.cancelSilently();
         return;
     }
 
-    // 设置取消状态（这会发射 cancelled 信号）
-    // 注意：即使在 Idle 状态（重试延迟期间）也允许取消
-    Q_UNUSED(d->setState(ReplyState::Cancelled));
+    // Idle（重试延迟）也可取消；析构入口只延迟通知，不延迟终态提交。
+    Q_UNUSED(setState(ReplyState::Cancelled, notificationBarrier));
 }
 
 void QCNetworkReply::abortWithError(NetworkError error)

@@ -103,6 +103,8 @@ public:
     // 仅独占文件 writer 可恢复本次输出；通用消费者没有回滚合同。
     std::function<std::optional<QString>()> restoreResponseBeforeRetry;
     std::function<void()> terminalCommitObserver;
+    // 仅延迟通知分配；不持有 Reply，在派生析构入口撤销，早于 QPointer 自动失效。
+    QSharedPointer<bool> pendingTerminalNotification;
 
     // 缓存集成
 
@@ -137,8 +139,17 @@ public:
      * 集中管理状态转换，自动发射 stateChanged()、finished()、errorOccurred() 等信号。
      *
      * @param newState 新状态
+     * @param notificationBarrier 内部析构通知屏障；非空时由其 destroyed 信号排队分发。
      */
-    [[nodiscard]] Internal::SignalEmissionResult setState(ReplyState newState);
+    [[nodiscard]] Internal::SignalEmissionResult setState(ReplyState newState,
+                                                          QObject *notificationBarrier = nullptr);
+
+    /// 提交取消；析构令牌可指定通知屏障，普通显式取消保持同步。
+    void cancel(QObject *notificationBarrier = nullptr);
+
+    /// 只分发已提交状态的通知，不重复清理、缓存计账或 scheduler 完成。
+    [[nodiscard]] Internal::SignalEmissionResult publishState(
+        ReplyState newState, const Internal::ReplyFlowChange &terminalFlowChange);
 
     /**
      * @brief 设置错误信息
@@ -233,6 +244,11 @@ public:
         CURL *handle, curl_infotype type, char *data, size_t size, void *userptr);
 
 private:
+    /// 等待 token 的派生析构结束后排队；独立有效位可在 Reply 成员析构前撤销。
+    void queueStateNotification(QObject *barrier,
+                                ReplyState state,
+                                const Internal::ReplyFlowChange &flowChange);
+
     /// 指向公共接口对象的非拥有型回指。
     QCNetworkReply *q_ptr;
 };

@@ -476,7 +476,11 @@ target_link_libraries(tst_QCNetworkUnifiedPolicyMiddlewareOffline
     PRIVATE ${QCURL_QTTEST_OTHER_EXTRAS_TARGET})
 add_qcurl_test(tst_QCNetworkCookieBridge tst_QCNetworkCookieBridge.cpp) # cookie bridge（share cookie store）离线门禁
 target_compile_definitions(tst_QCNetworkCookieBridge PRIVATE QCURL_ENABLE_TEST_HOOKS)
-add_qcurl_test(tst_QCNetworkCancelToken tst_QCNetworkCancelToken.cpp) # 取消令牌测试
+add_qcurl_test(tst_QCNetworkCancelToken
+    tst_QCNetworkCancelToken.h
+    tst_QCNetworkCancelToken.cpp
+    qcnetwork_cancel_token_destruction_tests.cpp
+) # 保留一个取消令牌测试入口，析构通知按职责拆分
 add_qcurl_test(tst_QCNetworkRequestCanonicalFlowApi tst_QCNetworkRequestCanonicalFlowApi.cpp) # canonical API: request handoff/send flow 语义回归
 add_qcurl_test(tst_QCNetworkRequestPipeline tst_QCNetworkRequestPipeline.cpp) # internal D-lite: normalize/compile digest 白盒测试
 target_compile_definitions(tst_QCNetworkRequestPipeline PRIVATE QCURL_ENABLE_TEST_HOOKS)

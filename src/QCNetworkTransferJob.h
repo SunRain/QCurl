@@ -29,6 +29,9 @@ class QCNetworkTransferJobPrivate;
  * 成功时分别为 `NoError` 和空字符串，失败时错误码为权威分类。`finished()` 发出后状态固定。
  * @note QObject 借用合同：`reply()` 返回可空、non-owning 借用；reply 销毁会使借用失效并
  * 触发任务清理。job、reply 与可选 parent 必须处于同一 owner thread。
+ * @note 关联 reply 因 QCNetworkCancelToken 析构同步进入 Cancelled 后，任务仍等待其
+ * 延迟 finished() 收尾；业务应观察任务自身的 finished()，不能以 reply 终态代替任务完成。
+ * reply 提前销毁走既有销毁清理，停事件循环不保证完成通知必达。
  */
 class QCURL_EXPORT QCNetworkTransferJob : public QObject
 {
