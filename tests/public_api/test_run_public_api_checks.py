@@ -211,6 +211,133 @@ def test_scan_headers_fails_stale_allowlist(tmp_path, capsys) -> None:
     assert rc == 1
     assert "layout allowlist has stale entries" in capsys.readouterr().err
 
+
+@pytest.mark.parametrize(
+    ("holder", "move_kind", "specialization", "source_template", "violation"),
+    [
+        pytest.param(
+            "QSharedDataPointer", "defaulted", True, "", "inline-or-default",
+            id="defaulted-move-with-specialization",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "inline", True, "", "inline-or-default",
+            id="inline-move-with-specialization",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "defaulted", False, "", "inline-or-default",
+            id="defaulted-move-without-specialization",
+        ),
+        pytest.param(
+            "std::unique_ptr", "defaulted", True, "", "inline-or-default",
+            id="unique-pimpl",
+        ),
+        pytest.param(
+            "QScopedPointer", "defaulted", True, "", "inline-or-default",
+            id="scoped-pimpl",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "out-of-line", False, "{definition}", None,
+            id="real-definitions-without-specialization",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "out-of-line", True, "{definition}", None,
+            id="real-definitions-with-specialization",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "out-of-line", False, "", "missing-def",
+            id="missing-definitions",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "out-of-line", False, "// {definition}", "missing-def",
+            id="line-comment",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "out-of-line", False, "/*\n{definition}\n*/", "missing-def",
+            id="block-comment",
+        ),
+        pytest.param(
+            "QSharedDataPointer", "out-of-line", False,
+            'const char *text = "{definition}";', "missing-def",
+            id="string-literal",
+        ),
+    ],
+)
+def test_incomplete_holder_moves_require_out_of_line_definitions(
+    tmp_path, capsys, holder, move_kind, specialization, source_template, violation
+) -> None:
+    """移动必须外置，析构特化不再豁免；注释和字符串不能冒充定义。"""
+    ctor_end, assign_end = {
+        "defaulted": ("= default;", "= default;"),
+        "inline": (": d(std::move(other.d)) {}", "{ d.swap(other.d); return *this; }"),
+        "out-of-line": (";", ";"),
+    }[move_kind]
+    declaration = (
+        "QT_DECLARE_QSDP_SPECIALIZATION_DTOR_WITH_EXPORT(QCurl::ValueData, QCURL_EXPORT)"
+        if specialization
+        else ""
+    )
+    header = f"""
+{declaration}
+class QCURL_EXPORT Value {{
+public:
+    Value(const Value &other);
+    Value(Value &&other) noexcept {ctor_end}
+    ~Value();
+    Value &operator=(const Value &other);
+    Value &operator=(Value &&other) noexcept {assign_end}
+    void swap(Value &other) noexcept;
+    friend bool operator==(const Value &lhs, const Value &rhs) {{ return lhs.comparesEqual(rhs); }}
+    friend bool operator!=(const Value &lhs, const Value &rhs) {{ return !(lhs == rhs); }}
+    template<typename T> static Value from(const T &value) {{ return value.toValue(); }}
+private:
+    bool comparesEqual(const Value &other) const;
+    {holder}<ValueData> d;
+}};
+Q_DECLARE_SHARED_NS_EXT(QCurl, Value)
+"""
+    definition = "QT_DEFINE_QSDP_SPECIALIZATION_DTOR(QCurl::ValueData)" if specialization else ""
+    move_definitions = "\n".join(
+        source_template.format(definition=member)
+        for member in (
+            "Value::Value(Value &&other) noexcept = default;",
+            "Value &Value::operator=(Value &&other) noexcept = default;",
+        )
+    )
+    source = f"""
+{definition}
+{move_definitions}
+Value::~Value() = default;
+Value::Value(const Value &other) = default;
+Value &Value::operator=(const Value &other) = default;
+void Value::swap(Value &other) noexcept {{ d.swap(other.d); }}
+"""
+    source_root = tmp_path / "src"
+    source_root.mkdir()
+    (source_root / "Value.h").write_text(header, encoding="utf-8")
+    (source_root / "Value.cpp").write_text(source, encoding="utf-8")
+    manifest = tmp_path / "manifest.txt"
+    manifest.write_text("Value.h\n", encoding="utf-8")
+
+    rc = public_api.scan_headers(
+        Namespace(
+            source_root=source_root,
+            manifest=manifest,
+            layout_allowlist=tmp_path / "unused-allowlist.txt",
+        )
+    )
+    captured = capsys.readouterr()
+    assert rc == (1 if violation else 0), captured.err
+    expected = (
+        {
+            f"out-of-line:{violation}:Value.h:Value:{member}"
+            for member in ("move_ctor", "move_assign")
+        }
+        if violation
+        else set()
+    )
+    assert set(re.findall(r"\[([^\]]+)\]", captured.err)) == expected
+
+
 def test_scan_headers_rejects_qtnetwork_cookie_in_core_header(tmp_path, capsys) -> None:
     source_root = tmp_path / "src"
     source_root.mkdir()

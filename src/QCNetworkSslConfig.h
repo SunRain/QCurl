@@ -62,10 +62,15 @@ class QCURL_EXPORT QCNetworkSslConfig
 public:
     QCNetworkSslConfig();
     QCNetworkSslConfig(const QCNetworkSslConfig &other);
-    QCNetworkSslConfig(QCNetworkSslConfig &&other);
+    /// 移动共享状态；源对象可析构或重新赋值。
+    QCNetworkSslConfig(QCNetworkSslConfig &&other) noexcept;
     ~QCNetworkSslConfig();
     QCNetworkSslConfig &operator=(const QCNetworkSslConfig &other);
-    QCNetworkSslConfig &operator=(QCNetworkSslConfig &&other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
+    QCNetworkSslConfig &operator=(QCNetworkSslConfig &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkSslConfig &other) noexcept;
 
     /**
      * @brief 是否验证对等证书
@@ -189,5 +194,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkSslConfig)
 
 #endif // QCNETWORKSSLCONFIG_H

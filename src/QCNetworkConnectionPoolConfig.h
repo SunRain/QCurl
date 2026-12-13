@@ -25,11 +25,16 @@ class QCURL_EXPORT QCNetworkConnectionPoolConfig
 public:
     QCNetworkConnectionPoolConfig();
     QCNetworkConnectionPoolConfig(const QCNetworkConnectionPoolConfig &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCNetworkConnectionPoolConfig(QCNetworkConnectionPoolConfig &&other) noexcept;
     ~QCNetworkConnectionPoolConfig();
 
     QCNetworkConnectionPoolConfig &operator=(const QCNetworkConnectionPoolConfig &other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
     QCNetworkConnectionPoolConfig &operator=(QCNetworkConnectionPoolConfig &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkConnectionPoolConfig &other) noexcept;
 
     /// 每个传输 CURLM 的原生连接上限；空值恢复 0（不限），线程合计可超过该值。
     [[nodiscard]] std::optional<long> multiMaxTotalConnections() const;
@@ -104,5 +109,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkConnectionPoolConfig)
 
 #endif // QCNETWORKCONNECTIONPOOLCONFIG_H

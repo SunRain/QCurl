@@ -41,6 +41,11 @@ QCCookieOperationResult &QCCookieOperationResult::operator=(
 QCCookieOperationResult &QCCookieOperationResult::operator=(
     QCCookieOperationResult &&other) noexcept = default;
 
+void QCCookieOperationResult::swap(QCCookieOperationResult &other) noexcept
+{
+    d.swap(other.d);
+}
+
 QCCookieOperationResult QCCookieOperationResult::success()
 {
     QCCookieOperationResult result;
@@ -109,6 +114,11 @@ QCCookieExportResult &QCCookieExportResult::operator=(const QCCookieExportResult
 
 QCCookieExportResult &QCCookieExportResult::operator=(
     QCCookieExportResult &&other) noexcept = default;
+
+void QCCookieExportResult::swap(QCCookieExportResult &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCCookieExportResult QCCookieExportResult::success(const QList<QCCookie> &cookies)
 {

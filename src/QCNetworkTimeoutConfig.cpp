@@ -21,14 +21,20 @@ QCNetworkTimeoutConfig::QCNetworkTimeoutConfig()
 
 QCNetworkTimeoutConfig::QCNetworkTimeoutConfig(const QCNetworkTimeoutConfig &other) = default;
 
-QCNetworkTimeoutConfig::QCNetworkTimeoutConfig(QCNetworkTimeoutConfig &&other) = default;
+QCNetworkTimeoutConfig::QCNetworkTimeoutConfig(QCNetworkTimeoutConfig &&other) noexcept = default;
 
 QCNetworkTimeoutConfig::~QCNetworkTimeoutConfig() = default;
 
 QCNetworkTimeoutConfig &QCNetworkTimeoutConfig::operator=(
     const QCNetworkTimeoutConfig &other) = default;
 
-QCNetworkTimeoutConfig &QCNetworkTimeoutConfig::operator=(QCNetworkTimeoutConfig &&other) = default;
+QCNetworkTimeoutConfig &QCNetworkTimeoutConfig::operator=(
+    QCNetworkTimeoutConfig &&other) noexcept = default;
+
+void QCNetworkTimeoutConfig::swap(QCNetworkTimeoutConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 std::optional<std::chrono::milliseconds> QCNetworkTimeoutConfig::connectTimeout() const
 {

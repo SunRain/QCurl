@@ -42,6 +42,11 @@ QCNetworkCapturedRequest &QCNetworkCapturedRequest::operator=(
 QCNetworkCapturedRequest &QCNetworkCapturedRequest::operator=(
     QCNetworkCapturedRequest &&other) noexcept = default;
 
+void QCNetworkCapturedRequest::swap(QCNetworkCapturedRequest &other) noexcept
+{
+    d.swap(other.d);
+}
+
 QUrl QCNetworkCapturedRequest::url() const
 {
     return d->url;

@@ -39,9 +39,17 @@ public:
     QCNetworkRequest();
     explicit QCNetworkRequest(const QUrl &url);
     QCNetworkRequest(const QCNetworkRequest &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
+    QCNetworkRequest(QCNetworkRequest &&other) noexcept;
     ~QCNetworkRequest();
 
     QCNetworkRequest &operator=(const QCNetworkRequest &other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
+    QCNetworkRequest &operator=(QCNetworkRequest &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkRequest &other) noexcept;
+
     /// 比较请求身份字段；header 名忽略大小写，值保持大小写敏感，执行配置族不参与判定。
     friend bool operator==(const QCNetworkRequest &lhs, const QCNetworkRequest &rhs)
     {
@@ -290,4 +298,7 @@ private:
 QCURL_EXPORT QDebug operator<<(QDebug dbg, const QCNetworkRequest &req);
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkRequest)
+
 #endif // QCNETWORKREQUEST_H

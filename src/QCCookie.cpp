@@ -20,8 +20,7 @@ public:
 
 QCCookie::QCCookie()
     : d(new QCCookieData)
-{
-}
+{}
 
 QCCookie::QCCookie(const QByteArray &name, const QByteArray &value)
     : d(new QCCookieData)
@@ -39,6 +38,11 @@ QCCookie::~QCCookie() = default;
 QCCookie &QCCookie::operator=(const QCCookie &other) = default;
 
 QCCookie &QCCookie::operator=(QCCookie &&other) noexcept = default;
+
+void QCCookie::swap(QCCookie &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QByteArray QCCookie::name() const
 {
@@ -95,7 +99,7 @@ bool QCCookie::isSecure() const noexcept
     return d->secure;
 }
 
-void QCCookie::setSecure(bool secure) noexcept
+void QCCookie::setSecure(bool secure)
 {
     d->secure = secure;
 }
@@ -105,7 +109,7 @@ bool QCCookie::isHttpOnly() const noexcept
     return d->httpOnly;
 }
 
-void QCCookie::setHttpOnly(bool httpOnly) noexcept
+void QCCookie::setHttpOnly(bool httpOnly)
 {
     d->httpOnly = httpOnly;
 }
@@ -115,7 +119,7 @@ bool QCCookie::isHostOnly() const noexcept
     return d->hostOnly;
 }
 
-void QCCookie::setHostOnly(bool hostOnly) noexcept
+void QCCookie::setHostOnly(bool hostOnly)
 {
     d->hostOnly = hostOnly;
 }

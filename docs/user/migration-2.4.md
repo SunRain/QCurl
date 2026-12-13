@@ -89,6 +89,32 @@ request.setAcceptedEncodings({QString(QCurl::contentencoding::kGzip),
 
 依赖 `const QByteArray &` / `const QString &` 的函数、字符串拼接、容器元素、模板参数、`auto` 推导和函数指针须检查类型。不要把 view 当成可修改缓冲或传递给要求 owning 对象的异步接口。这些常量借用静态字符串，生命周期贯穿程序；**应用自行创建的 view 不因此获得同样寿命**。
 
+<a id="shared-values"></a>
+## 6. 隐式共享、`noexcept`、move 与 swap
+
+2.4 为公共非模板隐式共享值类型提供库内定义的 `noexcept` move 构造/赋值和成员 `swap(T &) noexcept`，含此前缺少移动语义的 `QCNetworkRequest`；公共头只保留这些操作的声明。移动和交换转移共享状态，不执行 COW detach、不分配新 Data；移动赋值仍可能释放目标旧状态，既有释放顺序和自移动行为不变。
+
+`Q_DECLARE_SHARED_NS_EXT`、元类型声明和 Qt 可重定位属性保留，ADL swap 在头内转发到库内成员 swap，纯比较薄转发也可保留。依赖下游 `T` 的开放模板继续保留最小必要定义。Qt 容器可据声明识别 relocatable 值类型，按字节重定位时可能绕过 move；调用方不需要自行添加重复的类型 traits。
+
+从此前使用头内 move／成员 swap 的版本升级时，必须完整重编译、重新链接消费者，不能只替换共享库来更新旧调用方内联的实现。Blocking Extras 的实现仍在 Core，TestSupport 仍为静态组件；静态消费者也须重新链接。
+
+可能触发 detach 的公开 setter 不再带 `noexcept`，包括 Cookie、Blocking options/result、缓存值、DiagResult、WebSocket options/pool config/stats 的相关 setter。旧文档中“这些 setter 的分配失败必然经 `noexcept` 终止”的说明不再是合同。下游不得继续把这些写操作当成无分配路径，也不能把去掉 `noexcept` 理解为新增了内存耗尽恢复机制。自有包装函数或成员函数指针若写死 `noexcept`，应同步调整。
+
+`QCWebSocketCommandResult` 同样改为独立 Data／`QSharedDataPointer` 布局，必须重建全部消费者，
+不能将旧直接字段布局的二进制与新库混用。正常构造立即分配 Data，copy 共享结果，move／swap
+不分离数据；它仍只表达同步命令接纳，不代表网络交付。`accepted(qint64) noexcept` 保留原签名，
+创建独立结果时可能分配，异常逸出该工厂将终止；这既不承诺无分配，也不承诺内存耗尽可恢复，
+与可能 detach 的 setter 是不同合同。
+
+移后对象的最小保证为可析构、可重新赋值；**不承诺所有值类型的移后 getter 都可使用**。以下四个缓存值额外支持移后访问：
+
+- `QCNetworkCacheMetadata`
+- `QCNetworkCacheRequestKey`
+- `QCNetworkCacheLookupResult`
+- `QCNetworkCacheClearResult`
+
+这四类移后 getter 返回默认值，setter 按需重建默认 Data 后写入；并非保留移前内容。共享数据仍是不完整私有类型。相关操作全部外置后，不再一概要求 QSharedDataPointer 析构特化；只有其他 inline 路径仍存在完整类型依赖时，才保留成对的公开析构特化声明和库内定义。安装 consumer 继续只使用公共头，不得包含私有 Data 头或链接 `Qt6::CorePrivate`。
+
 ## 7. 默认实参和比较运算符
 
 导出接口中的 `QUrl()`、`QString()`、`QByteArray()`、`HeaderList{}`、`QCBlockingRequestOptions{}` 等非平凡默认实参改为 out-of-line 重载，在库内构造默认值。普通省略参数调用仍保留其用途，但导出符号及重载集合改变，必须重建消费者。

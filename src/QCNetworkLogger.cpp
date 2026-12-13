@@ -81,6 +81,11 @@ NetworkLogEntry &NetworkLogEntry::operator=(const NetworkLogEntry &other) = defa
 
 NetworkLogEntry &NetworkLogEntry::operator=(NetworkLogEntry &&other) noexcept = default;
 
+void NetworkLogEntry::swap(NetworkLogEntry &other) noexcept
+{
+    d.swap(other.d);
+}
+
 NetworkLogLevel NetworkLogEntry::level() const
 {
     return d->level;
@@ -134,6 +139,11 @@ QCNetworkLogResult::~QCNetworkLogResult() = default;
 QCNetworkLogResult &QCNetworkLogResult::operator=(const QCNetworkLogResult &other) = default;
 
 QCNetworkLogResult &QCNetworkLogResult::operator=(QCNetworkLogResult &&other) noexcept = default;
+
+void QCNetworkLogResult::swap(QCNetworkLogResult &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCNetworkLogResult QCNetworkLogResult::fromStatus(Status status, const QString &error)
 {

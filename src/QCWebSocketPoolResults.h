@@ -45,10 +45,15 @@ public:
 
     QCWebSocketAcquireResult();
     QCWebSocketAcquireResult(const QCWebSocketAcquireResult &other);
+    /// 移动完成结果；源对象可析构或重新赋值。
     QCWebSocketAcquireResult(QCWebSocketAcquireResult &&other) noexcept;
     ~QCWebSocketAcquireResult();
     QCWebSocketAcquireResult &operator=(const QCWebSocketAcquireResult &other);
+    /// 移动赋值完成结果；源对象可析构或重新赋值。
     QCWebSocketAcquireResult &operator=(QCWebSocketAcquireResult &&other) noexcept;
+
+    /// 交换完成结果，不分离或分配数据。
+    void swap(QCWebSocketAcquireResult &other) noexcept;
 
     /**
      * @brief 创建成功结果。
@@ -97,10 +102,15 @@ public:
 
     QCWebSocketPreWarmResult();
     QCWebSocketPreWarmResult(const QCWebSocketPreWarmResult &other);
+    /// 移动预热结果；源对象可析构或重新赋值。
     QCWebSocketPreWarmResult(QCWebSocketPreWarmResult &&other) noexcept;
     ~QCWebSocketPreWarmResult();
     QCWebSocketPreWarmResult &operator=(const QCWebSocketPreWarmResult &other);
+    /// 移动赋值预热结果；源对象可析构或重新赋值。
     QCWebSocketPreWarmResult &operator=(QCWebSocketPreWarmResult &&other) noexcept;
+
+    /// 交换预热结果，不分离或分配数据。
+    void swap(QCWebSocketPreWarmResult &other) noexcept;
 
     static QCWebSocketPreWarmResult success(int requested, int warmed);
     /// 创建预热失败结果，保留请求数与已完成数；error 仅用于诊断。
@@ -121,6 +131,9 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCWebSocketAcquireResult)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCWebSocketPreWarmResult)
 
 #endif // QCURL_WEBSOCKET_SUPPORT
 #endif // QCWEBSOCKETPOOLRESULTS_H

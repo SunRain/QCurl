@@ -67,33 +67,47 @@ QCNetworkCacheRequestKey &QCNetworkCacheRequestKey::operator=(
 QCNetworkCacheRequestKey &QCNetworkCacheRequestKey::operator=(
     QCNetworkCacheRequestKey &&other) noexcept = default;
 
+void QCNetworkCacheRequestKey::swap(QCNetworkCacheRequestKey &other) noexcept
+{
+    d.swap(other.d);
+}
+
 HttpMethod QCNetworkCacheRequestKey::method() const noexcept
 {
-    return d->method;
+    return d ? d->method : HttpMethod::Get;
 }
 
 void QCNetworkCacheRequestKey::setMethod(HttpMethod method)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     d->method = method;
 }
 
 QUrl QCNetworkCacheRequestKey::normalizedUrl() const
 {
-    return d->normalizedUrl;
+    return d ? d->normalizedUrl : QUrl();
 }
 
 void QCNetworkCacheRequestKey::setUrl(const QUrl &url)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     d->normalizedUrl = normalizedCacheUrl(url);
 }
 
 QMap<QByteArray, QByteArray> QCNetworkCacheRequestKey::requestHeaders() const
 {
-    return d->requestHeaders;
+    return d ? d->requestHeaders : QMap<QByteArray, QByteArray>();
 }
 
 void QCNetworkCacheRequestKey::setRequestHeaders(const QMap<QByteArray, QByteArray> &headers)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     d->requestHeaders.clear();
     for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
         setRequestHeader(it.key(), it.value());
@@ -102,6 +116,9 @@ void QCNetworkCacheRequestKey::setRequestHeaders(const QMap<QByteArray, QByteArr
 
 void QCNetworkCacheRequestKey::setRequestHeader(const QByteArray &name, const QByteArray &value)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     const QByteArray normalizedName = normalizedHeaderName(name);
     if (normalizedName.isEmpty()) {
         return;
@@ -112,11 +129,14 @@ void QCNetworkCacheRequestKey::setRequestHeader(const QByteArray &name, const QB
 
 QByteArray QCNetworkCacheRequestKey::requestHeader(const QByteArray &name) const
 {
-    return d->requestHeaders.value(normalizedHeaderName(name));
+    return d ? d->requestHeaders.value(normalizedHeaderName(name)) : QByteArray();
 }
 
 void QCNetworkCacheRequestKey::markRequestHeaderUnavailable(const QByteArray &name)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     const QByteArray normalizedName = normalizedHeaderName(name);
     if (normalizedName.isEmpty()) {
         return;
@@ -127,36 +147,45 @@ void QCNetworkCacheRequestKey::markRequestHeaderUnavailable(const QByteArray &na
 
 bool QCNetworkCacheRequestKey::isRequestHeaderAvailable(const QByteArray &name) const
 {
-    return !d->unavailableRequestHeaders.contains(normalizedHeaderName(name));
+    return !d || !d->unavailableRequestHeaders.contains(normalizedHeaderName(name));
 }
 
 QByteArray QCNetworkCacheRequestKey::cachePartitionKey() const
 {
-    return d->cachePartitionKey;
+    return d ? d->cachePartitionKey : QByteArray();
 }
 
 void QCNetworkCacheRequestKey::setCachePartitionKey(const QByteArray &partitionKey)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     d->cachePartitionKey = partitionKey;
 }
 
 bool QCNetworkCacheRequestKey::responseBodyDecodingEnabled() const noexcept
 {
-    return d->responseBodyDecodingEnabled;
+    return d ? d->responseBodyDecodingEnabled : false;
 }
 
 void QCNetworkCacheRequestKey::setResponseBodyDecodingEnabled(bool enabled)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     d->responseBodyDecodingEnabled = enabled;
 }
 
 bool QCNetworkCacheRequestKey::hasAuthenticationContext() const noexcept
 {
-    return d->authenticationContext;
+    return d ? d->authenticationContext : false;
 }
 
-void QCNetworkCacheRequestKey::setAuthenticationContext(bool authenticated) noexcept
+void QCNetworkCacheRequestKey::setAuthenticationContext(bool authenticated)
 {
+    if (!d) {
+        d = new QCNetworkCacheRequestKeyData;
+    }
     d->authenticationContext = authenticated;
 }
 

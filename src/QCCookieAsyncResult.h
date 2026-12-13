@@ -39,11 +39,16 @@ class QCURL_EXPORT QCCookieOperationResult
 public:
     QCCookieOperationResult();
     QCCookieOperationResult(const QCCookieOperationResult &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCCookieOperationResult(QCCookieOperationResult &&other) noexcept;
     ~QCCookieOperationResult();
 
     QCCookieOperationResult &operator=(const QCCookieOperationResult &other);
+    /// 移动共享状态并释放原值，支持自移动赋值。
     QCCookieOperationResult &operator=(QCCookieOperationResult &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCCookieOperationResult &other) noexcept;
 
     [[nodiscard]] static QCCookieOperationResult success();
     /// 创建带稳定分类、无业务策略码的失败结果。
@@ -77,11 +82,16 @@ class QCURL_EXPORT QCCookieExportResult
 public:
     QCCookieExportResult();
     QCCookieExportResult(const QCCookieExportResult &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCCookieExportResult(QCCookieExportResult &&other) noexcept;
     ~QCCookieExportResult();
 
     QCCookieExportResult &operator=(const QCCookieExportResult &other);
+    /// 移动共享状态并释放原值，支持自移动赋值。
     QCCookieExportResult &operator=(QCCookieExportResult &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCCookieExportResult &other) noexcept;
 
     [[nodiscard]] static QCCookieExportResult success(const QList<QCCookie> &cookies);
     /// 创建带稳定分类、无业务策略码的导出失败结果。
@@ -107,6 +117,8 @@ private:
 } // namespace QCurl
 
 Q_DECLARE_METATYPE(QCurl::QCCookieAsyncError)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCCookieOperationResult)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCCookieExportResult)
 Q_DECLARE_METATYPE(QCurl::QCCookieOperationResult)
 Q_DECLARE_METATYPE(QCurl::QCCookieExportResult)
 

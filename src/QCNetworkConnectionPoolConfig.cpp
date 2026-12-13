@@ -65,6 +65,11 @@ QCNetworkConnectionPoolConfig &QCNetworkConnectionPoolConfig::operator=(
 QCNetworkConnectionPoolConfig &QCNetworkConnectionPoolConfig::operator=(
     QCNetworkConnectionPoolConfig &&other) noexcept = default;
 
+void QCNetworkConnectionPoolConfig::swap(QCNetworkConnectionPoolConfig &other) noexcept
+{
+    d.swap(other.d);
+}
+
 std::optional<long> QCNetworkConnectionPoolConfig::multiMaxTotalConnections() const
 {
     return d->multiMaxTotalConnections;

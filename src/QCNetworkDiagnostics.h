@@ -30,8 +30,6 @@ class QCNetworkDiagnosticsOptionsData;
  * 该类型使用 accessor-only shared-data 形式保持 ABI 友好。
  * `details()` 只承载当前实现的诊断线索，不承诺稳定 schema。
  *
- * @note setSuccess() 和 setDurationMs() 修改共享副本时可能分配内存。
- * 启用异常时，分配异常逸出这些 noexcept 函数将调用 std::terminate。
  * @note 错误生命周期：完成后的 Future 结果是权威快照；成功结果的 `errorString()` 为空，
  * 失败结果的文本有效。Future 完成后 operation 不再修改该结果，调用方也不应构造矛盾状态。
  */
@@ -40,15 +38,21 @@ class QCURL_OTHER_EXTRAS_EXPORT DiagResult
 public:
     DiagResult();
     DiagResult(const DiagResult &other);
+    /// 移动诊断快照；源对象可析构或重新赋值。
     DiagResult(DiagResult &&other) noexcept;
     ~DiagResult();
 
     DiagResult &operator=(const DiagResult &other);
+    /// 移动赋值诊断快照；源对象可析构或重新赋值，自移动保持原值。
     DiagResult &operator=(DiagResult &&other) noexcept;
+
+    /// 交换诊断快照，不分离或分配共享数据。
+    void swap(DiagResult &other) noexcept;
 
     /// 返回诊断是否成功。
     [[nodiscard]] bool success() const noexcept;
-    void setSuccess(bool success) noexcept;
+    /// 设置诊断是否成功；写入共享副本时按需分离。
+    void setSuccess(bool success);
 
     /// 返回诊断摘要。
     [[nodiscard]] QString summary() const;
@@ -61,7 +65,8 @@ public:
 
     /// 返回诊断耗时，单位为毫秒。
     [[nodiscard]] qint64 durationMs() const noexcept;
-    void setDurationMs(qint64 durationMs) noexcept;
+    /// 设置诊断耗时，单位为毫秒；写入共享副本时按需分离。
+    void setDurationMs(qint64 durationMs);
 
     /// 返回诊断时间戳。
     [[nodiscard]] QDateTime timestamp() const;
@@ -90,11 +95,16 @@ class QCURL_OTHER_EXTRAS_EXPORT QCNetworkDiagnosticsOptions
 public:
     QCNetworkDiagnosticsOptions();
     QCNetworkDiagnosticsOptions(const QCNetworkDiagnosticsOptions &other);
+    /// 移动诊断配置；源对象可析构或重新赋值。
     QCNetworkDiagnosticsOptions(QCNetworkDiagnosticsOptions &&other) noexcept;
     ~QCNetworkDiagnosticsOptions();
 
     QCNetworkDiagnosticsOptions &operator=(const QCNetworkDiagnosticsOptions &other);
+    /// 移动赋值诊断配置；源对象可析构或重新赋值，自移动保持原值。
     QCNetworkDiagnosticsOptions &operator=(QCNetworkDiagnosticsOptions &&other) noexcept;
+
+    /// 交换诊断配置，不分离或分配共享数据。
+    void swap(QCNetworkDiagnosticsOptions &other) noexcept;
 
     [[nodiscard]] std::chrono::milliseconds timeout() const noexcept;
     [[nodiscard]] bool setTimeout(std::chrono::milliseconds timeout, QString *error = nullptr);
@@ -262,5 +272,8 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, DiagResult)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkDiagnosticsOptions)
 
 #endif // QCNETWORKDIAGNOSTICS_H

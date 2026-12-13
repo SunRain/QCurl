@@ -303,6 +303,11 @@ SHARED_DATA_AUTHORIZATIONS = (
     *_entries(
         "shared_data", "src/QCNetworkTransferConfig.cpp", "QCNetworkTransferConfigData"
     ),
+    *_entries(
+        "shared_data",
+        "src/QCWebSocketCommandResult.cpp",
+        "QCWebSocketCommandResultData",
+    ),
     *_entries("shared_data", "src/QCWebSocketOptions.cpp", "QCWebSocketOptionsData"),
     *_entries(
         "shared_data",

@@ -27,8 +27,6 @@ class QCBlockingNetworkResultData;
  * 该类型只表达一次阻塞请求的最终快照：状态码、响应体、响应头和错误。
  * 它不持有 live manager、reply 或事件驱动对象。
  *
- * @note setDiagnosticCurlCode() 修改共享副本时可能分配内存。
- * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
  * @note 错误生命周期：结果构造后不再变化。成功时 `error()` 为 `NoError` 且
  * `errorMessage()` 为空；失败时错误枚举是权威分类，文本仅用于诊断，HTTP 状态码可为零。
  */
@@ -39,11 +37,16 @@ public:
 
     QCBlockingNetworkResult();
     QCBlockingNetworkResult(const QCBlockingNetworkResult &other);
+    /// 转移共享状态；源对象可析构或重新赋值。
     QCBlockingNetworkResult(QCBlockingNetworkResult &&other) noexcept;
     ~QCBlockingNetworkResult();
 
     QCBlockingNetworkResult &operator=(const QCBlockingNetworkResult &other);
+    /// 转移共享状态并释放原值，支持自移动赋值。
     QCBlockingNetworkResult &operator=(QCBlockingNetworkResult &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCBlockingNetworkResult &other) noexcept;
 
     [[nodiscard]] static QCBlockingNetworkResult success(int statusCode,
                                                          const QByteArray &body,
@@ -75,7 +78,7 @@ public:
      */
     [[nodiscard]] int diagnosticCurlCode() const noexcept;
     /// 设置诊断用的实际传输返回码，不改变高层错误分类或 HTTP 状态。
-    void setDiagnosticCurlCode(int code) noexcept;
+    void setDiagnosticCurlCode(int code);
     [[nodiscard]] int statusCode() const noexcept;
     [[nodiscard]] QByteArray body() const;
     /// 返回最终响应段的 canonical 响应头列表，保留该段的重复 header 和接收顺序。
@@ -91,5 +94,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCBlockingNetworkResult)
 
 #endif // QCBLOCKINGNETWORKRESULT_H

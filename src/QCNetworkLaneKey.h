@@ -31,11 +31,16 @@ class QCURL_EXPORT QCNetworkLaneKey
 public:
     QCNetworkLaneKey();
     QCNetworkLaneKey(const QCNetworkLaneKey &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCNetworkLaneKey(QCNetworkLaneKey &&other) noexcept;
     ~QCNetworkLaneKey();
 
     QCNetworkLaneKey &operator=(const QCNetworkLaneKey &other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
     QCNetworkLaneKey &operator=(QCNetworkLaneKey &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkLaneKey &other) noexcept;
 
     [[nodiscard]] QString name() const;
     [[nodiscard]] bool isValid() const;
@@ -77,6 +82,8 @@ private:
 QCURL_EXPORT QDebug operator<<(QDebug dbg, const QCNetworkLaneKey &lane);
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkLaneKey)
 
 Q_DECLARE_METATYPE(QCurl::QCNetworkLaneKey)
 

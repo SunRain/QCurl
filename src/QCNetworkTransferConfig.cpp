@@ -52,15 +52,20 @@ QCNetworkTransferConfig::QCNetworkTransferConfig()
 
 QCNetworkTransferConfig::QCNetworkTransferConfig(const QCNetworkTransferConfig &other) = default;
 
-QCNetworkTransferConfig::QCNetworkTransferConfig(QCNetworkTransferConfig &&other) = default;
+QCNetworkTransferConfig::QCNetworkTransferConfig(QCNetworkTransferConfig &&other) noexcept = default;
 
 QCNetworkTransferConfig::~QCNetworkTransferConfig() = default;
 
-QCNetworkTransferConfig &QCNetworkTransferConfig::operator=(const QCNetworkTransferConfig &other)
-    = default;
+QCNetworkTransferConfig &QCNetworkTransferConfig::operator=(
+    const QCNetworkTransferConfig &other) = default;
 
-QCNetworkTransferConfig &QCNetworkTransferConfig::operator=(QCNetworkTransferConfig &&other)
-    = default;
+QCNetworkTransferConfig &QCNetworkTransferConfig::operator=(
+    QCNetworkTransferConfig &&other) noexcept = default;
+
+void QCNetworkTransferConfig::swap(QCNetworkTransferConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 bool QCNetworkTransferConfig::autoDecompressionEnabled() const
 {

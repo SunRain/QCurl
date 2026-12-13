@@ -20,20 +20,24 @@ public:
 
 QCNetworkHttpAuthConfig::QCNetworkHttpAuthConfig()
     : d(new QCNetworkHttpAuthConfigData)
-{
-}
+{}
 
 QCNetworkHttpAuthConfig::QCNetworkHttpAuthConfig(const QCNetworkHttpAuthConfig &other) = default;
 
-QCNetworkHttpAuthConfig::QCNetworkHttpAuthConfig(QCNetworkHttpAuthConfig &&other) = default;
+QCNetworkHttpAuthConfig::QCNetworkHttpAuthConfig(QCNetworkHttpAuthConfig &&other) noexcept = default;
 
 QCNetworkHttpAuthConfig::~QCNetworkHttpAuthConfig() = default;
 
-QCNetworkHttpAuthConfig &QCNetworkHttpAuthConfig::operator=(const QCNetworkHttpAuthConfig &other)
-    = default;
+QCNetworkHttpAuthConfig &QCNetworkHttpAuthConfig::operator=(
+    const QCNetworkHttpAuthConfig &other) = default;
 
-QCNetworkHttpAuthConfig &QCNetworkHttpAuthConfig::operator=(QCNetworkHttpAuthConfig &&other)
-    = default;
+QCNetworkHttpAuthConfig &QCNetworkHttpAuthConfig::operator=(
+    QCNetworkHttpAuthConfig &&other) noexcept = default;
+
+void QCNetworkHttpAuthConfig::swap(QCNetworkHttpAuthConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QString QCNetworkHttpAuthConfig::userName() const
 {
@@ -84,6 +88,5 @@ void QCNetworkHttpAuthConfig::setWarnIfBasicOverHttp(bool enabled)
 {
     d->warnIfBasicOverHttp = enabled;
 }
-
 
 } // namespace QCurl

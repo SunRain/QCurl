@@ -23,7 +23,7 @@
 #include <optional>
 
 namespace QCurl {
-
+class QCNetworkCapturedRequestData;
 enum class HttpMethod;
 
 namespace Internal {
@@ -31,7 +31,6 @@ struct QCNetworkMockData;
 class QCNetworkMockHandlerAccess;
 } // namespace Internal
 
-class QCNetworkCapturedRequestData;
 class QCNetworkMockHandlerPrivate;
 
 /**
@@ -50,6 +49,9 @@ public:
 
     QCNetworkCapturedRequest &operator=(const QCNetworkCapturedRequest &other);
     QCNetworkCapturedRequest &operator=(QCNetworkCapturedRequest &&other) noexcept;
+
+    /// 交换共享值，不分配或复制数据。
+    void swap(QCNetworkCapturedRequest &other) noexcept;
 
     [[nodiscard]] QUrl url() const;
     void setUrl(const QUrl &url);
@@ -285,5 +287,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkCapturedRequest)
 
 #endif // QCNETWORKMOCKHANDLER_H

@@ -39,6 +39,11 @@ QCNetworkSchedulerStatistics &QCNetworkSchedulerStatistics::operator=(
 QCNetworkSchedulerStatistics &QCNetworkSchedulerStatistics::operator=(
     QCNetworkSchedulerStatistics &&other) noexcept = default;
 
+void QCNetworkSchedulerStatistics::swap(QCNetworkSchedulerStatistics &other) noexcept
+{
+    d.swap(other.d);
+}
+
 int QCNetworkSchedulerStatistics::pendingRequests() const
 {
     return d->pendingRequests;
@@ -133,6 +138,11 @@ QCNetworkSchedulerPolicy::LaneConfig &QCNetworkSchedulerPolicy::LaneConfig::oper
 
 QCNetworkSchedulerPolicy::LaneConfig &QCNetworkSchedulerPolicy::LaneConfig::operator=(
     LaneConfig &&other) noexcept = default;
+
+void QCNetworkSchedulerPolicy::LaneConfig::swap(LaneConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 int QCNetworkSchedulerPolicy::LaneConfig::weight() const
 {
@@ -229,6 +239,11 @@ QCNetworkSchedulerPolicy &QCNetworkSchedulerPolicy::operator=(
 
 QCNetworkSchedulerPolicy &QCNetworkSchedulerPolicy::operator=(
     QCNetworkSchedulerPolicy &&other) noexcept = default;
+
+void QCNetworkSchedulerPolicy::swap(QCNetworkSchedulerPolicy &other) noexcept
+{
+    d.swap(other.d);
+}
 
 bool comparesEqual(const QCNetworkSchedulerPolicy &left, const QCNetworkSchedulerPolicy &right)
 {

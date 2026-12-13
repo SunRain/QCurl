@@ -32,20 +32,22 @@ class QCNetworkSslConfig;
  * @brief WebSocket 连接配置值类型。
  *
  * 统一承载连接超时、TLS、重连、缓冲上限和自动 Pong 配置。
- *
- * @note setAutoPongEnabled() 修改共享副本时可能分配内存。
- * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
  */
 class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketOptions
 {
 public:
     QCWebSocketOptions();
     QCWebSocketOptions(const QCWebSocketOptions &other);
+    /// 移动共享配置；源对象可析构或重新赋值。
     QCWebSocketOptions(QCWebSocketOptions &&other) noexcept;
     ~QCWebSocketOptions();
 
     QCWebSocketOptions &operator=(const QCWebSocketOptions &other);
+    /// 移动赋值共享配置；源对象可析构或重新赋值。
     QCWebSocketOptions &operator=(QCWebSocketOptions &&other) noexcept;
+
+    /// 交换共享配置，不分离或分配数据。
+    void swap(QCWebSocketOptions &other) noexcept;
 
     [[nodiscard]] std::chrono::milliseconds connectTimeout() const noexcept;
     [[nodiscard]] bool setConnectTimeout(std::chrono::milliseconds timeout,
@@ -58,7 +60,7 @@ public:
     void setReconnectPolicy(const QCWebSocketReconnectPolicy &policy);
 
     [[nodiscard]] bool autoPongEnabled() const noexcept;
-    void setAutoPongEnabled(bool enabled) noexcept;
+    void setAutoPongEnabled(bool enabled);
 
     [[nodiscard]] qint64 maxFrameBytes() const noexcept;
     [[nodiscard]] bool setMaxFrameBytes(qint64 bytes, QString *error = nullptr);
@@ -433,6 +435,8 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCWebSocketOptions)
 
 #endif // QCURL_WEBSOCKET_SUPPORT
 #endif // QCWEBSOCKET_H

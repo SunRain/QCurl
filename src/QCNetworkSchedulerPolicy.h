@@ -53,11 +53,16 @@ class QCURL_EXPORT QCNetworkSchedulerStatistics
 public:
     QCNetworkSchedulerStatistics();
     QCNetworkSchedulerStatistics(const QCNetworkSchedulerStatistics &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCNetworkSchedulerStatistics(QCNetworkSchedulerStatistics &&other) noexcept;
     ~QCNetworkSchedulerStatistics();
 
     QCNetworkSchedulerStatistics &operator=(const QCNetworkSchedulerStatistics &other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
     QCNetworkSchedulerStatistics &operator=(QCNetworkSchedulerStatistics &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkSchedulerStatistics &other) noexcept;
 
     [[nodiscard]] int pendingRequests() const;
     void setPendingRequests(int value);
@@ -98,11 +103,16 @@ public:
     public:
         LaneConfig();
         LaneConfig(const LaneConfig &other);
+        /// 移动共享状态；源对象可析构或重新赋值。
         LaneConfig(LaneConfig &&other) noexcept;
         ~LaneConfig();
 
         LaneConfig &operator=(const LaneConfig &other);
+        /// 移动赋值共享状态；源对象可析构或重新赋值。
         LaneConfig &operator=(LaneConfig &&other) noexcept;
+
+        /// 交换共享状态，不分离或分配数据。
+        void swap(LaneConfig &other) noexcept;
 
         /// 每轮可启动请求数的权重，接受域为 1 至 INT_MAX，不表示带宽份额。
         [[nodiscard]] int weight() const;
@@ -129,11 +139,16 @@ public:
 
     QCNetworkSchedulerPolicy();
     QCNetworkSchedulerPolicy(const QCNetworkSchedulerPolicy &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCNetworkSchedulerPolicy(QCNetworkSchedulerPolicy &&other) noexcept;
     ~QCNetworkSchedulerPolicy();
 
     QCNetworkSchedulerPolicy &operator=(const QCNetworkSchedulerPolicy &other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
     QCNetworkSchedulerPolicy &operator=(QCNetworkSchedulerPolicy &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkSchedulerPolicy &other) noexcept;
 
     /// 按配额和 lane 注册顺序比较；相同策略不会重置调度轮次。
     friend bool operator==(const QCNetworkSchedulerPolicy &lhs, const QCNetworkSchedulerPolicy &rhs)
@@ -175,6 +190,10 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkSchedulerPolicy)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkSchedulerPolicy::LaneConfig)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkSchedulerStatistics)
 
 Q_DECLARE_METATYPE(QCurl::QCNetworkSchedulerPolicy)
 Q_DECLARE_METATYPE(QCurl::QCNetworkSchedulerPolicy::LaneConfig)

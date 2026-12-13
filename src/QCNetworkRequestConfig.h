@@ -73,10 +73,15 @@ class QCURL_EXPORT QCNetworkHttpAuthConfig
 public:
     QCNetworkHttpAuthConfig();
     QCNetworkHttpAuthConfig(const QCNetworkHttpAuthConfig &other);
-    QCNetworkHttpAuthConfig(QCNetworkHttpAuthConfig &&other);
+    /// 移动共享状态；源对象可析构或重新赋值。
+    QCNetworkHttpAuthConfig(QCNetworkHttpAuthConfig &&other) noexcept;
     ~QCNetworkHttpAuthConfig();
     QCNetworkHttpAuthConfig &operator=(const QCNetworkHttpAuthConfig &other);
-    QCNetworkHttpAuthConfig &operator=(QCNetworkHttpAuthConfig &&other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
+    QCNetworkHttpAuthConfig &operator=(QCNetworkHttpAuthConfig &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkHttpAuthConfig &other) noexcept;
 
     /// 返回 HTTP 认证用户名；默认空字符串。
     [[nodiscard]] QString userName() const;
@@ -113,10 +118,15 @@ class QCURL_EXPORT QCNetworkRedirectConfig
 public:
     QCNetworkRedirectConfig();
     QCNetworkRedirectConfig(const QCNetworkRedirectConfig &other);
-    QCNetworkRedirectConfig(QCNetworkRedirectConfig &&other);
+    /// 移动共享状态；源对象可析构或重新赋值。
+    QCNetworkRedirectConfig(QCNetworkRedirectConfig &&other) noexcept;
     ~QCNetworkRedirectConfig();
     QCNetworkRedirectConfig &operator=(const QCNetworkRedirectConfig &other);
-    QCNetworkRedirectConfig &operator=(QCNetworkRedirectConfig &&other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
+    QCNetworkRedirectConfig &operator=(QCNetworkRedirectConfig &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkRedirectConfig &other) noexcept;
 
     /// 返回是否跟随重定向；默认开启。
     [[nodiscard]] bool followLocation() const;
@@ -162,10 +172,15 @@ class QCURL_EXPORT QCNetworkTransferConfig
 public:
     QCNetworkTransferConfig();
     QCNetworkTransferConfig(const QCNetworkTransferConfig &other);
-    QCNetworkTransferConfig(QCNetworkTransferConfig &&other);
+    /// 移动共享状态；源对象可析构或重新赋值。
+    QCNetworkTransferConfig(QCNetworkTransferConfig &&other) noexcept;
     ~QCNetworkTransferConfig();
     QCNetworkTransferConfig &operator=(const QCNetworkTransferConfig &other);
-    QCNetworkTransferConfig &operator=(QCNetworkTransferConfig &&other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
+    QCNetworkTransferConfig &operator=(QCNetworkTransferConfig &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkTransferConfig &other) noexcept;
 
     /// 返回是否启用自动解压；默认关闭。
     [[nodiscard]] bool autoDecompressionEnabled() const;
@@ -250,5 +265,9 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkHttpAuthConfig)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkRedirectConfig)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkTransferConfig)
 
 #endif // QCNETWORKREQUESTCONFIG_H

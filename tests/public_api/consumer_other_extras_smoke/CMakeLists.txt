@@ -14,7 +14,7 @@ find_package(QCurl 2.4.0 CONFIG REQUIRED COMPONENTS OtherExtras
     NO_DEFAULT_PATH
 )
 
-add_executable(qcurl_public_api_consumer_other_extras_smoke main.cpp)
+add_executable(qcurl_public_api_consumer_other_extras_smoke main.cpp value_semantics_probe.cpp)
 target_link_libraries(qcurl_public_api_consumer_other_extras_smoke
     PRIVATE
         QCurl::OtherExtras

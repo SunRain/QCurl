@@ -47,11 +47,16 @@ public:
 
     QCNetworkLaneCancelResult();
     QCNetworkLaneCancelResult(const QCNetworkLaneCancelResult &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCNetworkLaneCancelResult(QCNetworkLaneCancelResult &&other) noexcept;
     ~QCNetworkLaneCancelResult();
 
     QCNetworkLaneCancelResult &operator=(const QCNetworkLaneCancelResult &other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
     QCNetworkLaneCancelResult &operator=(QCNetworkLaneCancelResult &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkLaneCancelResult &other) noexcept;
 
     /**
      * @brief 构造成功结果。
@@ -78,6 +83,8 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkLaneCancelResult)
 
 Q_DECLARE_METATYPE(QCurl::QCNetworkLaneCancelResult)
 

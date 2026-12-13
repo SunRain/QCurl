@@ -52,8 +52,36 @@ static_assert(std::is_same_v<decltype(QCNetworkDiagnostics::resolveDNS(
                                  QStringLiteral("localhost"), QCNetworkDiagnosticsOptions{})),
                              QFuture<DiagResult>>,
               "Diagnostics must expose QFuture<DiagResult>");
+static_assert(std::is_nothrow_move_constructible_v<DiagResult>);
+static_assert(std::is_nothrow_move_assignable_v<DiagResult>);
+static_assert(QTypeInfo<DiagResult>::isRelocatable);
+static_assert(!noexcept(std::declval<DiagResult &>().setSuccess(true)));
+static_assert(!noexcept(std::declval<DiagResult &>().setDurationMs(1)));
+static_assert(noexcept(std::declval<DiagResult &>().swap(std::declval<DiagResult &>())));
+static_assert(std::is_nothrow_move_constructible_v<QCNetworkDiagnosticsOptions>);
+static_assert(std::is_nothrow_move_assignable_v<QCNetworkDiagnosticsOptions>);
+static_assert(QTypeInfo<QCNetworkDiagnosticsOptions>::isRelocatable);
+static_assert(noexcept(std::declval<QCNetworkDiagnosticsOptions &>().swap(
+    std::declval<QCNetworkDiagnosticsOptions &>())));
 
 namespace {
+
+namespace adl {
+
+// 阻断外围作用域查找，且不引入 std::swap；值类型必须提供可由 ADL 找到的交换函数。
+void swap() = delete;
+
+template<typename T>
+void swapValues(T &left, T &right) noexcept(noexcept(swap(left, right)))
+{
+    swap(left, right);
+}
+
+static_assert(noexcept(swapValues(std::declval<DiagResult &>(), std::declval<DiagResult &>())));
+static_assert(noexcept(swapValues(std::declval<QCNetworkDiagnosticsOptions &>(),
+                                  std::declval<QCNetworkDiagnosticsOptions &>())));
+
+} // namespace adl
 
 QCNetworkDiagnosticsOptions diagnosticsOptions(int timeoutMs)
 {
@@ -215,6 +243,8 @@ class tst_QCNetworkDiagnosticsLocal : public QObject
 private Q_SLOTS:
     void initTestCase();
 
+    void resultSnapshotsSurviveMovesAndDetach();
+    void movedOptionsKeepIndependentConnectionTargets();
     void testResolveDNSLocalhost();
     void reverseDnsRequiresIp_data();
     void reverseDnsRequiresIp();
@@ -267,6 +297,71 @@ void tst_QCNetworkDiagnosticsLocal::initTestCase()
              qPrintable(QStringLiteral("缺少 TLS 证书: %1").arg(m_certPath)));
     QVERIFY2(QFile::exists(m_keyPath),
              qPrintable(QStringLiteral("缺少 TLS 私钥: %1").arg(m_keyPath)));
+}
+
+void tst_QCNetworkDiagnosticsLocal::resultSnapshotsSurviveMovesAndDetach()
+{
+    const auto future         = QCNetworkDiagnostics::resolveDNS(QStringLiteral("127.0.0.1"),
+                                                                 diagnosticsOptions(1000));
+    const DiagResult snapshot = awaitDiagnostics(future);
+    QVERIFY2(snapshot.success(), qPrintable(diagMessage(snapshot)));
+
+    DiagResult successUpdate(snapshot);
+    successUpdate.setSuccess(false);
+    DiagResult durationUpdate(snapshot);
+    durationUpdate.setDurationMs(snapshot.durationMs() + 17);
+    DiagResult moved(std::move(durationUpdate));
+    DiagResult destination(successUpdate);
+    destination = std::move(moved);
+    destination.setDetail(QStringLiteral("consumerNote"), QStringLiteral("changed"));
+    adl::swapValues(destination, successUpdate);
+    DiagResult &self = successUpdate;
+    successUpdate    = std::move(self);
+    durationUpdate   = snapshot;
+
+    QVERIFY(snapshot.success());
+    QCOMPARE(snapshot.durationMs(), future.result().durationMs());
+    QVERIFY(!future.result().details().contains(QStringLiteral("consumerNote")));
+    QVERIFY(!destination.success());
+    QCOMPARE(destination.durationMs(), snapshot.durationMs());
+    QVERIFY(successUpdate.success());
+    QCOMPARE(successUpdate.durationMs(), snapshot.durationMs() + 17);
+    QCOMPARE(successUpdate.details().value(QStringLiteral("consumerNote")).toString(),
+             QStringLiteral("changed"));
+    QCOMPARE(durationUpdate.details(), snapshot.details());
+}
+
+void tst_QCNetworkDiagnosticsLocal::movedOptionsKeepIndependentConnectionTargets()
+{
+    QTcpServer firstServer;
+    QTcpServer secondServer;
+    QVERIFY2(firstServer.listen(QHostAddress::LocalHost), qPrintable(firstServer.errorString()));
+    QVERIFY2(secondServer.listen(QHostAddress::LocalHost), qPrintable(secondServer.errorString()));
+    QSignalSpy firstConnections(&firstServer, &QTcpServer::newConnection);
+    QSignalSpy secondConnections(&secondServer, &QTcpServer::newConnection);
+
+    const auto original = diagnosticsOptions(1000, firstServer.serverPort());
+    QCNetworkDiagnosticsOptions configured(original);
+    QVERIFY(configured.setPort(secondServer.serverPort()));
+    QCNetworkDiagnosticsOptions moved(std::move(configured));
+    QCNetworkDiagnosticsOptions destination(original);
+    destination = std::move(moved);
+    QCNetworkDiagnosticsOptions swapped(original);
+    adl::swapValues(destination, swapped);
+    QCNetworkDiagnosticsOptions &self = swapped;
+    swapped                           = std::move(self);
+
+    const QCNetworkDiagnosticsOptions *const optionsList[] = {&original, &destination, &swapped};
+    for (const auto *options : optionsList) {
+        const auto result = awaitDiagnostics(
+            QCNetworkDiagnostics::testConnection(QStringLiteral("127.0.0.1"), *options));
+        QVERIFY2(result.success(), qPrintable(diagMessage(result)));
+        const int expectedPort = options == &swapped ? secondServer.serverPort()
+                                                     : firstServer.serverPort();
+        QCOMPARE(result.details().value(QStringLiteral("port")).toInt(), expectedPort);
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(firstConnections.count(), 2, 1000);
+    QTRY_COMPARE_WITH_TIMEOUT(secondConnections.count(), 1, 1000);
 }
 
 void tst_QCNetworkDiagnosticsLocal::pingLoopback_data()

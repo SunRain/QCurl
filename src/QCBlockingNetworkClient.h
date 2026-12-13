@@ -48,11 +48,16 @@ public:
                        qint64 bytesSent,
                        qint64 uploadTotal);
     QCTransferProgress(const QCTransferProgress &other);
+    /// 转移共享状态；源对象可析构或重新赋值。
     QCTransferProgress(QCTransferProgress &&other) noexcept;
     ~QCTransferProgress();
 
     QCTransferProgress &operator=(const QCTransferProgress &other);
+    /// 转移共享状态并释放原值，支持自移动赋值。
     QCTransferProgress &operator=(QCTransferProgress &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCTransferProgress &other) noexcept;
 
     /// 返回已接收的响应体字节数。
     [[nodiscard]] qint64 bytesReceived() const noexcept;
@@ -85,31 +90,35 @@ using QCBlockingProgressCallback = bool (*)(const QCTransferProgress &progress, 
  * 有效期及 host-only 来源主机。该入口只将非空名称 cookie 展开为 name=value，不按 URL
  * 筛选，也不在重定向时重新筛选。一份快照只用于一个预期目标；无法确认所有重定向目标
  * 仍满足作用域时，应关闭自动重定向，为后续显式请求重新筛选快照。
- * @note setMaxInMemoryBodyBytes() 和 setProgressCallback() 修改共享副本时可能分配内存。
- * 启用异常时，分配异常逸出这些 noexcept 函数将调用 std::terminate。
  */
 class QCURL_BLOCKING_EXTRAS_EXPORT QCBlockingRequestOptions
 {
 public:
+    /// 构造默认请求选项；首次修改前不分配共享数据。
     QCBlockingRequestOptions();
     QCBlockingRequestOptions(const QCBlockingRequestOptions &other);
+    /// 转移共享状态；源对象恢复默认选项，可继续使用。
     QCBlockingRequestOptions(QCBlockingRequestOptions &&other) noexcept;
     ~QCBlockingRequestOptions();
 
     QCBlockingRequestOptions &operator=(const QCBlockingRequestOptions &other);
+    /// 转移共享状态并释放原值，支持自移动赋值。
     QCBlockingRequestOptions &operator=(QCBlockingRequestOptions &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCBlockingRequestOptions &other) noexcept;
 
     /// 返回内存响应体上限；默认 16 MiB，负值 setter 会转换为无上限。
     [[nodiscard]] qint64 maxInMemoryBodyBytes() const noexcept;
     /// 设置内存响应体上限；`0` 只允许空响应体，负值表示无上限。
-    void setMaxInMemoryBodyBytes(qint64 bytes) noexcept;
+    void setMaxInMemoryBodyBytes(qint64 bytes);
 
     /// 返回当前进度回调；空指针表示不启用阻塞进度回调。
     [[nodiscard]] QCBlockingProgressCallback progressCallback() const noexcept;
     /// 返回传给进度回调的用户指针；QCurl 不解引用、不拥有。
     [[nodiscard]] void *progressCallbackUserData() const noexcept;
     /// 设置阻塞请求进度回调；传入空指针会清除回调和用户指针。
-    void setProgressCallback(QCBlockingProgressCallback callback, void *userData = nullptr) noexcept;
+    void setProgressCallback(QCBlockingProgressCallback callback, void *userData = nullptr);
     /// 返回调用方为预期目标筛选的 cookie 快照；快照不绑定或验证 URL。
     [[nodiscard]] QCCookieSnapshot cookieSnapshot() const;
     /// 设置用于 GET 和设备下载等入口的目标专用快照；空快照不添加 Cookie，显式 raw Cookie 另行生效。
@@ -146,22 +155,25 @@ public:
 
     /**
      * @brief Blocking 客户端的隐式共享配置值。
-     * @note setApplicationThreadPolicy() 修改共享副本时可能分配内存。
-     * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
      */
     class QCURL_BLOCKING_EXTRAS_EXPORT Options
     {
     public:
         Options();
         Options(const Options &other);
+        /// 转移共享状态；源对象可析构或重新赋值。
         Options(Options &&other) noexcept;
         ~Options();
 
         Options &operator=(const Options &other);
+        /// 转移共享状态并释放原值，支持自移动赋值。
         Options &operator=(Options &&other) noexcept;
 
+        /// 交换共享状态，不分离或分配数据。
+        void swap(Options &other) noexcept;
+
         [[nodiscard]] ApplicationThreadPolicy applicationThreadPolicy() const noexcept;
-        void setApplicationThreadPolicy(ApplicationThreadPolicy policy) noexcept;
+        void setApplicationThreadPolicy(ApplicationThreadPolicy policy);
 
     private:
         QSharedDataPointer<QCBlockingNetworkClientOptionsData> d;
@@ -170,11 +182,16 @@ public:
     QCBlockingNetworkClient();
     explicit QCBlockingNetworkClient(Options options);
     QCBlockingNetworkClient(const QCBlockingNetworkClient &other);
+    /// 转移共享状态；源对象可析构或重新赋值。
     QCBlockingNetworkClient(QCBlockingNetworkClient &&other) noexcept;
     ~QCBlockingNetworkClient();
 
     QCBlockingNetworkClient &operator=(const QCBlockingNetworkClient &other);
+    /// 转移共享状态并释放原值，支持自移动赋值。
     QCBlockingNetworkClient &operator=(QCBlockingNetworkClient &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCBlockingNetworkClient &other) noexcept;
 
     [[nodiscard]] Options options() const;
     void setOptions(const Options &options);
@@ -286,5 +303,10 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCTransferProgress)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCBlockingRequestOptions)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCBlockingNetworkClient::Options)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCBlockingNetworkClient)
 
 #endif // QCBLOCKINGNETWORKCLIENT_H

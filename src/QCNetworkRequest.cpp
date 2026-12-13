@@ -50,6 +50,8 @@ QCNetworkRequest::QCNetworkRequest(const QCNetworkRequest &other)
     : d(other.d)
 {}
 
+QCNetworkRequest::QCNetworkRequest(QCNetworkRequest &&other) noexcept = default;
+
 QCNetworkRequest::~QCNetworkRequest() = default;
 
 QCNetworkRequest &QCNetworkRequest::operator=(const QCNetworkRequest &other)
@@ -58,6 +60,13 @@ QCNetworkRequest &QCNetworkRequest::operator=(const QCNetworkRequest &other)
         d = other.d;
     }
     return *this;
+}
+
+QCNetworkRequest &QCNetworkRequest::operator=(QCNetworkRequest &&other) noexcept = default;
+
+void QCNetworkRequest::swap(QCNetworkRequest &other) noexcept
+{
+    d.swap(other.d);
 }
 
 bool comparesEqual(const QCNetworkRequest &left, const QCNetworkRequest &right)

@@ -38,6 +38,11 @@ QCNetworkBody &QCNetworkBody::operator=(const QCNetworkBody &other) = default;
 
 QCNetworkBody &QCNetworkBody::operator=(QCNetworkBody &&other) noexcept = default;
 
+void QCNetworkBody::swap(QCNetworkBody &other) noexcept
+{
+    d.swap(other.d);
+}
+
 QCNetworkBody QCNetworkBody::fromJson(const QJsonObject &json)
 {
     const QJsonDocument document(json);

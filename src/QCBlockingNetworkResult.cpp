@@ -1,7 +1,10 @@
 #include "QCBlockingNetworkResult.h"
+
 #include "QCBlockingCookieStore.h"
 
 #include <QSharedData>
+
+#include <utility>
 
 namespace QCurl {
 
@@ -21,20 +24,31 @@ public:
 
 QCBlockingNetworkResult::QCBlockingNetworkResult()
     : d(new QCBlockingNetworkResultData)
-{
-}
+{}
 
 QCBlockingNetworkResult::QCBlockingNetworkResult(const QCBlockingNetworkResult &other) = default;
 
-QCBlockingNetworkResult::QCBlockingNetworkResult(QCBlockingNetworkResult &&other) noexcept = default;
+QCBlockingNetworkResult::QCBlockingNetworkResult(QCBlockingNetworkResult &&other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCBlockingNetworkResult::~QCBlockingNetworkResult() = default;
 
 QCBlockingNetworkResult &QCBlockingNetworkResult::operator=(
     const QCBlockingNetworkResult &other) = default;
 
-QCBlockingNetworkResult &QCBlockingNetworkResult::operator=(
-    QCBlockingNetworkResult &&other) noexcept = default;
+QCBlockingNetworkResult &QCBlockingNetworkResult::operator=(QCBlockingNetworkResult &&other) noexcept
+{
+    QCBlockingNetworkResult moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCBlockingNetworkResult::swap(QCBlockingNetworkResult &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCBlockingNetworkResult QCBlockingNetworkResult::success(int statusCode, const QByteArray &body)
 {
@@ -103,7 +117,7 @@ int QCBlockingNetworkResult::diagnosticCurlCode() const noexcept
     return d->diagnosticCurlCode;
 }
 
-void QCBlockingNetworkResult::setDiagnosticCurlCode(int code) noexcept
+void QCBlockingNetworkResult::setDiagnosticCurlCode(int code)
 {
     d->diagnosticCurlCode = code;
 }

@@ -59,6 +59,11 @@ QCNetworkAccessManager::ShareHandleConfig &QCNetworkAccessManager::ShareHandleCo
 QCNetworkAccessManager::ShareHandleConfig &QCNetworkAccessManager::ShareHandleConfig::operator=(
     ShareHandleConfig &&other) noexcept = default;
 
+void QCNetworkAccessManager::ShareHandleConfig::swap(ShareHandleConfig &other) noexcept
+{
+    d.swap(other.d);
+}
+
 bool QCNetworkAccessManager::ShareHandleConfig::shareCookies() const noexcept
 {
     return d->shareCookies;
@@ -103,6 +108,11 @@ QCNetworkAccessManager::HstsAltSvcCacheConfig::operator=(
 QCNetworkAccessManager::HstsAltSvcCacheConfig &
 QCNetworkAccessManager::HstsAltSvcCacheConfig::operator=(
     HstsAltSvcCacheConfig &&other) noexcept = default;
+
+void QCNetworkAccessManager::HstsAltSvcCacheConfig::swap(HstsAltSvcCacheConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QString QCNetworkAccessManager::HstsAltSvcCacheConfig::hstsFilePath() const
 {

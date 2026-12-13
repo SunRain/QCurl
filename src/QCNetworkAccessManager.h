@@ -31,6 +31,8 @@ Q_MOC_INCLUDE("QCNetworkReply.h")
 class QIODevice;
 
 namespace QCurl {
+class ShareHandleConfigData;
+class HstsAltSvcCacheConfigData;
 
 class QCNetworkBody;
 class QCNetworkRequest;
@@ -40,8 +42,6 @@ class QCNetworkDownloadToDeviceJob;
 class QCNetworkRequestSchedulerTestAccess;
 class QCNetworkCache;
 class QCNetworkMiddleware;
-class ShareHandleConfigData;
-class HstsAltSvcCacheConfigData;
 
 /**
  * @brief 创建 QCNetworkReply，并持有 manager 级传输策略。
@@ -140,6 +140,9 @@ public:
         ShareHandleConfig &operator=(const ShareHandleConfig &other);
         ShareHandleConfig &operator=(ShareHandleConfig &&other) noexcept;
 
+        /// 交换共享值，不分配或复制数据。
+        void swap(ShareHandleConfig &other) noexcept;
+
         [[nodiscard]] bool shareCookies() const noexcept;
         void setShareCookies(bool enabled);
 
@@ -167,6 +170,9 @@ public:
 
         HstsAltSvcCacheConfig &operator=(const HstsAltSvcCacheConfig &other);
         HstsAltSvcCacheConfig &operator=(HstsAltSvcCacheConfig &&other) noexcept;
+
+        /// 交换共享值，不分配或复制数据。
+        void swap(HstsAltSvcCacheConfig &other) noexcept;
 
         [[nodiscard]] QString hstsFilePath() const;
         void setHstsFilePath(const QString &path);
@@ -439,5 +445,8 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkAccessManager::ShareHandleConfig)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkAccessManager::HstsAltSvcCacheConfig)
 
 #endif // QCNETWORKACCESSMANAGER_H

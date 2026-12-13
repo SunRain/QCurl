@@ -168,13 +168,26 @@ QCMultipartFormData::QCMultipartFormData()
 
 QCMultipartFormData::QCMultipartFormData(const QCMultipartFormData &other) = default;
 
-QCMultipartFormData::QCMultipartFormData(QCMultipartFormData &&other) noexcept = default;
+QCMultipartFormData::QCMultipartFormData(QCMultipartFormData &&other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCMultipartFormData::~QCMultipartFormData() = default;
 
 QCMultipartFormData &QCMultipartFormData::operator=(const QCMultipartFormData &other) = default;
 
-QCMultipartFormData &QCMultipartFormData::operator=(QCMultipartFormData &&other) noexcept = default;
+QCMultipartFormData &QCMultipartFormData::operator=(QCMultipartFormData &&other) noexcept
+{
+    QCMultipartFormData moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCMultipartFormData::swap(QCMultipartFormData &other) noexcept
+{
+    d.swap(other.d);
+}
 
 void QCMultipartFormData::addTextField(const QString &name, const QString &value)
 {

@@ -31,6 +31,8 @@
 #include <chrono>
 #include <type_traits>
 
+int runOtherValueSemanticsProbe();
+
 // 使用 OnlyCache 未命中产生本地终态，走完整的安装后 OtherExtras 日志链而不访问网络。
 static bool diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy policy)
 {
@@ -115,6 +117,9 @@ static bool diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy 
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (const int result = runOtherValueSemanticsProbe(); result != 0) {
+        return result;
+    }
 
     if (!diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy::Redacted)
         || !diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy::Full)) {

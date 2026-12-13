@@ -7,6 +7,8 @@
 
 #include <QSharedData>
 
+#include <utility>
+
 namespace QCurl {
 
 namespace {
@@ -71,7 +73,17 @@ QCNetworkDiagnosticsOptions &QCNetworkDiagnosticsOptions::operator=(
     const QCNetworkDiagnosticsOptions &other) = default;
 
 QCNetworkDiagnosticsOptions &QCNetworkDiagnosticsOptions::operator=(
-    QCNetworkDiagnosticsOptions &&other) noexcept = default;
+    QCNetworkDiagnosticsOptions &&other) noexcept
+{
+    QCNetworkDiagnosticsOptions moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCNetworkDiagnosticsOptions::swap(QCNetworkDiagnosticsOptions &other) noexcept
+{
+    d.swap(other.d);
+}
 
 std::chrono::milliseconds QCNetworkDiagnosticsOptions::timeout() const noexcept
 {
@@ -145,14 +157,24 @@ DiagResult::~DiagResult() = default;
 
 DiagResult &DiagResult::operator=(const DiagResult &other) = default;
 
-DiagResult &DiagResult::operator=(DiagResult &&other) noexcept = default;
+DiagResult &DiagResult::operator=(DiagResult &&other) noexcept
+{
+    DiagResult moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void DiagResult::swap(DiagResult &other) noexcept
+{
+    d.swap(other.d);
+}
 
 bool DiagResult::success() const noexcept
 {
     return d->success;
 }
 
-void DiagResult::setSuccess(bool success) noexcept
+void DiagResult::setSuccess(bool success)
 {
     d->success = success;
 }
@@ -187,7 +209,7 @@ qint64 DiagResult::durationMs() const noexcept
     return d->durationMs;
 }
 
-void DiagResult::setDurationMs(qint64 durationMs) noexcept
+void DiagResult::setDurationMs(qint64 durationMs)
 {
     d->durationMs = durationMs;
 }

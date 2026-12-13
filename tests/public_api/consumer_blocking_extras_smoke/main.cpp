@@ -8,6 +8,8 @@
 
 #include <optional>
 
+int runBlockingValueSemanticsProbe();
+
 namespace {
 
 struct ProgressProbe
@@ -31,6 +33,9 @@ bool recordProgress(const QCurl::QCTransferProgress &, void *userData)
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (const int result = runBlockingValueSemanticsProbe(); result != 0) {
+        return result;
+    }
 
     QCurl::QCBlockingNetworkResult success
         = QCurl::QCBlockingNetworkResult::success(200,

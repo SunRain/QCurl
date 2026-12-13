@@ -125,23 +125,34 @@ QCNetworkCacheMetadata &QCNetworkCacheMetadata::operator=(
 QCNetworkCacheMetadata &QCNetworkCacheMetadata::operator=(
     QCNetworkCacheMetadata &&other) noexcept = default;
 
+void QCNetworkCacheMetadata::swap(QCNetworkCacheMetadata &other) noexcept
+{
+    d.swap(other.d);
+}
+
 QUrl QCNetworkCacheMetadata::url() const
 {
-    return d->url;
+    return d ? d->url : QUrl();
 }
 
 void QCNetworkCacheMetadata::setUrl(const QUrl &url)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->url = url;
 }
 
 QMap<QByteArray, QByteArray> QCNetworkCacheMetadata::headers() const
 {
-    return d->headers;
+    return d ? d->headers : QMap<QByteArray, QByteArray>();
 }
 
 void QCNetworkCacheMetadata::setHeaders(const QMap<QByteArray, QByteArray> &headers)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->headers.clear();
     d->rawHeaders.clear();
     for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
@@ -152,17 +163,23 @@ void QCNetworkCacheMetadata::setHeaders(const QMap<QByteArray, QByteArray> &head
 
 void QCNetworkCacheMetadata::setHeader(const QByteArray &name, const QByteArray &value)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->replaceHeader(name, value);
     d->rawHeadersCacheSafe = QCNetworkCache::isCacheable(d->rawHeaders);
 }
 
 QList<RawHeaderPair> QCNetworkCacheMetadata::rawHeaders() const
 {
-    return d->rawHeaders;
+    return d ? d->rawHeaders : QList<RawHeaderPair>();
 }
 
 void QCNetworkCacheMetadata::setRawHeaders(const QList<RawHeaderPair> &headers)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->headers.clear();
     d->rawHeaders.clear();
     for (const auto &[name, value] : headers) {
@@ -179,66 +196,87 @@ void QCNetworkCacheMetadata::setRawHeaders(const QList<RawHeaderPair> &headers)
 
 QDateTime QCNetworkCacheMetadata::expirationDate() const
 {
-    return d->expirationDate;
+    return d ? d->expirationDate : QDateTime();
 }
 
 void QCNetworkCacheMetadata::setExpirationDate(const QDateTime &expirationDate)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->expirationDate = expirationDate;
 }
 
 QDateTime QCNetworkCacheMetadata::lastModified() const
 {
-    return d->lastModified;
+    return d ? d->lastModified : QDateTime();
 }
 
 void QCNetworkCacheMetadata::setLastModified(const QDateTime &lastModified)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->lastModified = lastModified;
 }
 
 QDateTime QCNetworkCacheMetadata::creationDate() const
 {
-    return d->creationDate;
+    return d ? d->creationDate : QDateTime();
 }
 
 void QCNetworkCacheMetadata::setCreationDate(const QDateTime &creationDate)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->creationDate = creationDate;
 }
 
 QDateTime QCNetworkCacheMetadata::requestTime() const
 {
-    return d->requestTime;
+    return d ? d->requestTime : QDateTime();
 }
 
 void QCNetworkCacheMetadata::setRequestTime(const QDateTime &requestTime)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->requestTime = requestTime;
 }
 
 QDateTime QCNetworkCacheMetadata::responseTime() const
 {
-    return d->responseTime;
+    return d ? d->responseTime : QDateTime();
 }
 
 void QCNetworkCacheMetadata::setResponseTime(const QDateTime &responseTime)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->responseTime = responseTime;
 }
 
 qint64 QCNetworkCacheMetadata::correctedInitialAgeSeconds() const noexcept
 {
-    return d->correctedInitialAgeSeconds;
+    return d ? d->correctedInitialAgeSeconds : 0;
 }
 
-void QCNetworkCacheMetadata::setCorrectedInitialAgeSeconds(qint64 ageSeconds) noexcept
+void QCNetworkCacheMetadata::setCorrectedInitialAgeSeconds(qint64 ageSeconds)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->correctedInitialAgeSeconds = qMax<qint64>(0, ageSeconds);
 }
 
-qint64 QCNetworkCacheMetadata::currentAgeSeconds() const noexcept
+qint64 QCNetworkCacheMetadata::currentAgeSeconds() const
 {
+    if (!d) {
+        return 0;
+    }
     const qint64 residentTime = d->responseTime.isValid()
                                     ? qMax<qint64>(0,
                                                    d->responseTime.secsTo(
@@ -249,31 +287,40 @@ qint64 QCNetworkCacheMetadata::currentAgeSeconds() const noexcept
 
 qint64 QCNetworkCacheMetadata::size() const
 {
-    return d->size;
+    return d ? d->size : 0;
 }
 
 void QCNetworkCacheMetadata::setSize(qint64 size)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->size = size;
 }
 
 int QCNetworkCacheMetadata::statusCode() const noexcept
 {
-    return d->statusCode;
+    return d ? d->statusCode : 200;
 }
 
 void QCNetworkCacheMetadata::setStatusCode(int statusCode)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->statusCode = statusCode;
 }
 
 QList<QByteArray> QCNetworkCacheMetadata::varyHeaderNames() const
 {
-    return d->varyHeaderNames;
+    return d ? d->varyHeaderNames : QList<QByteArray>();
 }
 
 void QCNetworkCacheMetadata::setVaryHeaderNames(const QList<QByteArray> &headerNames)
 {
+    if (!d) {
+        d = new QCNetworkCacheMetadataData;
+    }
     d->varyHeaderNames.clear();
     for (const QByteArray &name : headerNames) {
         const QByteArray normalized = name.trimmed().toLower();
@@ -286,9 +333,10 @@ void QCNetworkCacheMetadata::setVaryHeaderNames(const QList<QByteArray> &headerN
 
 bool QCNetworkCacheMetadata::isValid() const
 {
-    return d->rawHeadersCacheSafe
-           && (d->expirationDate.isNull()
-               || QDateTime::currentDateTimeUtc() < d->expirationDate.toUTC());
+    return !d
+           || (d->rawHeadersCacheSafe
+               && (d->expirationDate.isNull()
+                   || QDateTime::currentDateTimeUtc() < d->expirationDate.toUTC()));
 }
 
 QDateTime QCNetworkCache::parseExpirationDate(const QList<RawHeaderPair> &headers)

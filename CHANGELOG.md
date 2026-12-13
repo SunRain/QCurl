@@ -13,6 +13,7 @@
 - Reply 错误信号从 `error(NetworkError)` 改为 `errorOccurred(NetworkError)`，无参错误码查询不变；删除旧信号，不提供 alias。
 - Range 起止值统一为 `qint64`。Happy Eyeballs 与本地端口范围 setter 返回 `QCNetworkConfigUpdateResult`，非法输入保留旧值，新增显式 clear；这些高级接口的 opt-in 边界不变。
 - HTTP header 和 content-encoding 常量改为 constexpr view；非平凡公开默认实参移到 out-of-line 重载。需要 owning 值或指定函数指针的调用方须相应调整。
+- 公共非模板隐式共享值类型的 `noexcept` 移动构造、移动赋值和成员 `swap()` 在库内定义，保留 Qt 共享类型声明和必要的头内转发。可能触发写时复制的公开写操作移除 `noexcept`。四个缓存值额外支持移后默认读取与再次写入。
 - TestSupport 捕获的 connect/receive-idle/total timeout 统一为 `set*TimeoutMs(qint64)` + `clear*TimeoutMs()`；Request 与 scheduler equality 改为 hidden friend。WebSocket 属性统一稳定性标记，logger 不再可拷贝/移动。
 - 最低依赖保持 Qt 6.10.3、libcurl 8.14.1、CMake 3.16、GCC 11 / C++17；Core 不增加 `Qt6::CorePrivate`。
 

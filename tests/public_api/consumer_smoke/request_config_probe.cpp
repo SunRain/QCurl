@@ -1,14 +1,159 @@
+#include "../shared_value_contract.h"
 #include "contract_probes.h"
 
+#include <QCNetworkBody.h>
+#include <QCNetworkConnectionPoolConfig.h>
 #include <QCNetworkContentEncoding.h>
 #include <QCNetworkHttpHeaders.h>
+#include <QCNetworkLaneCancelResult.h>
+#include <QCNetworkProxyConfig.h>
 #include <QCNetworkRequest.h>
+#include <QCNetworkRetryPolicy.h>
 #include <QCNetworkSchedulerPolicy.h>
+#include <QCNetworkTimeoutConfig.h>
+#include <QJsonObject>
 #include <QString>
 
 #include <type_traits>
+#include <utility>
 
 namespace {
+
+using QCurl::PublicApiTest::checkSharedValue;
+using QCurl::PublicApiTest::kSharedValueContract;
+
+static_assert(kSharedValueContract<QCurl::QCNetworkRequest>);
+static_assert(kSharedValueContract<QCurl::QCNetworkHttpAuthConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkRedirectConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkTransferConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkRetryPolicy>);
+static_assert(kSharedValueContract<QCurl::QCNetworkTimeoutConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkSslConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkProxyConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkProxyConfig::ProxyTlsConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkBody>);
+static_assert(kSharedValueContract<QCurl::QCNetworkLaneKey>);
+static_assert(kSharedValueContract<QCurl::QCNetworkLaneCancelResult>);
+static_assert(kSharedValueContract<QCurl::QCNetworkSchedulerStatistics>);
+static_assert(kSharedValueContract<QCurl::QCNetworkSchedulerPolicy>);
+static_assert(kSharedValueContract<QCurl::QCNetworkSchedulerPolicy::LaneConfig>);
+static_assert(kSharedValueContract<QCurl::QCNetworkConnectionPoolConfig>);
+
+bool checkRequestValueMoves()
+{
+    using namespace QCurl;
+    return checkSharedValue<QCNetworkRequest>(
+               [](auto &value, int seed) {
+                   value.setRange(seed, seed + 1);
+                   return true;
+               },
+               [](const auto &value) {
+                   return std::make_pair(value.rangeStart(), value.rangeEnd());
+               })
+           && checkSharedValue<QCNetworkHttpAuthConfig>(
+               [](auto &value, int seed) {
+                   value.setUserName(QString::number(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.userName(); })
+           && checkSharedValue<QCNetworkRedirectConfig>(
+               [](auto &value, int seed) {
+                   return value.setMaxRedirects(seed) == QCNetworkConfigUpdateResult::Applied;
+               },
+               [](const auto &value) { return value.maxRedirects(); })
+           && checkSharedValue<QCNetworkTransferConfig>(
+               [](auto &value, int seed) {
+                   return value.setMaxDownloadBytesPerSec(seed)
+                          == QCNetworkConfigUpdateResult::Applied;
+               },
+               [](const auto &value) { return value.maxDownloadBytesPerSec(); });
+}
+
+bool checkExecutionConfigMoves()
+{
+    using namespace QCurl;
+    return checkSharedValue<QCNetworkRetryPolicy>(
+               [](auto &value, int seed) {
+                   return value.setMaxRetries(seed) == QCNetworkRetryPolicy::UpdateResult::Applied;
+               },
+               [](const auto &value) { return value.maxRetries(); })
+           && checkSharedValue<QCNetworkTimeoutConfig>(
+               [](auto &value, int seed) {
+                   value.setTotalTimeout(std::chrono::milliseconds(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.totalTimeout(); })
+           && checkSharedValue<QCNetworkSslConfig>(
+               [](auto &value, int seed) {
+                   value.setCaCertPath(QString::number(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.caCertPath(); })
+           && checkSharedValue<QCNetworkProxyConfig>(
+               [](auto &value, int seed) {
+                   value.setPort(quint16(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.port(); })
+           && checkSharedValue<QCNetworkProxyConfig::ProxyTlsConfig>(
+               [](auto &value, int seed) {
+                   value.setCaCertPath(QString::number(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.caCertPath(); });
+}
+
+bool checkPayloadAndLaneMoves()
+{
+    using namespace QCurl;
+    return checkSharedValue<QCNetworkBody>(
+               [](auto &value, int seed) {
+                   value = QCNetworkBody::fromJson(QJsonObject{{QStringLiteral("seed"), seed}});
+                   return true;
+               },
+               [](const auto &value) { return value.data(); })
+           && checkSharedValue<QCNetworkLaneKey>(
+               [](auto &value, int seed) {
+                   return QCNetworkLaneKey::fromName(QString::number(seed), &value);
+               },
+               [](const auto &value) { return value.name(); })
+           && checkSharedValue<QCNetworkLaneCancelResult>(
+               [](auto &value, int seed) {
+                   value = QCNetworkLaneCancelResult::success(seed);
+                   return true;
+               },
+               [](const auto &value) { return value.cancelledRequests(); });
+}
+
+bool checkSchedulerAndPoolMoves()
+{
+    using namespace QCurl;
+    return checkSharedValue<QCNetworkSchedulerStatistics>(
+               [](auto &value, int seed) {
+                   value.setCompletedRequests(seed);
+                   return true;
+               },
+               [](const auto &value) { return value.completedRequests(); })
+           && checkSharedValue<QCNetworkSchedulerPolicy>(
+               [](auto &value, int seed) {
+                   value.setMaxConcurrentRequests(seed);
+                   return true;
+               },
+               [](const auto &value) { return value.maxConcurrentRequests(); })
+           && checkSharedValue<QCNetworkSchedulerPolicy::LaneConfig>(
+               [](auto &value, int seed) {
+                   value.setWeight(seed);
+                   return true;
+               },
+               [](const auto &value) { return value.weight(); })
+           && checkSharedValue<QCNetworkConnectionPoolConfig>(
+               [](auto &value, int seed) {
+                   value.setMaxIdleTime(seed);
+                   return true;
+               },
+               [](const auto &value) { return value.maxIdleTime(); });
+}
+
 bool checkSchedulerEquality()
 {
     using namespace QCurl;
@@ -97,7 +242,8 @@ int runRequestConfigProbe(QCurl::QCNetworkRequest &request)
     static_assert(!std::is_invocable_v<decltype(&QCurl::QCNetworkRequest::setAllowedProtocols),
                                        QCurl::QCNetworkRequest &,
                                        QStringList>);
-    if (!checkSchedulerEquality()) {
+    if (!checkRequestValueMoves() || !checkExecutionConfigMoves() || !checkPayloadAndLaneMoves()
+        || !checkSchedulerAndPoolMoves() || !checkSchedulerEquality()) {
         return 8;
     }
     request.setRawHeader(QCurl::httpheaders::kContentType.toByteArray(),

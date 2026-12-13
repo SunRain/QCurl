@@ -9,6 +9,7 @@
 #include <QSharedData>
 
 #include <limits>
+#include <utility>
 
 namespace QCurl {
 
@@ -53,13 +54,26 @@ QCWebSocketOptions::QCWebSocketOptions()
 
 QCWebSocketOptions::QCWebSocketOptions(const QCWebSocketOptions &other) = default;
 
-QCWebSocketOptions::QCWebSocketOptions(QCWebSocketOptions &&other) noexcept = default;
+QCWebSocketOptions::QCWebSocketOptions(QCWebSocketOptions &&other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCWebSocketOptions::~QCWebSocketOptions() = default;
 
 QCWebSocketOptions &QCWebSocketOptions::operator=(const QCWebSocketOptions &other) = default;
 
-QCWebSocketOptions &QCWebSocketOptions::operator=(QCWebSocketOptions &&other) noexcept = default;
+QCWebSocketOptions &QCWebSocketOptions::operator=(QCWebSocketOptions &&other) noexcept
+{
+    QCWebSocketOptions moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCWebSocketOptions::swap(QCWebSocketOptions &other) noexcept
+{
+    d.swap(other.d);
+}
 
 std::chrono::milliseconds QCWebSocketOptions::connectTimeout() const noexcept
 {
@@ -106,7 +120,7 @@ bool QCWebSocketOptions::autoPongEnabled() const noexcept
     return d->autoPongEnabled;
 }
 
-void QCWebSocketOptions::setAutoPongEnabled(bool enabled) noexcept
+void QCWebSocketOptions::setAutoPongEnabled(bool enabled)
 {
     d->autoPongEnabled = enabled;
 }

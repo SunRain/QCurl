@@ -27,19 +27,23 @@ class QCNetworkCacheClearResultData;
 
 /**
  * @brief HTTP 缓存条目的元数据，采用隐式共享以保持值传递成本可控。
- * @note setCorrectedInitialAgeSeconds() 修改共享副本时可能分配内存。
- * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
+ * @note 移动后的源对象可继续读取，查询结果与默认构造一致；写入时按需重建默认存储。
  */
 class QCURL_EXPORT QCNetworkCacheMetadata
 {
 public:
     QCNetworkCacheMetadata();
     QCNetworkCacheMetadata(const QCNetworkCacheMetadata &other);
+    /// 移动共享状态，源对象恢复默认查询语义并可重新写入。
     QCNetworkCacheMetadata(QCNetworkCacheMetadata &&other) noexcept;
     ~QCNetworkCacheMetadata();
 
     QCNetworkCacheMetadata &operator=(const QCNetworkCacheMetadata &other);
+    /// 移动赋值共享状态，不分离或分配数据。
     QCNetworkCacheMetadata &operator=(QCNetworkCacheMetadata &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkCacheMetadata &other) noexcept;
 
     [[nodiscard]] QUrl url() const;
     void setUrl(const QUrl &url);
@@ -70,8 +74,8 @@ public:
     void setResponseTime(const QDateTime &responseTime);
 
     [[nodiscard]] qint64 correctedInitialAgeSeconds() const noexcept;
-    void setCorrectedInitialAgeSeconds(qint64 ageSeconds) noexcept;
-    [[nodiscard]] qint64 currentAgeSeconds() const noexcept;
+    void setCorrectedInitialAgeSeconds(qint64 ageSeconds);
+    [[nodiscard]] qint64 currentAgeSeconds() const;
 
     [[nodiscard]] qint64 size() const;
     void setSize(qint64 size);
@@ -114,6 +118,7 @@ enum class QCNetworkCacheLookupStatus {
  * @brief `QCNetworkCache::lookup()` 的值结果。
  *
  * status 用于区分未命中和空响应命中。
+ * 移动后的源对象视为默认未命中结果，写入时按需重建存储。
  *
  * @note 错误生命周期：每次 lookup/clear 结果只描述本次操作，后续缓存操作不会改写它。
  * 成功、部分成功与失败状态决定错误码和诊断文本是否有效。
@@ -123,11 +128,16 @@ class QCURL_EXPORT QCNetworkCacheLookupResult
 public:
     QCNetworkCacheLookupResult();
     QCNetworkCacheLookupResult(const QCNetworkCacheLookupResult &other);
+    /// 移动共享状态，源对象恢复默认查询语义并可重新写入。
     QCNetworkCacheLookupResult(QCNetworkCacheLookupResult &&other) noexcept;
     ~QCNetworkCacheLookupResult();
 
     QCNetworkCacheLookupResult &operator=(const QCNetworkCacheLookupResult &other);
+    /// 移动赋值共享状态，不分离或分配数据。
     QCNetworkCacheLookupResult &operator=(QCNetworkCacheLookupResult &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkCacheLookupResult &other) noexcept;
 
     [[nodiscard]] QCNetworkCacheLookupStatus status() const;
     void setStatus(QCNetworkCacheLookupStatus status);
@@ -146,6 +156,7 @@ private:
 };
 
 /// QCNetworkCache::clear() 的结构化结果，精确报告已删除和残留状态。
+/// 移动后的源对象查询结果与默认构造一致：成功、零计数且无错误，可重新赋值。
 class QCURL_EXPORT QCNetworkCacheClearResult
 {
 public:
@@ -163,11 +174,16 @@ public:
 
     QCNetworkCacheClearResult();
     QCNetworkCacheClearResult(const QCNetworkCacheClearResult &other);
+    /// 移动共享状态，源对象恢复默认查询语义并可重新写入。
     QCNetworkCacheClearResult(QCNetworkCacheClearResult &&other) noexcept;
     ~QCNetworkCacheClearResult();
 
     QCNetworkCacheClearResult &operator=(const QCNetworkCacheClearResult &other);
+    /// 移动赋值共享状态，不分离或分配数据。
     QCNetworkCacheClearResult &operator=(QCNetworkCacheClearResult &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkCacheClearResult &other) noexcept;
 
     /// 构造完整成功结果；remainingBytes 通常为零。
     [[nodiscard]] static QCNetworkCacheClearResult success(qint64 removedCount,
@@ -285,5 +301,8 @@ private:
 };
 
 } // namespace QCurl
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkCacheMetadata)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkCacheLookupResult)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkCacheClearResult)
 
 #endif // QCNETWORKCACHE_H

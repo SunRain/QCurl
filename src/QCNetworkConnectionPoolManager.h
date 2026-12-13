@@ -16,13 +16,13 @@
 #include <QSharedDataPointer>
 
 namespace QCurl {
+class QCNetworkConnectionPoolStatisticsData;
 
 namespace Internal {
 class QCNetworkConnectionPoolManagerInternal;
 }
 
 class QCNetworkConnectionPoolManagerPrivate;
-class QCNetworkConnectionPoolStatisticsData;
 
 /// 连接池统计快照，按值返回给调用方读取。
 class QCURL_EXPORT QCNetworkConnectionPoolStatistics
@@ -35,6 +35,9 @@ public:
 
     QCNetworkConnectionPoolStatistics &operator=(const QCNetworkConnectionPoolStatistics &other);
     QCNetworkConnectionPoolStatistics &operator=(QCNetworkConnectionPoolStatistics &&other) noexcept;
+
+    /// 交换共享值，不分配或复制数据。
+    void swap(QCNetworkConnectionPoolStatistics &other) noexcept;
 
     /// 自进程启动或上次重置以来结束的网络请求数，含失败、取消和销毁，不含缓存/mock。
     [[nodiscard]] qint64 totalRequests() const;
@@ -148,5 +151,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkConnectionPoolStatistics)
 
 #endif // QCNETWORKCONNECTIONPOOLMANAGER_H

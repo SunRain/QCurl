@@ -57,6 +57,7 @@ public:
      */
     QCMultipartFormData();
     QCMultipartFormData(const QCMultipartFormData &other);
+    /// 转移共享状态；源对象可析构或重新赋值。
     QCMultipartFormData(QCMultipartFormData &&other) noexcept;
 
     /**
@@ -65,7 +66,11 @@ public:
     ~QCMultipartFormData();
 
     QCMultipartFormData &operator=(const QCMultipartFormData &other);
+    /// 转移共享状态并释放原值，支持自移动赋值。
     QCMultipartFormData &operator=(QCMultipartFormData &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCMultipartFormData &other) noexcept;
 
     /**
      * @brief 添加文本字段
@@ -191,5 +196,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCMultipartFormData)
 
 #endif // QCMULTIPARTFORMDATA_H

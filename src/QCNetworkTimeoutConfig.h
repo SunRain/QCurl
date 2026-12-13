@@ -49,10 +49,15 @@ class QCURL_EXPORT QCNetworkTimeoutConfig
 public:
     QCNetworkTimeoutConfig();
     QCNetworkTimeoutConfig(const QCNetworkTimeoutConfig &other);
-    QCNetworkTimeoutConfig(QCNetworkTimeoutConfig &&other);
+    /// 移动共享状态；源对象可析构或重新赋值。
+    QCNetworkTimeoutConfig(QCNetworkTimeoutConfig &&other) noexcept;
     ~QCNetworkTimeoutConfig();
     QCNetworkTimeoutConfig &operator=(const QCNetworkTimeoutConfig &other);
-    QCNetworkTimeoutConfig &operator=(QCNetworkTimeoutConfig &&other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
+    QCNetworkTimeoutConfig &operator=(QCNetworkTimeoutConfig &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkTimeoutConfig &other) noexcept;
 
     /**
      * @brief 连接超时（可选）
@@ -120,5 +125,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkTimeoutConfig)
 
 #endif // QCNETWORKTIMEOUTCONFIG_H

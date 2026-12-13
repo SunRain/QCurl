@@ -24,18 +24,22 @@ public:
 
 QCNetworkSslConfig::QCNetworkSslConfig()
     : d(new QCNetworkSslConfigData)
-{
-}
+{}
 
 QCNetworkSslConfig::QCNetworkSslConfig(const QCNetworkSslConfig &other) = default;
 
-QCNetworkSslConfig::QCNetworkSslConfig(QCNetworkSslConfig &&other) = default;
+QCNetworkSslConfig::QCNetworkSslConfig(QCNetworkSslConfig &&other) noexcept = default;
 
 QCNetworkSslConfig::~QCNetworkSslConfig() = default;
 
 QCNetworkSslConfig &QCNetworkSslConfig::operator=(const QCNetworkSslConfig &other) = default;
 
-QCNetworkSslConfig &QCNetworkSslConfig::operator=(QCNetworkSslConfig &&other) = default;
+QCNetworkSslConfig &QCNetworkSslConfig::operator=(QCNetworkSslConfig &&other) noexcept = default;
+
+void QCNetworkSslConfig::swap(QCNetworkSslConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 bool QCNetworkSslConfig::verifyPeer() const
 {

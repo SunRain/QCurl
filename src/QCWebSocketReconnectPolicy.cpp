@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace QCurl {
 
@@ -23,23 +24,21 @@ constexpr std::chrono::milliseconds kDefaultMaxDelay{30000};
 constexpr std::chrono::milliseconds kAggressiveMaxDelay{60000};
 constexpr std::chrono::milliseconds kMaxTimerDelay{std::numeric_limits<int>::max()};
 
-const QCWebSocketReconnectPolicy::CloseCodeSet kDefaultRetriableCloseCodes{
-    QCWebSocket::CloseCode::GoingAway,
-    QCWebSocket::CloseCode::AbnormalClosure,
-    QCWebSocket::CloseCode::InternalError,
-};
-
 } // namespace
 
 /// WebSocket 重连策略的共享负载；不保存 socket 运行时状态。
 class QCWebSocketReconnectPolicyData : public QSharedData
 {
 public:
-    int maxRetries                                               = kNoRetries;
-    std::chrono::milliseconds initialDelay                       = kDefaultInitialDelay;
-    double backoffMultiplier                                     = kDefaultBackoffMultiplier;
-    std::chrono::milliseconds maxDelay                           = kDefaultMaxDelay;
-    QCWebSocketReconnectPolicy::CloseCodeSet retriableCloseCodes = kDefaultRetriableCloseCodes;
+    int maxRetries                         = kNoRetries;
+    std::chrono::milliseconds initialDelay = kDefaultInitialDelay;
+    double backoffMultiplier               = kDefaultBackoffMultiplier;
+    std::chrono::milliseconds maxDelay     = kDefaultMaxDelay;
+    QCWebSocketReconnectPolicy::CloseCodeSet retriableCloseCodes{
+        QCWebSocket::CloseCode::GoingAway,
+        QCWebSocket::CloseCode::AbnormalClosure,
+        QCWebSocket::CloseCode::InternalError,
+    };
 };
 
 QCWebSocketReconnectPolicy::QCWebSocketReconnectPolicy()
@@ -49,8 +48,10 @@ QCWebSocketReconnectPolicy::QCWebSocketReconnectPolicy()
 QCWebSocketReconnectPolicy::QCWebSocketReconnectPolicy(
     const QCWebSocketReconnectPolicy &other) = default;
 
-QCWebSocketReconnectPolicy::QCWebSocketReconnectPolicy(
-    QCWebSocketReconnectPolicy &&other) noexcept = default;
+QCWebSocketReconnectPolicy::QCWebSocketReconnectPolicy(QCWebSocketReconnectPolicy &&other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCWebSocketReconnectPolicy::~QCWebSocketReconnectPolicy() = default;
 
@@ -58,7 +59,17 @@ QCWebSocketReconnectPolicy &QCWebSocketReconnectPolicy::operator=(
     const QCWebSocketReconnectPolicy &other) = default;
 
 QCWebSocketReconnectPolicy &QCWebSocketReconnectPolicy::operator=(
-    QCWebSocketReconnectPolicy &&other) noexcept = default;
+    QCWebSocketReconnectPolicy &&other) noexcept
+{
+    QCWebSocketReconnectPolicy moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCWebSocketReconnectPolicy::swap(QCWebSocketReconnectPolicy &other) noexcept
+{
+    d.swap(other.d);
+}
 
 int QCWebSocketReconnectPolicy::maxRetries() const noexcept
 {

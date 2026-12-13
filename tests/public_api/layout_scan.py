@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from tests.public_api.layout_scan_parse import ExportedType
 from tests.public_api.layout_scan_parse import collect_exported_types
 from tests.public_api.layout_scan_parse import split_private_statements
 from tests.public_api.layout_scan_parse import split_public_statements
@@ -131,11 +132,11 @@ def has_public_method_signature_with_type(body: str, type_name: str, *, default_
 
 
 def collect_cpp_sources(source_root: Path) -> str:
-    """Concatenate C++ sources for out-of-line definition checks."""
+    """逐文件清洗注释和字符串，汇总用于库内定义检查的 C++ 源码。"""
     parts: list[str] = []
     for suffix in ("*.cpp", "*.cc", "*.cxx"):
         for path in source_root.rglob(suffix):
-            parts.append(path.read_text(encoding="utf-8"))
+            parts.append(strip_comments_and_strings(path.read_text(encoding="utf-8")))
     return "\n".join(parts)
 
 
@@ -208,154 +209,160 @@ def load_allowlist(path: Path) -> set[str]:
     return keys
 
 
+def _collect_field_findings(
+    header: str, exported: ExportedType, body: str
+) -> list[GuardrailFinding]:
+    """检查公开字段及绕过私有数据持有者的布局字段。"""
+    findings: list[GuardrailFinding] = []
+    default_public = exported.kind == "struct"
+    public_statements = split_public_statements(body, default_public=default_public)
+    if type_public_field_exists(public_statements):
+        findings.append(
+            GuardrailFinding(
+                key=f"public-fields:{header}:{exported.name}",
+                message=f"{header}:{exported.line}: exported type `{exported.name}` has public data fields",
+            )
+        )
+
+    private_layout_fields = direct_private_layout_fields(
+        split_private_statements(body, default_public=default_public)
+    )
+    if private_layout_fields:
+        fields = ", ".join(private_layout_fields[:3])
+        findings.append(
+            GuardrailFinding(
+                key=f"private-layout:direct-fields:{header}:{exported.name}",
+                message=(
+                    f"{header}:{exported.line}: exported type `{exported.name}` stores private "
+                    f"data fields in its ABI layout; use FooData/FooPrivate holder instead: {fields}"
+                ),
+            )
+        )
+    return findings
+
+
+def _collect_struct_findings(
+    header: str, exported: ExportedType, body: str, exported_struct_names: list[str]
+) -> list[GuardrailFinding]:
+    """检查嵌套公开结构体及成员签名中的结构体暴露。"""
+    findings: list[GuardrailFinding] = []
+    default_public = exported.kind == "struct"
+    nested_structs = collect_nested_public_structs(body, default_public=default_public)
+    for nested in nested_structs:
+        findings.append(
+            GuardrailFinding(
+                key=f"struct-layout:nested:{header}:{exported.name}::{nested}",
+                message=(
+                    f"{header}:{exported.line}: exported type `{exported.name}` exposes nested struct "
+                    f"`{nested}` in public API"
+                ),
+            )
+        )
+
+    signature_struct_names = exported_struct_names + nested_structs
+    for struct_name in sorted(set(signature_struct_names)):
+        if has_public_method_signature_with_type(
+            body,
+            struct_name,
+            default_public=default_public,
+        ):
+            findings.append(
+                GuardrailFinding(
+                    key=f"struct-layout:signature:{header}:{exported.name}:{struct_name}",
+                    message=(
+                        f"{header}:{exported.line}: exported signature in `{exported.name}` references "
+                        f"struct type `{struct_name}`"
+                    ),
+                )
+            )
+    return findings
+
+
+def _member_definition_finding(
+    header: str,
+    exported: ExportedType,
+    member: str,
+    fragment: str | None,
+    source_text: str,
+) -> GuardrailFinding | None:
+    """检查特殊成员是否具有显式声明和库内定义。"""
+    if fragment is None:
+        return GuardrailFinding(
+            key=f"out-of-line:implicit:{header}:{exported.name}:{member}",
+            message=(
+                f"{header}:{exported.line}: `{exported.name}` is missing explicit `{member}` "
+                "declaration for incomplete-type holder"
+            ),
+        )
+    if "= default" in fragment or "{" in fragment:
+        return GuardrailFinding(
+            key=f"out-of-line:inline-or-default:{header}:{exported.name}:{member}",
+            message=(
+                f"{header}:{exported.line}: `{exported.name}` has `{member}` inline/default "
+                "in header; must be out-of-line"
+            ),
+        )
+    if not has_out_of_line_definition(source_text, exported.name, member):
+        return GuardrailFinding(
+            key=f"out-of-line:missing-def:{header}:{exported.name}:{member}",
+            message=(
+                f"{header}:{exported.line}: `{exported.name}` declares `{member}` but no "
+                "out-of-line definition was found in source files"
+            ),
+        )
+    return None
+
+
+def _collect_special_member_findings(
+    header: str, exported: ExportedType, body: str, source_text: str
+) -> list[GuardrailFinding]:
+    """检查不完整类型持有者的特殊成员；析构特化不豁免内联移动。"""
+    has_incomplete_holder = (
+        "QScopedPointer<" in body
+        or "QSharedDataPointer<" in body
+        or "std::unique_ptr<" in body
+    )
+    if not has_incomplete_holder:
+        return []
+
+    non_copyable = "Q_DISABLE_COPY" in body or exported.inherits_qobject
+    required_members = ["destructor"]
+    optional_members: list[str] = ["move_ctor", "move_assign"]
+    if not non_copyable:
+        required_members.extend(["copy_ctor", "copy_assign"])
+    else:
+        optional_members.extend(["copy_ctor", "copy_assign"])
+
+    findings: list[GuardrailFinding] = []
+    for member in required_members + optional_members:
+        fragment = find_member_fragment(body, exported.name, member)
+        if fragment is None:
+            if member in optional_members:
+                continue
+        elif "= delete" in fragment:
+            continue
+        finding = _member_definition_finding(header, exported, member, fragment, source_text)
+        if finding is not None:
+            findings.append(finding)
+    return findings
+
+
 def collect_layout_findings(
     header: str,
     stripped_header: str,
     source_text: str,
 ) -> list[GuardrailFinding]:
-    """Collect ABI/layout findings for one public header."""
+    """按声明顺序汇总单个公开头文件的 ABI 与布局检查结果。"""
     findings: list[GuardrailFinding] = []
     exported_types = collect_exported_types(stripped_header)
-
     exported_struct_names = [t.name for t in exported_types if t.kind == "struct"]
     for exported in exported_types:
         body = stripped_header[exported.body_start + 1 : exported.body_end]
-        default_public = exported.kind == "struct"
-        public_statements = split_public_statements(body, default_public=default_public)
-
-        if type_public_field_exists(public_statements):
-            findings.append(
-                GuardrailFinding(
-                    key=f"public-fields:{header}:{exported.name}",
-                    message=f"{header}:{exported.line}: exported type `{exported.name}` has public data fields",
-                )
-            )
-
-        private_layout_fields = direct_private_layout_fields(
-            split_private_statements(body, default_public=default_public)
+        findings.extend(_collect_field_findings(header, exported, body))
+        findings.extend(_collect_struct_findings(header, exported, body, exported_struct_names))
+        findings.extend(
+            _collect_special_member_findings(header, exported, body, source_text)
         )
-        if private_layout_fields:
-            fields = ", ".join(private_layout_fields[:3])
-            findings.append(
-                GuardrailFinding(
-                    key=f"private-layout:direct-fields:{header}:{exported.name}",
-                    message=(
-                        f"{header}:{exported.line}: exported type `{exported.name}` stores private "
-                        f"data fields in its ABI layout; use FooData/FooPrivate holder instead: {fields}"
-                    ),
-                )
-            )
-
-        nested_structs = collect_nested_public_structs(body, default_public=default_public)
-        for nested in nested_structs:
-            findings.append(
-                GuardrailFinding(
-                    key=f"struct-layout:nested:{header}:{exported.name}::{nested}",
-                    message=(
-                        f"{header}:{exported.line}: exported type `{exported.name}` exposes nested struct "
-                        f"`{nested}` in public API"
-                    ),
-                )
-            )
-
-        signature_struct_names = exported_struct_names + nested_structs
-        for struct_name in sorted(set(signature_struct_names)):
-            if has_public_method_signature_with_type(
-                body,
-                struct_name,
-                default_public=default_public,
-            ):
-                findings.append(
-                    GuardrailFinding(
-                        key=f"struct-layout:signature:{header}:{exported.name}:{struct_name}",
-                        message=(
-                            f"{header}:{exported.line}: exported signature in `{exported.name}` references "
-                            f"struct type `{struct_name}`"
-                        ),
-                    )
-                )
-
-        has_incomplete_holder = (
-            "QScopedPointer<" in body
-            or "QSharedDataPointer<" in body
-            or "std::unique_ptr<" in body
-        )
-        if not has_incomplete_holder:
-            continue
-
-        non_copyable = "Q_DISABLE_COPY" in body or exported.inherits_qobject
-
-        required_members = ["destructor"]
-        optional_members: list[str] = ["move_ctor", "move_assign"]
-        if not non_copyable:
-            required_members.extend(["copy_ctor", "copy_assign"])
-        else:
-            optional_members.extend(["copy_ctor", "copy_assign"])
-
-        for member in required_members:
-            fragment = find_member_fragment(body, exported.name, member)
-            if fragment is None:
-                findings.append(
-                    GuardrailFinding(
-                        key=f"out-of-line:implicit:{header}:{exported.name}:{member}",
-                        message=(
-                            f"{header}:{exported.line}: `{exported.name}` is missing explicit `{member}` "
-                            "declaration for incomplete-type holder"
-                        ),
-                    )
-                )
-                continue
-
-            if "= delete" in fragment:
-                continue
-            if "= default" in fragment or "{" in fragment:
-                findings.append(
-                    GuardrailFinding(
-                        key=f"out-of-line:inline-or-default:{header}:{exported.name}:{member}",
-                        message=(
-                            f"{header}:{exported.line}: `{exported.name}` has `{member}` inline/default "
-                            "in header; must be out-of-line"
-                        ),
-                    )
-                )
-                continue
-
-            if not has_out_of_line_definition(source_text, exported.name, member):
-                findings.append(
-                    GuardrailFinding(
-                        key=f"out-of-line:missing-def:{header}:{exported.name}:{member}",
-                        message=(
-                            f"{header}:{exported.line}: `{exported.name}` declares `{member}` but no "
-                            "out-of-line definition was found in source files"
-                        ),
-                    )
-                )
-
-        for member in optional_members:
-            fragment = find_member_fragment(body, exported.name, member)
-            if fragment is None or "= delete" in fragment:
-                continue
-            if "= default" in fragment or "{" in fragment:
-                findings.append(
-                    GuardrailFinding(
-                        key=f"out-of-line:inline-or-default:{header}:{exported.name}:{member}",
-                        message=(
-                            f"{header}:{exported.line}: `{exported.name}` has `{member}` inline/default "
-                            "in header; must be out-of-line"
-                        ),
-                    )
-                )
-                continue
-            if not has_out_of_line_definition(source_text, exported.name, member):
-                findings.append(
-                    GuardrailFinding(
-                        key=f"out-of-line:missing-def:{header}:{exported.name}:{member}",
-                        message=(
-                            f"{header}:{exported.line}: `{exported.name}` declares `{member}` but no "
-                            "out-of-line definition was found in source files"
-                        ),
-                    )
-                )
 
     for struct_name in sorted(set(exported_struct_names)):
         if has_top_level_exported_signature_with_type(stripped_header, struct_name):

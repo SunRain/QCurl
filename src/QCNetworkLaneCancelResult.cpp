@@ -75,6 +75,11 @@ QCNetworkLaneCancelResult &QCNetworkLaneCancelResult::operator=(
 QCNetworkLaneCancelResult &QCNetworkLaneCancelResult::operator=(
     QCNetworkLaneCancelResult &&other) noexcept = default;
 
+void QCNetworkLaneCancelResult::swap(QCNetworkLaneCancelResult &other) noexcept
+{
+    d.swap(other.d);
+}
+
 QCNetworkLaneCancelResult QCNetworkLaneCancelResult::success(int cancelledRequests)
 {
     Q_ASSERT(cancelledRequests >= 0);

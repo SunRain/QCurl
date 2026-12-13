@@ -71,7 +71,7 @@ QCNetworkProxyConfig::ProxyTlsConfig::ProxyTlsConfig()
 
 QCNetworkProxyConfig::ProxyTlsConfig::ProxyTlsConfig(const ProxyTlsConfig &other) = default;
 
-QCNetworkProxyConfig::ProxyTlsConfig::ProxyTlsConfig(ProxyTlsConfig &&other) = default;
+QCNetworkProxyConfig::ProxyTlsConfig::ProxyTlsConfig(ProxyTlsConfig &&other) noexcept = default;
 
 QCNetworkProxyConfig::ProxyTlsConfig::~ProxyTlsConfig() = default;
 
@@ -79,7 +79,12 @@ QCNetworkProxyConfig::ProxyTlsConfig &QCNetworkProxyConfig::ProxyTlsConfig::oper
     const ProxyTlsConfig &other) = default;
 
 QCNetworkProxyConfig::ProxyTlsConfig &QCNetworkProxyConfig::ProxyTlsConfig::operator=(
-    ProxyTlsConfig &&other) = default;
+    ProxyTlsConfig &&other) noexcept = default;
+
+void QCNetworkProxyConfig::ProxyTlsConfig::swap(ProxyTlsConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 bool QCNetworkProxyConfig::ProxyTlsConfig::verifyPeer() const
 {
@@ -160,13 +165,19 @@ QCNetworkProxyConfig::QCNetworkProxyConfig()
 
 QCNetworkProxyConfig::QCNetworkProxyConfig(const QCNetworkProxyConfig &other) = default;
 
-QCNetworkProxyConfig::QCNetworkProxyConfig(QCNetworkProxyConfig &&other) = default;
+QCNetworkProxyConfig::QCNetworkProxyConfig(QCNetworkProxyConfig &&other) noexcept = default;
 
 QCNetworkProxyConfig::~QCNetworkProxyConfig() = default;
 
 QCNetworkProxyConfig &QCNetworkProxyConfig::operator=(const QCNetworkProxyConfig &other) = default;
 
-QCNetworkProxyConfig &QCNetworkProxyConfig::operator=(QCNetworkProxyConfig &&other) = default;
+QCNetworkProxyConfig &QCNetworkProxyConfig::operator=(
+    QCNetworkProxyConfig &&other) noexcept = default;
+
+void QCNetworkProxyConfig::swap(QCNetworkProxyConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCNetworkProxyConfig::ProxyType QCNetworkProxyConfig::type() const
 {

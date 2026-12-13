@@ -16,9 +16,13 @@ find_package(QCurl 2.4.0 CONFIG REQUIRED
 
 add_executable(qcurl_public_api_consumer_smoke
     main.cpp
+    request_setup_probe.cpp
+    content_probe.cpp
+    manager_control_probe.cpp
     request_config_probe.cpp
     cookie_async_result_probe.cpp
     scheduler_probe.cpp
+    value_semantics_probe.cpp
 )
 target_link_libraries(qcurl_public_api_consumer_smoke
     PRIVATE

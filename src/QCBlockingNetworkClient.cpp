@@ -95,8 +95,7 @@ public:
 
 QCBlockingNetworkClient::QCBlockingNetworkClient()
     : d(new QCBlockingNetworkClientData)
-{
-}
+{}
 
 QCBlockingNetworkClient::QCBlockingNetworkClient(Options options)
     : d(new QCBlockingNetworkClientData)
@@ -106,15 +105,27 @@ QCBlockingNetworkClient::QCBlockingNetworkClient(Options options)
 
 QCBlockingNetworkClient::QCBlockingNetworkClient(const QCBlockingNetworkClient &other) = default;
 
-QCBlockingNetworkClient::QCBlockingNetworkClient(QCBlockingNetworkClient &&other) noexcept = default;
+QCBlockingNetworkClient::QCBlockingNetworkClient(QCBlockingNetworkClient &&other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCBlockingNetworkClient::~QCBlockingNetworkClient() = default;
 
 QCBlockingNetworkClient &QCBlockingNetworkClient::operator=(
     const QCBlockingNetworkClient &other) = default;
 
-QCBlockingNetworkClient &QCBlockingNetworkClient::operator=(
-    QCBlockingNetworkClient &&other) noexcept = default;
+QCBlockingNetworkClient &QCBlockingNetworkClient::operator=(QCBlockingNetworkClient &&other) noexcept
+{
+    QCBlockingNetworkClient moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCBlockingNetworkClient::swap(QCBlockingNetworkClient &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCBlockingNetworkClient::Options QCBlockingNetworkClient::options() const
 {

@@ -27,15 +27,20 @@ QCNetworkRedirectConfig::QCNetworkRedirectConfig()
 
 QCNetworkRedirectConfig::QCNetworkRedirectConfig(const QCNetworkRedirectConfig &other) = default;
 
-QCNetworkRedirectConfig::QCNetworkRedirectConfig(QCNetworkRedirectConfig &&other) = default;
+QCNetworkRedirectConfig::QCNetworkRedirectConfig(QCNetworkRedirectConfig &&other) noexcept = default;
 
 QCNetworkRedirectConfig::~QCNetworkRedirectConfig() = default;
 
-QCNetworkRedirectConfig &QCNetworkRedirectConfig::operator=(const QCNetworkRedirectConfig &other)
-    = default;
+QCNetworkRedirectConfig &QCNetworkRedirectConfig::operator=(
+    const QCNetworkRedirectConfig &other) = default;
 
-QCNetworkRedirectConfig &QCNetworkRedirectConfig::operator=(QCNetworkRedirectConfig &&other)
-    = default;
+QCNetworkRedirectConfig &QCNetworkRedirectConfig::operator=(
+    QCNetworkRedirectConfig &&other) noexcept = default;
+
+void QCNetworkRedirectConfig::swap(QCNetworkRedirectConfig &other) noexcept
+{
+    d.swap(other.d);
+}
 
 bool QCNetworkRedirectConfig::followLocation() const
 {
@@ -52,8 +57,7 @@ std::optional<int> QCNetworkRedirectConfig::maxRedirects() const
     return d->maxRedirects;
 }
 
-QCNetworkConfigUpdateResult QCNetworkRedirectConfig::setMaxRedirects(
-    std::optional<int> maxRedirects)
+QCNetworkConfigUpdateResult QCNetworkRedirectConfig::setMaxRedirects(std::optional<int> maxRedirects)
 {
     if (maxRedirects.has_value() && maxRedirects.value() < 0) {
         return QCNetworkConfigUpdateResult::InvalidArgument;

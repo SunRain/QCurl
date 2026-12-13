@@ -149,13 +149,19 @@ QCNetworkRetryPolicy::QCNetworkRetryPolicy()
 
 QCNetworkRetryPolicy::QCNetworkRetryPolicy(const QCNetworkRetryPolicy &other) = default;
 
-QCNetworkRetryPolicy::QCNetworkRetryPolicy(QCNetworkRetryPolicy &&other) = default;
+QCNetworkRetryPolicy::QCNetworkRetryPolicy(QCNetworkRetryPolicy &&other) noexcept = default;
 
 QCNetworkRetryPolicy::~QCNetworkRetryPolicy() = default;
 
 QCNetworkRetryPolicy &QCNetworkRetryPolicy::operator=(const QCNetworkRetryPolicy &other) = default;
 
-QCNetworkRetryPolicy &QCNetworkRetryPolicy::operator=(QCNetworkRetryPolicy &&other) = default;
+QCNetworkRetryPolicy &QCNetworkRetryPolicy::operator=(
+    QCNetworkRetryPolicy &&other) noexcept = default;
+
+void QCNetworkRetryPolicy::swap(QCNetworkRetryPolicy &other) noexcept
+{
+    d.swap(other.d);
+}
 
 int QCNetworkRetryPolicy::maxRetries() const
 {

@@ -6,9 +6,10 @@
 #ifndef QCWEBSOCKETRECONNECTPOLICY_H
 #define QCWEBSOCKETRECONNECTPOLICY_H
 
+#include "QCGlobal.h"
+
 #ifdef QCURL_WEBSOCKET_SUPPORT
 
-#include "QCGlobal.h"
 #include "QCWebSocket.h"
 
 #include <QSet>
@@ -74,11 +75,16 @@ public:
      */
     QCWebSocketReconnectPolicy();
     QCWebSocketReconnectPolicy(const QCWebSocketReconnectPolicy &other);
+    /// 移动共享策略；源对象可析构或重新赋值。
     QCWebSocketReconnectPolicy(QCWebSocketReconnectPolicy &&other) noexcept;
     ~QCWebSocketReconnectPolicy();
 
     QCWebSocketReconnectPolicy &operator=(const QCWebSocketReconnectPolicy &other);
+    /// 移动赋值共享策略；源对象可析构或重新赋值。
     QCWebSocketReconnectPolicy &operator=(QCWebSocketReconnectPolicy &&other) noexcept;
+
+    /// 交换共享策略，不分离或分配数据。
+    void swap(QCWebSocketReconnectPolicy &other) noexcept;
 
     // ==================
     // 重连参数
@@ -189,6 +195,8 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCWebSocketReconnectPolicy)
 
 #endif // QCURL_WEBSOCKET_SUPPORT
 #endif // QCWEBSOCKETRECONNECTPOLICY_H

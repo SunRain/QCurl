@@ -38,11 +38,16 @@ class QCURL_EXPORT QCNetworkBody final
 public:
     QCNetworkBody();
     QCNetworkBody(const QCNetworkBody &other);
+    /// 移动共享状态；源对象可析构或重新赋值。
     QCNetworkBody(QCNetworkBody &&other) noexcept;
     ~QCNetworkBody();
 
     QCNetworkBody &operator=(const QCNetworkBody &other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
     QCNetworkBody &operator=(QCNetworkBody &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkBody &other) noexcept;
 
     /**
      * @brief 构造紧凑 JSON 请求体。
@@ -85,5 +90,7 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkBody)
 
 #endif // QCNETWORKBODY_H

@@ -31,8 +31,7 @@ public:
 
 QCNetworkLaneKey::QCNetworkLaneKey()
     : d(new QCNetworkLaneKeyData)
-{
-}
+{}
 
 QCNetworkLaneKey::QCNetworkLaneKey(const QCNetworkLaneKey &other) = default;
 
@@ -43,6 +42,11 @@ QCNetworkLaneKey::~QCNetworkLaneKey() = default;
 QCNetworkLaneKey &QCNetworkLaneKey::operator=(const QCNetworkLaneKey &other) = default;
 
 QCNetworkLaneKey &QCNetworkLaneKey::operator=(QCNetworkLaneKey &&other) noexcept = default;
+
+void QCNetworkLaneKey::swap(QCNetworkLaneKey &other) noexcept
+{
+    d.swap(other.d);
+}
 
 bool comparesEqual(const QCNetworkLaneKey &lhs, const QCNetworkLaneKey &rhs)
 {

@@ -3,6 +3,7 @@
 #include <QSharedData>
 
 #include <limits>
+#include <utility>
 
 namespace QCurl {
 
@@ -38,8 +39,7 @@ public:
 
 QCTransferProgress::QCTransferProgress()
     : d(new QCTransferProgressData)
-{
-}
+{}
 
 QCTransferProgress::QCTransferProgress(qint64 bytesReceived,
                                        qint64 bytesTotal,
@@ -55,13 +55,26 @@ QCTransferProgress::QCTransferProgress(qint64 bytesReceived,
 
 QCTransferProgress::QCTransferProgress(const QCTransferProgress &other) = default;
 
-QCTransferProgress::QCTransferProgress(QCTransferProgress &&other) noexcept = default;
+QCTransferProgress::QCTransferProgress(QCTransferProgress &&other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCTransferProgress::~QCTransferProgress() = default;
 
 QCTransferProgress &QCTransferProgress::operator=(const QCTransferProgress &other) = default;
 
-QCTransferProgress &QCTransferProgress::operator=(QCTransferProgress &&other) noexcept = default;
+QCTransferProgress &QCTransferProgress::operator=(QCTransferProgress &&other) noexcept
+{
+    QCTransferProgress moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCTransferProgress::swap(QCTransferProgress &other) noexcept
+{
+    d.swap(other.d);
+}
 
 qint64 QCTransferProgress::bytesReceived() const noexcept
 {
@@ -83,16 +96,14 @@ qint64 QCTransferProgress::uploadTotal() const noexcept
     return d->uploadTotal;
 }
 
-QCBlockingRequestOptions::QCBlockingRequestOptions()
-    : d(new QCBlockingRequestOptionsData)
+QCBlockingRequestOptions::QCBlockingRequestOptions() = default;
+
+QCBlockingRequestOptions::QCBlockingRequestOptions(const QCBlockingRequestOptions &other) = default;
+
+QCBlockingRequestOptions::QCBlockingRequestOptions(QCBlockingRequestOptions &&other) noexcept
 {
+    d.swap(other.d);
 }
-
-QCBlockingRequestOptions::QCBlockingRequestOptions(const QCBlockingRequestOptions &other) =
-    default;
-
-QCBlockingRequestOptions::QCBlockingRequestOptions(QCBlockingRequestOptions &&other) noexcept =
-    default;
 
 QCBlockingRequestOptions::~QCBlockingRequestOptions() = default;
 
@@ -100,65 +111,91 @@ QCBlockingRequestOptions &QCBlockingRequestOptions::operator=(
     const QCBlockingRequestOptions &other) = default;
 
 QCBlockingRequestOptions &QCBlockingRequestOptions::operator=(
-    QCBlockingRequestOptions &&other) noexcept = default;
+    QCBlockingRequestOptions &&other) noexcept
+{
+    QCBlockingRequestOptions moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCBlockingRequestOptions::swap(QCBlockingRequestOptions &other) noexcept
+{
+    d.swap(other.d);
+}
 
 qint64 QCBlockingRequestOptions::maxInMemoryBodyBytes() const noexcept
 {
-    return d->maxInMemoryBodyBytes;
+    return d ? d->maxInMemoryBodyBytes : QCBlockingRequestOptionsData::DefaultMaxInMemoryBodyBytes;
 }
 
-void QCBlockingRequestOptions::setMaxInMemoryBodyBytes(qint64 bytes) noexcept
+void QCBlockingRequestOptions::setMaxInMemoryBodyBytes(qint64 bytes)
 {
-    if (bytes < 0) {
-        d->maxInMemoryBodyBytes = std::numeric_limits<qint64>::max();
-        return;
+    if (!d) {
+        d = new QCBlockingRequestOptionsData;
     }
-    d->maxInMemoryBodyBytes = bytes;
+    d->maxInMemoryBodyBytes = bytes < 0 ? std::numeric_limits<qint64>::max() : bytes;
 }
 
 QCBlockingProgressCallback QCBlockingRequestOptions::progressCallback() const noexcept
 {
-    return d->progressCallback;
+    return d ? d->progressCallback : nullptr;
 }
 
 void *QCBlockingRequestOptions::progressCallbackUserData() const noexcept
 {
-    return d->progressCallbackUserData;
+    return d ? d->progressCallbackUserData : nullptr;
 }
 
 void QCBlockingRequestOptions::setProgressCallback(QCBlockingProgressCallback callback,
-                                                   void *userData) noexcept
+                                                   void *userData)
 {
+    if (!d) {
+        d = new QCBlockingRequestOptionsData;
+    }
     d->progressCallback         = callback;
     d->progressCallbackUserData = callback ? userData : nullptr;
 }
 
 QCCookieSnapshot QCBlockingRequestOptions::cookieSnapshot() const
 {
-    return d->cookieSnapshot;
+    return d ? d->cookieSnapshot : QCCookieSnapshot();
 }
 
 void QCBlockingRequestOptions::setCookieSnapshot(const QCCookieSnapshot &cookies)
 {
+    if (!d) {
+        d = new QCBlockingRequestOptionsData;
+    }
     d->cookieSnapshot = cookies;
 }
 
 QCBlockingNetworkClient::Options::Options()
     : d(new QCBlockingNetworkClientOptionsData)
-{
-}
+{}
 
 QCBlockingNetworkClient::Options::Options(const Options &other) = default;
 
-QCBlockingNetworkClient::Options::Options(Options &&other) noexcept = default;
+QCBlockingNetworkClient::Options::Options(Options &&other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCBlockingNetworkClient::Options::~Options() = default;
 
 QCBlockingNetworkClient::Options &QCBlockingNetworkClient::Options::operator=(
     const Options &other) = default;
 
-QCBlockingNetworkClient::Options &QCBlockingNetworkClient::Options::operator=(
-    Options &&other) noexcept = default;
+QCBlockingNetworkClient::Options &QCBlockingNetworkClient::Options::operator=(Options &&other) noexcept
+{
+    Options moved(std::move(other));
+    swap(moved);
+    return *this;
+}
+
+void QCBlockingNetworkClient::Options::swap(Options &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCBlockingNetworkClient::ApplicationThreadPolicy
 QCBlockingNetworkClient::Options::applicationThreadPolicy() const noexcept
@@ -166,8 +203,7 @@ QCBlockingNetworkClient::Options::applicationThreadPolicy() const noexcept
     return d->applicationThreadPolicy;
 }
 
-void QCBlockingNetworkClient::Options::setApplicationThreadPolicy(
-    ApplicationThreadPolicy policy) noexcept
+void QCBlockingNetworkClient::Options::setApplicationThreadPolicy(ApplicationThreadPolicy policy)
 {
     d->applicationThreadPolicy = policy;
 }

@@ -211,6 +211,7 @@ private Q_SLOTS:
     void requestBodyReadFailures();
     void requestBodySeekFailures_data();
     void requestBodySeekFailures();
+    void appliesCookieSnapshotAndReturnsCookieDelta_data();
     void appliesCookieSnapshotAndReturnsCookieDelta();
     void downloadUsesCookieSnapshot_data();
     void downloadUsesCookieSnapshot();
@@ -222,6 +223,7 @@ private Q_SLOTS:
     void rejectsInvalidDevice();
     void rejectsCrossThreadDevice();
     void rejectsSequentialDeviceWithoutExplicitSize();
+    void getRejectsBodyOverMemoryLimit_data();
     void getRejectsBodyOverMemoryLimit();
     void getReportsProgress();
     void getCanBeCancelledFromProgressCallback();
@@ -413,14 +415,25 @@ void tst_QCBlockingNetworkClient::requestBodySeekFailures()
     QCOMPARE(state.offset, qint64(1));
 }
 
+void tst_QCBlockingNetworkClient::appliesCookieSnapshotAndReturnsCookieDelta_data()
+{
+    QTest::addColumn<bool>("clearCopies");
+    QTest::newRow("shared-write") << false;
+    QTest::newRow("shared-clear") << true;
+}
+
 void tst_QCBlockingNetworkClient::appliesCookieSnapshotAndReturnsCookieDelta()
 {
+    QFETCH(bool, clearCopies);
     UploadEchoServer server;
-    QVERIFY(server.start(2));
+    QVERIFY(server.start(3));
 
+    QCCookieSnapshot snapshot({QCCookie("session", "input")});
     QCBlockingRequestOptions requestOptions;
-    requestOptions.setCookieSnapshot(
-        QCCookieSnapshot({QCCookie(QByteArrayLiteral("session"), QByteArrayLiteral("input"))}));
+    requestOptions.setCookieSnapshot(snapshot);
+    const QList<QCCookie> replacement = clearCopies ? QList<QCCookie>{}
+                                                    : QList<QCCookie>{QCCookie("other", "changed")};
+    snapshot.setCookies(replacement);
 
     const auto result = makeClient().post(makeRequest(server.url(QStringLiteral("/cookies"))),
                                           QByteArrayLiteral("body"),
@@ -438,6 +451,14 @@ void tst_QCBlockingNetworkClient::appliesCookieSnapshotAndReturnsCookieDelta()
                                             requestOptions);
     QVERIFY2(getResult.isSuccess(), qPrintable(getResult.errorMessage()));
     QCOMPARE(server.lastRequest().cookie, QByteArrayLiteral("session=input"));
+
+    auto deltaCopy = result.cookieDelta();
+    deltaCopy.setCookies(replacement);
+    requestOptions.setCookieSnapshot(QCCookieSnapshot(result.cookieDelta().cookies()));
+    const auto replay = makeClient().get(makeRequest(server.url(QStringLiteral("/cookies"))),
+                                         requestOptions);
+    QVERIFY2(replay.isSuccess(), qPrintable(replay.errorMessage()));
+    QCOMPARE(server.lastRequest().cookie, QByteArrayLiteral("session=updated"));
 }
 
 void tst_QCBlockingNetworkClient::downloadUsesCookieSnapshot_data()
@@ -659,14 +680,29 @@ void tst_QCBlockingNetworkClient::rejectsSequentialDeviceWithoutExplicitSize()
     QVERIFY(result.errorMessage().contains(QStringLiteral("requires explicit size")));
 }
 
+void tst_QCBlockingNetworkClient::getRejectsBodyOverMemoryLimit_data()
+{
+    QTest::addColumn<QString>("state");
+    QTest::newRow("lazy-copy") << QStringLiteral("lazy");
+    QTest::newRow("shared-copy") << QStringLiteral("shared");
+    QTest::newRow("moved-from") << QStringLiteral("moved");
+}
+
 void tst_QCBlockingNetworkClient::getRejectsBodyOverMemoryLimit()
 {
+    QFETCH(QString, state);
     UploadEchoServer::ResponsePlan plan;
     plan.body = QByteArrayLiteral("larger-than-limit");
     UploadEchoServer server(plan);
-    QVERIFY(server.start());
+    QVERIFY(server.start(2));
 
     QCBlockingRequestOptions requestOptions;
+    if (state != QStringLiteral("lazy")) {
+        requestOptions.setMaxInMemoryBodyBytes(128);
+    }
+    const auto original = state == QStringLiteral("moved")
+                              ? QCBlockingRequestOptions(std::move(requestOptions))
+                              : requestOptions;
     requestOptions.setMaxInMemoryBodyBytes(4);
 
     const auto result = makeClient().get(makeRequest(server.url(QStringLiteral("/large"))),
@@ -674,6 +710,11 @@ void tst_QCBlockingNetworkClient::getRejectsBodyOverMemoryLimit()
     QVERIFY(!result.isSuccess());
     QCOMPARE(result.error(), NetworkError::BodyTooLarge);
     QVERIFY(result.errorMessage().contains(QStringLiteral("maxInMemoryBodyBytes")));
+
+    const auto unchanged = makeClient().get(makeRequest(server.url(QStringLiteral("/original"))),
+                                            original);
+    QVERIFY2(unchanged.isSuccess(), qPrintable(unchanged.errorMessage()));
+    QCOMPARE(unchanged.body(), plan.body);
 }
 
 void tst_QCBlockingNetworkClient::getReportsProgress()

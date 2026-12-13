@@ -72,10 +72,15 @@ public:
     public:
         ProxyTlsConfig();
         ProxyTlsConfig(const ProxyTlsConfig &other);
-        ProxyTlsConfig(ProxyTlsConfig &&other);
+        /// 移动共享状态；源对象可析构或重新赋值。
+        ProxyTlsConfig(ProxyTlsConfig &&other) noexcept;
         ~ProxyTlsConfig();
         ProxyTlsConfig &operator=(const ProxyTlsConfig &other);
-        ProxyTlsConfig &operator=(ProxyTlsConfig &&other);
+        /// 移动赋值共享状态；源对象可析构或重新赋值。
+        ProxyTlsConfig &operator=(ProxyTlsConfig &&other) noexcept;
+
+        /// 交换共享状态，不分离或分配数据。
+        void swap(ProxyTlsConfig &other) noexcept;
 
         [[nodiscard]] bool verifyPeer() const;
         void setVerifyPeer(bool value);
@@ -104,10 +109,15 @@ public:
 
     QCNetworkProxyConfig();
     QCNetworkProxyConfig(const QCNetworkProxyConfig &other);
-    QCNetworkProxyConfig(QCNetworkProxyConfig &&other);
+    /// 移动共享状态；源对象可析构或重新赋值。
+    QCNetworkProxyConfig(QCNetworkProxyConfig &&other) noexcept;
     ~QCNetworkProxyConfig();
     QCNetworkProxyConfig &operator=(const QCNetworkProxyConfig &other);
-    QCNetworkProxyConfig &operator=(QCNetworkProxyConfig &&other);
+    /// 移动赋值共享状态；源对象可析构或重新赋值。
+    QCNetworkProxyConfig &operator=(QCNetworkProxyConfig &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkProxyConfig &other) noexcept;
 
     [[nodiscard]] ProxyType type() const;
     void setType(ProxyType value);
@@ -151,5 +161,8 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkProxyConfig)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkProxyConfig::ProxyTlsConfig)
 
 #endif // QCNETWORKPROXYCONFIG_H

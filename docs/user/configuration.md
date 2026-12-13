@@ -118,22 +118,15 @@ auto *uploadReply = manager.post(request, body.data());
 - `sslConfig()` / `proxyConfig()` / `timeoutConfig()` / `retryPolicy()` / `httpAuth()` / `diagnosticQueryPolicy()` 以及 `priority`、cache 等执行配置族 **不参与** `operator==`。
 - 如果你需要判断“完整执行配置是否一致”，请分别读取这些 config family，而不要把 `operator==` 当作全量 diff。
 
-### 隐式共享值的分配失败策略
+### 隐式共享值、移动与分配边界
 
-下列值类型使用隐式共享。修改一个副本时，库可能分配内存来复制共享数据，使其他副本保留原值。
-这也适用于只写一个布尔值或整数的 setter。启用异常时，分配失败异常一旦逸出 `noexcept`
-函数便会调用 `std::terminate`。调用方应将这些 setter 排除在要求无分配或可恢复内存耗尽的路径之外。
+隐式共享值的写操作可能分配内存来复制共享数据，使其他副本保留原值；这也适用于只写布尔值或整数的 setter。2.4 中可能 detach 的公开写入不再带 `noexcept`，调用方不能将其视为无分配或可恢复内存耗尽的路径。移除 `noexcept` 不等于新增了内存耗尽恢复机制。
 
-| 值类型 | 具有上述行为的 `noexcept` 写入入口 |
-| --- | --- |
-| `QCBlockingNetworkClient::Options` | `setApplicationThreadPolicy()` |
-| `QCBlockingRequestOptions` | `setMaxInMemoryBodyBytes()`、`setProgressCallback()` |
-| `QCBlockingNetworkResult` | `setDiagnosticCurlCode()` |
-| `QCCookie` | `setSecure()`、`setHttpOnly()`、`setHostOnly()` |
-| `QCNetworkCacheMetadata` | `setCorrectedInitialAgeSeconds()` |
-| `QCNetworkCacheRequestKey` | `setAuthenticationContext()` |
-| `DiagResult` | `setSuccess()`、`setDurationMs()` |
-| `QCWebSocketOptions` | `setAutoPongEnabled()` |
+公共非模板隐式共享值类型在公共头中声明 `noexcept` 移动构造、移动赋值和成员 `swap()`，在库内定义这些操作。头文件保留 `Q_DECLARE_SHARED_NS_EXT` 声明和必要的转发。移动与交换只转移共享状态，不触发写时复制。
+
+移后对象通常只保证可析构或重新赋值。`QCNetworkCacheMetadata`、`QCNetworkCacheRequestKey`、`QCNetworkCacheLookupResult`、`QCNetworkCacheClearResult` 额外支持移后读取和写入。getter 返回默认值，setter 按需重建共享数据并写入，不保留移前内容。
+
+源码和函数指针迁移见[2.4 共享值与默认参数说明](migration-2.4.md#shared-values)。
 
 ### 调度
 

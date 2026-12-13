@@ -86,10 +86,47 @@ private Q_SLOTS:
     void disablingSslOnlyReleasesShare();
     void cookieCommandKeepsConfigurationFailure_data();
     void cookieCommandKeepsConfigurationFailure();
+    void cookieCopiesDetachAfterMove_data();
+    void cookieCopiesDetachAfterMove();
 
 private:
     Q_DISABLE_COPY_MOVE(TestQCCurlShareCookieStore)
 };
+
+void TestQCCurlShareCookieStore::cookieCopiesDetachAfterMove_data()
+{
+    QTest::addColumn<int>("flag");
+    QTest::newRow("secure") << 0;
+    QTest::newRow("http-only") << 1;
+    QTest::newRow("host-only") << 2;
+}
+
+void TestQCCurlShareCookieStore::cookieCopiesDetachAfterMove()
+{
+    QFETCH(int, flag);
+    QCCookie original("session", "kept");
+    QCCookie copied(original);
+    QCCookie moved(std::move(copied));
+    QCCookie changed("discarded", "value");
+    swap(changed, moved);
+    if (flag == 0) {
+        changed.setSecure(true);
+    } else if (flag == 1) {
+        changed.setHttpOnly(true);
+    } else {
+        changed.setHostOnly(false);
+    }
+    QVERIFY(!original.isSecure());
+    QVERIFY(!original.isHttpOnly());
+    QVERIFY(original.isHostOnly());
+    QCOMPARE(changed.isSecure(), flag == 0);
+    QCOMPARE(changed.isHttpOnly(), flag == 1);
+    QCOMPARE(changed.isHostOnly(), flag != 2);
+    QCOMPARE(changed.name(), QByteArray("session"));
+    copied = std::move(changed);
+    QCOMPARE(copied.value(), QByteArray("kept"));
+    QCOMPARE(moved.name(), QByteArray("discarded"));
+}
 
 void TestQCCurlShareCookieStore::cookieCommandKeepsConfigurationFailure_data()
 {

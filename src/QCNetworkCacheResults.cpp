@@ -43,39 +43,53 @@ QCNetworkCacheLookupResult &QCNetworkCacheLookupResult::operator=(
 QCNetworkCacheLookupResult &QCNetworkCacheLookupResult::operator=(
     QCNetworkCacheLookupResult &&other) noexcept = default;
 
+void QCNetworkCacheLookupResult::swap(QCNetworkCacheLookupResult &other) noexcept
+{
+    d.swap(other.d);
+}
+
 QCNetworkCacheLookupStatus QCNetworkCacheLookupResult::status() const
 {
-    return d->status;
+    return d ? d->status : QCNetworkCacheLookupStatus::Miss;
 }
 
 void QCNetworkCacheLookupResult::setStatus(QCNetworkCacheLookupStatus status)
 {
+    if (!d) {
+        d = new QCNetworkCacheLookupResultData;
+    }
     d->status = status;
 }
 
 QCNetworkCacheMetadata QCNetworkCacheLookupResult::metadata() const
 {
-    return d->metadata;
+    return d ? d->metadata : QCNetworkCacheMetadata();
 }
 
 void QCNetworkCacheLookupResult::setMetadata(const QCNetworkCacheMetadata &metadata)
 {
+    if (!d) {
+        d = new QCNetworkCacheLookupResultData;
+    }
     d->metadata = metadata;
 }
 
 QByteArray QCNetworkCacheLookupResult::body() const
 {
-    return d->body;
+    return d ? d->body : QByteArray();
 }
 
 void QCNetworkCacheLookupResult::setBody(const QByteArray &body)
 {
+    if (!d) {
+        d = new QCNetworkCacheLookupResultData;
+    }
     d->body = body;
 }
 
 bool QCNetworkCacheLookupResult::hit() const
 {
-    return d->status != QCNetworkCacheLookupStatus::Miss;
+    return status() != QCNetworkCacheLookupStatus::Miss;
 }
 
 QCNetworkCacheClearResult::QCNetworkCacheClearResult()
@@ -95,6 +109,11 @@ QCNetworkCacheClearResult &QCNetworkCacheClearResult::operator=(
 
 QCNetworkCacheClearResult &QCNetworkCacheClearResult::operator=(
     QCNetworkCacheClearResult &&other) noexcept = default;
+
+void QCNetworkCacheClearResult::swap(QCNetworkCacheClearResult &other) noexcept
+{
+    d.swap(other.d);
+}
 
 QCNetworkCacheClearResult QCNetworkCacheClearResult::success(qint64 removedCount,
                                                              qint64 remainingBytes)
@@ -141,37 +160,37 @@ QCNetworkCacheClearResult QCNetworkCacheClearResult::failure(qint64 failedCount,
 
 QCNetworkCacheClearResult::Status QCNetworkCacheClearResult::status() const noexcept
 {
-    return d->status;
+    return d ? d->status : Status::Success;
 }
 
 bool QCNetworkCacheClearResult::isSuccess() const noexcept
 {
-    return d->status == Status::Success;
+    return status() == Status::Success;
 }
 
 qint64 QCNetworkCacheClearResult::removedCount() const noexcept
 {
-    return d->removedCount;
+    return d ? d->removedCount : 0;
 }
 
 qint64 QCNetworkCacheClearResult::failedCount() const noexcept
 {
-    return d->failedCount;
+    return d ? d->failedCount : 0;
 }
 
 qint64 QCNetworkCacheClearResult::remainingBytes() const noexcept
 {
-    return d->remainingBytes;
+    return d ? d->remainingBytes : 0;
 }
 
 QCNetworkCacheClearResult::ErrorCode QCNetworkCacheClearResult::errorCode() const noexcept
 {
-    return d->errorCode;
+    return d ? d->errorCode : ErrorCode::None;
 }
 
 QString QCNetworkCacheClearResult::errorMessage() const
 {
-    return d->errorMessage;
+    return d ? d->errorMessage : QString();
 }
 
 } // namespace QCurl

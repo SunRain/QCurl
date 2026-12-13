@@ -20,8 +20,7 @@ class QCCookieData;
 
 /**
  * @brief QCurl 自有 cookie 数据模型，不暴露 QtNetwork 或 libcurl 表示。
- * @note setSecure()、setHttpOnly() 和 setHostOnly() 修改共享副本时可能分配内存。
- * 启用异常时，分配异常逸出这些 noexcept 函数将调用 std::terminate。
+ * @note 修改共享副本时可能分配内存；移动后的源对象可析构或重新赋值。
  */
 class QCURL_EXPORT QCCookie
 {
@@ -29,11 +28,16 @@ public:
     QCCookie();
     QCCookie(const QByteArray &name, const QByteArray &value);
     QCCookie(const QCCookie &other);
+    /// 移动共享状态，不分离或分配数据。
     QCCookie(QCCookie &&other) noexcept;
     ~QCCookie();
 
     QCCookie &operator=(const QCCookie &other);
+    /// 移动共享状态并释放原值，支持自移动赋值。
     QCCookie &operator=(QCCookie &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCCookie &other) noexcept;
 
     [[nodiscard]] QByteArray name() const;
     void setName(const QByteArray &name);
@@ -51,13 +55,13 @@ public:
     void setExpirationDate(const QDateTime &expirationDate);
 
     [[nodiscard]] bool isSecure() const noexcept;
-    void setSecure(bool secure) noexcept;
+    void setSecure(bool secure);
 
     [[nodiscard]] bool isHttpOnly() const noexcept;
-    void setHttpOnly(bool httpOnly) noexcept;
+    void setHttpOnly(bool httpOnly);
 
     [[nodiscard]] bool isHostOnly() const noexcept;
-    void setHostOnly(bool hostOnly) noexcept;
+    void setHostOnly(bool hostOnly);
 
 private:
     QSharedDataPointer<QCCookieData> d;
@@ -65,6 +69,7 @@ private:
 
 } // namespace QCurl
 
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCCookie)
 Q_DECLARE_METATYPE(QCurl::QCCookie)
 
 #endif // QCCOOKIE_H

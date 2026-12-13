@@ -21,6 +21,8 @@
 #include <utility>
 
 namespace QCurl {
+class NetworkLogEntryData;
+class QCNetworkLogResultData;
 
 /**
  * @brief HTTP 网络日志级别
@@ -32,8 +34,6 @@ enum class NetworkLogLevel : quint8 {
     Error,   ///< 错误日志
 };
 
-class NetworkLogEntryData;
-class QCNetworkLogResultData;
 class QCNetworkLogger;
 class QCNetworkLoggerHandlePrivate;
 
@@ -66,6 +66,9 @@ public:
 
     /// 移动赋值。
     NetworkLogEntry &operator=(NetworkLogEntry &&other) noexcept;
+
+    /// 交换共享值，不分配或复制数据。
+    void swap(NetworkLogEntry &other) noexcept;
 
     /// 返回日志级别。
     [[nodiscard]] NetworkLogLevel level() const;
@@ -136,6 +139,9 @@ public:
 
     /// 移动赋值。
     QCNetworkLogResult &operator=(QCNetworkLogResult &&other) noexcept;
+
+    /// 交换共享值，不分配或复制数据。
+    void swap(QCNetworkLogResult &other) noexcept;
 
     /**
      * @brief 创建指定状态的结果。
@@ -315,5 +321,8 @@ private:
 QCURL_EXPORT QString logLevelToString(NetworkLogLevel level);
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, NetworkLogEntry)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkLogResult)
 
 #endif // QCNETWORKLOGGER_H

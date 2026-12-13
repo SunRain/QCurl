@@ -35,6 +35,11 @@ QCNetworkConnectionPoolStatistics &QCNetworkConnectionPoolStatistics::operator=(
 QCNetworkConnectionPoolStatistics &QCNetworkConnectionPoolStatistics::operator=(
     QCNetworkConnectionPoolStatistics &&other) noexcept = default;
 
+void QCNetworkConnectionPoolStatistics::swap(QCNetworkConnectionPoolStatistics &other) noexcept
+{
+    d.swap(other.d);
+}
+
 QCNetworkConnectionPoolStatistics::QCNetworkConnectionPoolStatistics(qint64 totalRequests,
                                                                      qint64 reusedConnections,
                                                                      int activeRequests)

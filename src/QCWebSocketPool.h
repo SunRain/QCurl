@@ -41,39 +41,44 @@ class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketPoolConfig
 public:
     QCWebSocketPoolConfig();
     QCWebSocketPoolConfig(const QCWebSocketPoolConfig &other);
+    /// 移动共享配置；源对象可析构或重新赋值。
     QCWebSocketPoolConfig(QCWebSocketPoolConfig &&other) noexcept;
     ~QCWebSocketPoolConfig();
 
     QCWebSocketPoolConfig &operator=(const QCWebSocketPoolConfig &other);
+    /// 移动赋值共享配置；源对象可析构或重新赋值。
     QCWebSocketPoolConfig &operator=(QCWebSocketPoolConfig &&other) noexcept;
+
+    /// 交换共享配置，不分离或分配数据。
+    void swap(QCWebSocketPoolConfig &other) noexcept;
 
     /// 每个 URL 的最大连接数。
     [[nodiscard]] int maxPoolSize() const noexcept;
-    void setMaxPoolSize(int value) noexcept;
+    void setMaxPoolSize(int value);
 
     /// 空闲超时秒数，超时连接会被清理。
     [[nodiscard]] int maxIdleTime() const noexcept;
-    void setMaxIdleTime(int seconds) noexcept;
+    void setMaxIdleTime(int seconds);
 
     /// 每个 URL 保留的最小空闲连接数。
     [[nodiscard]] int minIdleConnections() const noexcept;
-    void setMinIdleConnections(int value) noexcept;
+    void setMinIdleConnections(int value);
 
     /// 所有 URL 的全局最大连接数。
     [[nodiscard]] int maxTotalConnections() const noexcept;
-    void setMaxTotalConnections(int value) noexcept;
+    void setMaxTotalConnections(int value);
 
     /// 是否启用 Ping/保活定时器。
     [[nodiscard]] bool enableKeepAlive() const noexcept;
-    void setEnableKeepAlive(bool enabled) noexcept;
+    void setEnableKeepAlive(bool enabled);
 
     /// 保活间隔秒数。
     [[nodiscard]] int keepAliveInterval() const noexcept;
-    void setKeepAliveInterval(int seconds) noexcept;
+    void setKeepAliveInterval(int seconds);
 
     /// 空闲连接断开时是否启用自动重连策略。
     [[nodiscard]] bool autoReconnect() const noexcept;
-    void setAutoReconnect(bool enabled) noexcept;
+    void setAutoReconnect(bool enabled);
 
     /// WSS 连接使用的 SSL/TLS 配置。
     [[nodiscard]] QCNetworkSslConfig sslConfig() const;
@@ -94,29 +99,34 @@ class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketPoolStats
 public:
     QCWebSocketPoolStats();
     QCWebSocketPoolStats(const QCWebSocketPoolStats &other);
+    /// 移动统计快照；源对象可析构或重新赋值。
     QCWebSocketPoolStats(QCWebSocketPoolStats &&other) noexcept;
     ~QCWebSocketPoolStats();
 
     QCWebSocketPoolStats &operator=(const QCWebSocketPoolStats &other);
+    /// 移动赋值统计快照；源对象可析构或重新赋值。
     QCWebSocketPoolStats &operator=(QCWebSocketPoolStats &&other) noexcept;
 
+    /// 交换统计快照，不分离或分配数据。
+    void swap(QCWebSocketPoolStats &other) noexcept;
+
     [[nodiscard]] int totalConnections() const noexcept;
-    void setTotalConnections(int value) noexcept;
+    void setTotalConnections(int value);
 
     [[nodiscard]] int activeConnections() const noexcept;
-    void setActiveConnections(int value) noexcept;
+    void setActiveConnections(int value);
 
     [[nodiscard]] int idleConnections() const noexcept;
-    void setIdleConnections(int value) noexcept;
+    void setIdleConnections(int value);
 
     [[nodiscard]] int hitCount() const noexcept;
-    void setHitCount(int value) noexcept;
+    void setHitCount(int value);
 
     [[nodiscard]] int missCount() const noexcept;
-    void setMissCount(int value) noexcept;
+    void setMissCount(int value);
 
     [[nodiscard]] double hitRate() const noexcept;
-    void setHitRate(double value) noexcept;
+    void setHitRate(double value);
 
 private:
     QSharedDataPointer<QCWebSocketPoolStatsData> d;
@@ -344,6 +354,9 @@ private:
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCWebSocketPoolConfig)
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCWebSocketPoolStats)
 
 #endif // QCURL_WEBSOCKET_SUPPORT
 #endif // QCWEBSOCKETPOOL_H

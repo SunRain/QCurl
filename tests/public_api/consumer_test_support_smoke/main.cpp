@@ -1,3 +1,5 @@
+#include "../shared_value_contract.h"
+
 #include <QCNetworkAccessManager.h>
 #include <QCNetworkMockHandler.h>
 #include <QCNetworkReply.h>
@@ -8,6 +10,18 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QUrl>
+
+static_assert(QCurl::PublicApiTest::kSharedValueContract<QCurl::QCNetworkCapturedRequest>);
+
+static bool capturedValueMoves()
+{
+    return QCurl::PublicApiTest::checkSharedValue<QCurl::QCNetworkCapturedRequest>(
+        [](auto &value, int seed) {
+            value.setReceiveIdleTimeoutMs(seed);
+            return true;
+        },
+        [](const auto &value) { return value.receiveIdleTimeoutMs(); });
+}
 
 static bool retryBudgetContract(QCurl::QCNetworkAccessManager &manager,
                                 QCurl::QCNetworkMockHandler &handler)
@@ -54,6 +68,9 @@ static bool retryBudgetContract(QCurl::QCNetworkAccessManager &manager,
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (!capturedValueMoves()) {
+        return 6;
+    }
 
     QCurl::QCNetworkAccessManager manager;
     QCurl::QCNetworkRequest request(QUrl(QStringLiteral("https://example.invalid")));

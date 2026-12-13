@@ -10,10 +10,13 @@
 
 #ifdef QCURL_WEBSOCKET_SUPPORT
 
+#include <QSharedDataPointer>
 #include <QString>
 #include <QtGlobal>
 
 namespace QCurl {
+
+class QCWebSocketCommandResultData;
 
 /**
  * @brief 表示单次 WebSocket 命令是否已被同步接受。
@@ -41,12 +44,29 @@ public:
      *
      * 默认结果表示零 payload 字节的已接受命令。
      */
-    QCWebSocketCommandResult() = default;
+    QCWebSocketCommandResult();
+    /// 复制共享结果，不分离数据。
+    QCWebSocketCommandResult(const QCWebSocketCommandResult &other);
+    /// 移动共享结果；源对象可析构或重新赋值。
+    QCWebSocketCommandResult(QCWebSocketCommandResult &&other) noexcept;
+    /// 释放本对象共享状态，不影响其他结果副本。
+    ~QCWebSocketCommandResult();
+
+    /// 复制赋值共享结果，不分离数据。
+    QCWebSocketCommandResult &operator=(const QCWebSocketCommandResult &other);
+    /// 移动赋值共享结果；源对象可析构或重新赋值。
+    QCWebSocketCommandResult &operator=(QCWebSocketCommandResult &&other) noexcept;
+
+    /// 交换共享结果，不分离或分配数据。
+    void swap(QCWebSocketCommandResult &other) noexcept;
 
     /**
      * @brief 创建已接受的命令结果。
      * @param acceptedBytes 已接受进入异步发送链路的 payload 字节数；非 payload 命令为 0。
      * @return 同步接受结果；不表示数据已经写入网络。
+     *
+     * 构造结果会分配共享数据；`noexcept` 不承诺无分配或内存耗尽可恢复。
+     * 若分配异常逸出本工厂，将按 `noexcept` 合同终止。
      */
     [[nodiscard]] static QCWebSocketCommandResult accepted(qint64 acceptedBytes = 0) noexcept;
 
@@ -85,12 +105,12 @@ public:
     [[nodiscard]] QString error() const;
 
 private:
-    Status m_status        = Status::Accepted;
-    qint64 m_acceptedBytes = 0;
-    QString m_error;
+    QSharedDataPointer<QCWebSocketCommandResultData> d;
 };
 
 } // namespace QCurl
+
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCWebSocketCommandResult)
 
 #endif // QCURL_WEBSOCKET_SUPPORT
 #endif // QCWEBSOCKETCOMMANDRESULT_H

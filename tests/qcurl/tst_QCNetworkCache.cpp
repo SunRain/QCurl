@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 using namespace QCurl;
 
@@ -68,6 +69,98 @@ QString uniqueCacheDir(QTemporaryDir &tempDir, const QString &name)
     QDir dir;
     dir.mkpath(path);
     return path;
+}
+
+void verifyMovedFromMetadata()
+{
+    auto source          = metadataFor(QUrl(QStringLiteral("https://example.test/moved")), 60);
+    const auto moved     = std::move(source);
+    const auto emptyCopy = source;
+    QCOMPARE(source.url(), QUrl());
+    QVERIFY(source.headers().isEmpty());
+    QVERIFY(source.rawHeaders().isEmpty());
+    QVERIFY(source.expirationDate().isNull());
+    QVERIFY(source.lastModified().isNull());
+    QVERIFY(source.creationDate().isNull());
+    QVERIFY(source.requestTime().isNull());
+    QVERIFY(source.responseTime().isNull());
+    QCOMPARE(source.correctedInitialAgeSeconds(), qint64(0));
+    QCOMPARE(source.currentAgeSeconds(), qint64(0));
+    QCOMPARE(source.size(), qint64(0));
+    QCOMPARE(source.statusCode(), 200);
+    QVERIFY(source.varyHeaderNames().isEmpty());
+    QVERIFY(source.isValid());
+
+    source.setHeader("Cache-Control", "no-store");
+    QVERIFY(!source.isValid());
+    QVERIFY(emptyCopy.isValid());
+    QVERIFY(moved.isValid());
+    QCOMPARE(moved.url(), QUrl(QStringLiteral("https://example.test/moved")));
+}
+
+void verifyMovedFromRequestKey()
+{
+    QCNetworkCacheRequestKey source(HttpMethod::Post, QUrl("https://example.test/moved"));
+    source.setAuthenticationContext(true);
+    const auto moved     = std::move(source);
+    const auto emptyCopy = source;
+    QCOMPARE(source.method(), HttpMethod::Get);
+    QCOMPARE(source.normalizedUrl(), QUrl());
+    QVERIFY(source.requestHeaders().isEmpty());
+    QVERIFY(source.requestHeader("Cookie").isEmpty());
+    QVERIFY(source.isRequestHeaderAvailable("Cookie"));
+    QVERIFY(source.cachePartitionKey().isEmpty());
+    QVERIFY(!source.responseBodyDecodingEnabled());
+    QVERIFY(!source.hasAuthenticationContext());
+
+    source.markRequestHeaderUnavailable("Cookie");
+    QVERIFY(!source.isRequestHeaderAvailable("Cookie"));
+    QVERIFY(emptyCopy.isRequestHeaderAvailable("Cookie"));
+    QCOMPARE(moved.method(), HttpMethod::Post);
+    QVERIFY(moved.hasAuthenticationContext());
+}
+
+void verifyMovedFromLookupResult()
+{
+    QCNetworkCacheLookupResult source;
+    source.setStatus(QCNetworkCacheLookupStatus::FreshHit);
+    source.setBody("preserved");
+    const auto moved     = std::move(source);
+    const auto emptyCopy = source;
+    QCOMPARE(source.status(), QCNetworkCacheLookupStatus::Miss);
+    QVERIFY(!source.hit());
+    QVERIFY(source.body().isEmpty());
+    QVERIFY(source.metadata().isValid());
+    QVERIFY(source.metadata().url().isEmpty());
+
+    source.setBody("reused");
+    source.setStatus(QCNetworkCacheLookupStatus::StaleHit);
+    QCOMPARE(source.body(), QByteArray("reused"));
+    QVERIFY(source.hit());
+    QVERIFY(!emptyCopy.hit());
+    QCOMPARE(moved.body(), QByteArray("preserved"));
+    QCOMPARE(moved.status(), QCNetworkCacheLookupStatus::FreshHit);
+}
+
+void verifyMovedFromClearResult()
+{
+    auto source = QCNetworkCacheClearResult::failure(
+        2, 17, QCNetworkCacheClearResult::ErrorCode::EntryRemovalFailed, QStringLiteral("failure"));
+    const auto moved     = std::move(source);
+    const auto emptyCopy = source;
+    QCOMPARE(source.status(), QCNetworkCacheClearResult::Status::Success);
+    QVERIFY(source.isSuccess());
+    QCOMPARE(source.removedCount(), qint64(0));
+    QCOMPARE(source.failedCount(), qint64(0));
+    QCOMPARE(source.remainingBytes(), qint64(0));
+    QCOMPARE(source.errorCode(), QCNetworkCacheClearResult::ErrorCode::None);
+    QVERIFY(source.errorMessage().isEmpty());
+
+    source = QCNetworkCacheClearResult::success(3, 0);
+    QCOMPARE(source.removedCount(), qint64(3));
+    QCOMPARE(emptyCopy.removedCount(), qint64(0));
+    QCOMPARE(moved.failedCount(), qint64(2));
+    QCOMPARE(moved.remainingBytes(), qint64(17));
 }
 
 void writeU16At(QByteArray &bytes, qsizetype offset, quint16 value)
@@ -172,6 +265,8 @@ private Q_SLOTS:
 
     void testStructuredRequestKeyNormalizesIdentity();
     void testRequestCachePartitionKeyUsesValueSemantics();
+    void testMovedFromValues_data();
+    void testMovedFromValues();
     void testCacheRequestKeyUsesEffectiveHeaders_data();
     void testCacheRequestKeyUsesEffectiveHeaders();
     void testMetadataHeaderReplacement_data();
@@ -259,6 +354,34 @@ void TestQCNetworkCache::initTestCase()
 }
 
 void TestQCNetworkCache::cleanupTestCase() {}
+
+void TestQCNetworkCache::testMovedFromValues_data()
+{
+    QTest::addColumn<int>("valueType");
+    QTest::newRow("metadata") << 0;
+    QTest::newRow("request-key") << 1;
+    QTest::newRow("lookup-result") << 2;
+    QTest::newRow("clear-result") << 3;
+}
+
+void TestQCNetworkCache::testMovedFromValues()
+{
+    QFETCH(int, valueType);
+    switch (valueType) {
+        case 0:
+            verifyMovedFromMetadata();
+            break;
+        case 1:
+            verifyMovedFromRequestKey();
+            break;
+        case 2:
+            verifyMovedFromLookupResult();
+            break;
+        case 3:
+            verifyMovedFromClearResult();
+            break;
+    }
+}
 
 void TestQCNetworkCache::testCacheRequestKeyUsesEffectiveHeaders_data()
 {

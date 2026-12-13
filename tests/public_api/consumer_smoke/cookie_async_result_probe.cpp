@@ -1,3 +1,4 @@
+#include "../shared_value_contract.h"
 #include "contract_probes.h"
 
 #include <QCCookie.h>
@@ -5,8 +6,47 @@
 #include <QList>
 #include <QString>
 
+namespace {
+
+using namespace QCurl;
+using PublicApiTest::checkSharedValue;
+using PublicApiTest::kSharedValueContract;
+
+static_assert(kSharedValueContract<QCCookie>);
+static_assert(kSharedValueContract<QCCookieOperationResult>);
+static_assert(kSharedValueContract<QCCookieExportResult>);
+
+bool cookieValueMoves()
+{
+    return checkSharedValue<QCCookie>(
+               [](auto &value, int seed) {
+                   value.setValue(QByteArray::number(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.value(); })
+           && checkSharedValue<QCCookieOperationResult>(
+               [](auto &value, int seed) {
+                   value = QCCookieOperationResult::failure(QCCookieAsyncError::BusinessError,
+                                                            QString::number(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.error(); })
+           && checkSharedValue<QCCookieExportResult>(
+               [](auto &value, int seed) {
+                   value = QCCookieExportResult::failure(QCCookieAsyncError::BusinessError,
+                                                         QString::number(seed));
+                   return true;
+               },
+               [](const auto &value) { return value.error(); });
+}
+
+} // namespace
+
 int runCookieAsyncResultProbe()
 {
+    if (!cookieValueMoves()) {
+        return 41;
+    }
     const auto cookieImportSuccess = QCurl::QCCookieOperationResult::success();
     const QCurl::QCCookieOperationResult defaultFailure;
     const auto cookieImportFailure

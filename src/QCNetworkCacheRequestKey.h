@@ -23,9 +23,8 @@ class QCNetworkCacheRequestKeyData;
  *
  * URL 会移除 fragment、userinfo 和默认端口；请求头名称按小写保存。
  * `cachePartitionKey` 是调用方提供的 opaque 隔离标识，缓存实现不得持久化其原值。
+ * 移动后的源对象查询结果与默认构造一致；写入时按需重建默认存储。
  *
- * @note setAuthenticationContext() 修改共享副本时可能分配内存。
- * 启用异常时，分配异常逸出此 noexcept 函数将调用 std::terminate。
  */
 class QCURL_EXPORT QCNetworkCacheRequestKey
 {
@@ -33,11 +32,16 @@ public:
     QCNetworkCacheRequestKey();
     QCNetworkCacheRequestKey(HttpMethod method, const QUrl &url);
     QCNetworkCacheRequestKey(const QCNetworkCacheRequestKey &other);
+    /// 移动共享状态，源对象恢复默认查询语义并可重新写入。
     QCNetworkCacheRequestKey(QCNetworkCacheRequestKey &&other) noexcept;
     ~QCNetworkCacheRequestKey();
 
     QCNetworkCacheRequestKey &operator=(const QCNetworkCacheRequestKey &other);
+    /// 移动赋值共享状态，不分离或分配数据。
     QCNetworkCacheRequestKey &operator=(QCNetworkCacheRequestKey &&other) noexcept;
+
+    /// 交换共享状态，不分离或分配数据。
+    void swap(QCNetworkCacheRequestKey &other) noexcept;
 
     [[nodiscard]] HttpMethod method() const noexcept;
     void setMethod(HttpMethod method);
@@ -63,12 +67,13 @@ public:
     void setResponseBodyDecodingEnabled(bool enabled);
 
     [[nodiscard]] bool hasAuthenticationContext() const noexcept;
-    void setAuthenticationContext(bool authenticated) noexcept;
+    void setAuthenticationContext(bool authenticated);
 
 private:
     QSharedDataPointer<QCNetworkCacheRequestKeyData> d;
 };
 
 } // namespace QCurl
+Q_DECLARE_SHARED_NS_EXT(QCurl, QCNetworkCacheRequestKey)
 
 #endif // QCNETWORKCACHEREQUESTKEY_H
