@@ -162,9 +162,7 @@ void TestQCNetworkIODeviceLifetime::testDownloadToDeviceDeviceDestroyedDuringTra
     QCNetworkReply *reply = job.reply();
     QVERIFY(reply);
 
-    QSignalSpy errorSpy(reply,
-                        QMetaMethod::fromSignal(static_cast<void (QCNetworkReply::*)(NetworkError)>(
-                            &QCNetworkReply::error)));
+    QSignalSpy errorSpy(reply, QMetaMethod::fromSignal(&QCNetworkReply::errorOccurred));
     QSignalSpy finishedSpy(reply, &QCNetworkReply::finished);
     QSignalSpy cancelledSpy(reply, &QCNetworkReply::cancelled);
 

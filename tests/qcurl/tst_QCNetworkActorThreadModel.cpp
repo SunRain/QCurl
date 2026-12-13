@@ -93,8 +93,7 @@ MultiRegistrationFailureResult runMultiRegistrationFailureScenario(QCNetworkAcce
             result.replyOwnedByManager = reply->parent() == manager;
             result.reply               = reply;
 
-            const auto errorSignal = static_cast<void (QCNetworkReply::*)(NetworkError)>(
-                &QCNetworkReply::error);
+            const auto errorSignal = &QCNetworkReply::errorOccurred;
             QSignalSpy errorSpy(reply, errorSignal);
             QSignalSpy finishedSpy(reply, &QCNetworkReply::finished);
             TestWaitUtils::waitForSpyCount(finishedSpy, 1, 1000);

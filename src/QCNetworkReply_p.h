@@ -135,7 +135,7 @@ public:
     /**
      * @brief 设置状态并发射信号
      *
-     * 集中管理状态转换，自动发射 stateChanged()、finished()、error() 等信号。
+     * 集中管理状态转换，自动发射 stateChanged()、finished()、errorOccurred() 等信号。
      *
      * @param newState 新状态
      */

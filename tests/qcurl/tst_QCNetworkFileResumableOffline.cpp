@@ -851,8 +851,7 @@ void TestQCNetworkFileResumableOffline::
     auto *reply = job.reply();
     QVERIFY(reply);
 
-    QSignalSpy errorSpy(reply,
-                        static_cast<void (QCNetworkReply::*)(NetworkError)>(&QCNetworkReply::error));
+    QSignalSpy errorSpy(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(waitForFinished(reply));
     QVERIFY(job.isFinished());
     QCOMPARE(job.error(), NetworkError::NoError);

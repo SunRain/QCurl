@@ -45,7 +45,9 @@ Internal::SignalEmissionResult emitTerminalSignals(QCNetworkReplyPrivate *reply,
     } else if (newState == ReplyState::Error) {
         const NetworkError errorCode = reply->transferState->lifecycle.error();
         if (Internal::emitReplySignal(observer,
-                                      [errorCode](QCNetworkReply *q) { Q_EMIT q->error(errorCode); })
+                                      [errorCode](QCNetworkReply *q) {
+                                          Q_EMIT q->errorOccurred(errorCode);
+                                      })
             == Internal::SignalEmissionResult::Destroyed) {
             return Internal::SignalEmissionResult::Destroyed;
         }

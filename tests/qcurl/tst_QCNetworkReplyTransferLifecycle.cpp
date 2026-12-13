@@ -36,7 +36,7 @@ void tst_QCCurlHttpAdmission::callbackCancelAndAbort()
     QCNetworkAccessManager manager;
     auto *reply = manager.get(QCNetworkRequest(server.url()));
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    QSignalSpy errors(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy errors(reply, &QCNetworkReply::errorOccurred);
     QSignalSpy cancelled(reply, &QCNetworkReply::cancelled);
     int callbacks = 0;
     connect(reply, &QCNetworkReply::readyRead, reply, [&, reply]() {

@@ -126,10 +126,10 @@ void TestQCNetworkRequestWarningsOffline::mixedConfigurationWarningsPrecedeFirst
     qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", forcedOptions);
     QCNetworkAccessManager manager;
     auto *reply = manager.get(mixedWarningRequest());
-    QSignalSpy errors(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy errors(reply, &QCNetworkReply::errorOccurred);
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     QStringList warningsAtError;
-    connect(reply, qOverload<NetworkError>(&QCNetworkReply::error), this, [&]() {
+    connect(reply, &QCNetworkReply::errorOccurred, this, [&]() {
         warningsAtError = reply->capabilityWarnings();
         s_messages.append(QStringLiteral("terminal-error"));
     });

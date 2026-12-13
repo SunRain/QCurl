@@ -168,11 +168,11 @@ void tst_QCCurlHttpAdmission::warningsPrecedeQueuedFailure()
                          QCNetworkRequest(QUrl(QStringLiteral("http://127.0.0.1:1/warnings"))),
                          HttpMethod::Get);
     QSignalSpy finished(&reply, &QCNetworkReply::finished);
-    QSignalSpy errors(&reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy errors(&reply, &QCNetworkReply::errorOccurred);
     const auto before      = QCNetworkConnectionPoolManager::instance()->statistics();
     QThread *warningThread = nullptr;
     QStringList warningsAtError;
-    connect(&reply, qOverload<NetworkError>(&QCNetworkReply::error), &reply, [&]() {
+    connect(&reply, &QCNetworkReply::errorOccurred, &reply, [&]() {
         warningThread   = QThread::currentThread();
         warningsAtError = reply.capabilityWarnings();
     });

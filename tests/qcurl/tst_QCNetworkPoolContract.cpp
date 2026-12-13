@@ -267,7 +267,7 @@ void tst_QCNetworkPoolContract::terminalAccounting()
     auto *reply = manager.get(QCNetworkRequest(server.url()));
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     QSignalSpy cancelled(reply, &QCNetworkReply::cancelled);
-    QSignalSpy failed(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy failed(reply, &QCNetworkReply::errorOccurred);
     QTRY_COMPARE(server.requests().size(), 1);
     if (mode == 2) {
         reply->cancel();

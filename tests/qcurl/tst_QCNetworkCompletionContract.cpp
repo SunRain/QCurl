@@ -91,7 +91,7 @@ void tst_QCNetworkCompletionContract::returnedReply()
     QVERIFY(!reply->isFinished());
     QCOMPARE(reply->diagnosticCurlCode(), 0);
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    QSignalSpy failed(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy failed(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(finished.wait());
     QCOMPARE(finished.size(), 1);
     QCOMPARE(failed.size(), mode >= 3 ? 1 : 0);
@@ -123,7 +123,7 @@ void tst_QCNetworkCompletionContract::directDeletionOnFailure()
     QPointer<QCNetworkAccessManager> safeManager(manager);
     QPointer<QCNetworkReply> reply = manager->get(QCNetworkRequest(QUrl("file:///invalid")));
     int errors                     = 0;
-    connect(reply, qOverload<NetworkError>(&QCNetworkReply::error), this, [&]() {
+    connect(reply, &QCNetworkReply::errorOccurred, this, [&]() {
         ++errors;
         delete manager;
     });
@@ -316,7 +316,7 @@ void tst_QCNetworkCompletionContract::rejectsPreparedPolicy()
     auto *reply = manager.get(request);
     QVERIFY(!reply->isFinished());
     QSignalSpy done(reply, &QCNetworkReply::finished);
-    QSignalSpy failed(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy failed(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(done.wait());
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
     QVERIFY(reply->errorString().contains(invalidProxy ? QStringLiteral("代理")

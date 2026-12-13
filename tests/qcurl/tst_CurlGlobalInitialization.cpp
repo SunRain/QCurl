@@ -59,7 +59,7 @@ void tst_CurlGlobalInitialization::forcedFailurePropagatesOneRootCause()
     QCOMPARE(reply->parent(), &manager);
     QVERIFY(!reply->isFinished());
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    QSignalSpy failed(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy failed(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(finished.wait());
     QVERIFY(reply->isFinished());
     QCOMPARE(finished.size(), 1);

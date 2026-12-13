@@ -318,7 +318,7 @@ Q_SIGNALS:
     /// 当 reply 进入终态时发射。
     void finished();
     /// 当 reply 进入 Error 终态时发射。
-    void error(NetworkError errorCode);
+    void errorOccurred(NetworkError errorCode);
     /// 当 body 缓冲可读时发射。
     void readyRead();
     /// 下载进度变化时发射。

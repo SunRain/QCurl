@@ -21,6 +21,22 @@ pkg-config --exists 'qcurl >= 2.4.0' 'qcurl < 2.5.0'
 
 Other Extras 对 `qcurl-other-extras` 使用相同范围，包内仍精确依赖同版 Core。Qt 6.10.3、libcurl 8.14.1、CMake 3.16 和 C++17/GCC 11 下限不变；HTTP/3 与 WebSocket 仍取决于实际依赖能力。Core 不新增 `Qt6::CorePrivate` 依赖。
 
+## 2. Reply 错误信号改为 `errorOccurred`
+
+`QCNetworkReply::error(NetworkError)` 信号删除，改用 `errorOccurred(NetworkError)`。无参 `error() const` 错误码查询保留；不要把查询代码一并替换。
+
+在已有 `reply` 和 owner-thread `receiver` 的上下文中：
+
+```cpp
+QObject::connect(reply, &QCurl::QCNetworkReply::errorOccurred,
+                 receiver, [](QCurl::NetworkError errorCode) {
+                     // 在接收者的生命周期内处理结构化错误。
+                     qWarning() << "请求失败，错误码：" << static_cast<int>(errorCode);
+                 });
+```
+
+旧 `qOverload<NetworkError>(&QCNetworkReply::error)` 和相应的成员函数指针类型改为直接取新信号地址；`QSignalSpy` 同样使用 `&QCNetworkReply::errorOccurred`。通过元对象名称查找信号的消费方也须更名。`finished()`、`error()`、`errorString()` 的用途不因更名改变。
+
 ## 7. 默认实参和比较运算符
 
 导出接口中的 `QUrl()`、`QString()`、`QByteArray()`、`HeaderList{}`、`QCBlockingRequestOptions{}` 等非平凡默认实参改为 out-of-line 重载，在库内构造默认值。普通省略参数调用仍保留其用途，但导出符号及重载集合改变，必须重建消费者。

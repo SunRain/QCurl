@@ -47,7 +47,7 @@ QCNetworkRequest requestFor(LocalTlsServer &server)
 void verifyExchange(QCNetworkReply *reply, LocalTlsServer &server, bool succeeds)
 {
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    QSignalSpy errors(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy errors(reply, &QCNetworkReply::errorOccurred);
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 4000);
     QVERIFY2((reply->error() == NetworkError::NoError) == succeeds,
              qPrintable(QStringLiteral("curl=%1: %2")

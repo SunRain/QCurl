@@ -156,10 +156,7 @@ void DownloadTask::startDownloadInternal(qint64 rangeStart)
             this,
             &DownloadTask::onDownloadProgress);
     connect(m_reply, &QCurl::QCNetworkReply::finished, this, &DownloadTask::onFinished);
-    connect(m_reply,
-            qOverload<QCurl::NetworkError>(&QCurl::QCNetworkReply::error),
-            this,
-            &DownloadTask::onError);
+    connect(m_reply, &QCurl::QCNetworkReply::errorOccurred, this, &DownloadTask::onError);
 
     // 打开文件（追加模式用于断点续传）
     m_file                   = new QFile(m_savePath);

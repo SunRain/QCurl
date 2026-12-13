@@ -427,7 +427,7 @@ void TestQCNetworkRequestCanonicalFlowApi::testSendCustomRequestRejectsInvalidMe
     QCOMPARE(reply->parent(), m_manager);
     QVERIFY(!reply->isFinished());
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    QSignalSpy failed(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy failed(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(finished.wait());
     QVERIFY(reply->isFinished());
     QCOMPARE(finished.size(), 1);

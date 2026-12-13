@@ -60,10 +60,10 @@ void TestQCNetworkProxy::tlsWarningsPrecedeFatal()
     request.setSslConfig(endpoint);
     const auto requestsBefore = QCNetworkConnectionPoolManager::instance()->statistics();
     auto *reply               = m_manager->get(request);
-    QSignalSpy errors(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy errors(reply, &QCNetworkReply::errorOccurred);
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     QStringList warningsAtError;
-    connect(reply, qOverload<NetworkError>(&QCNetworkReply::error), this, [&]() {
+    connect(reply, &QCNetworkReply::errorOccurred, this, [&]() {
         warningsAtError = reply->capabilityWarnings();
     });
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 1000);

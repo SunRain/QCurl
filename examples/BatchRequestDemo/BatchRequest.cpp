@@ -234,10 +234,7 @@ void BatchRequest::startRequest(const QString &id)
 
     // 连接信号
     connect(reply, &QCurl::QCNetworkReply::finished, this, &BatchRequest::onRequestFinished);
-    connect(reply,
-            qOverload<QCurl::NetworkError>(&QCurl::QCNetworkReply::error),
-            this,
-            &BatchRequest::onRequestError);
+    connect(reply, &QCurl::QCNetworkReply::errorOccurred, this, &BatchRequest::onRequestError);
 
     // 保存请求映射
     reply->setProperty("requestId", QVariant(id));

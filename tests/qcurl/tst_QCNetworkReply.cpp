@@ -2585,9 +2585,7 @@ void TestQCNetworkReply::testErrorSignal()
     request.setTimeout(std::chrono::milliseconds(3000));
     auto *reply = m_manager->get(request);
 
-    QSignalSpy errorSpy(reply,
-                        QMetaMethod::fromSignal(static_cast<void (QCNetworkReply::*)(NetworkError)>(
-                            &QCNetworkReply::error)));
+    QSignalSpy errorSpy(reply, QMetaMethod::fromSignal(&QCNetworkReply::errorOccurred));
     QSignalSpy finishedSpy(reply, QMetaMethod::fromSignal(&QCNetworkReply::finished));
 
     QVERIFY(waitForSignal(reply, QMetaMethod::fromSignal(&QCNetworkReply::finished), 10000));
@@ -2674,7 +2672,7 @@ void TestQCNetworkReply::testTerminalSignalsSynchronousDeleteStopFollowUp()
         QPointer<QCNetworkReply> reply(
             new QCNetworkReply(QCNetworkReply::TestOnlyKey{}, request, HttpMethod::Get));
         QStringList signals;
-        connect(reply, qOverload<NetworkError>(&QCNetworkReply::error), this, [&reply, &signals]() {
+        connect(reply, &QCNetworkReply::errorOccurred, this, [&reply, &signals]() {
             signals.append(QStringLiteral("error"));
             delete reply.data();
         });

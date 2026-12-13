@@ -508,9 +508,7 @@ void TestQCNetworkFileTransfer::testDownloadFileResumableTreats416MatchingConten
     QTRY_VERIFY_WITH_TIMEOUT(job->reply() != nullptr, 1000);
     auto *reply = job->reply();
 
-    QSignalSpy errorSpy(reply,
-                        static_cast<void (QCNetworkReply::*)(NetworkError)>(
-                            &QCNetworkReply::error));
+    QSignalSpy errorSpy(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(waitForFinished(reply, 10000));
     QCOMPARE(errorSpy.count(), 0);
     QVERIFY(job->isFinished());

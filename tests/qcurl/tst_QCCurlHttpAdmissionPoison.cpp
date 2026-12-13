@@ -76,7 +76,7 @@ void tst_QCCurlHttpAdmissionPoison::verifyActiveReplyPoison()
     QCNetworkAccessManager manager;
     auto *reply = manager.get(QCNetworkRequest(QUrl(QStringLiteral("http://127.0.0.1:1/active"))));
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    QSignalSpy errors(reply, qOverload<NetworkError>(&QCNetworkReply::error));
+    QSignalSpy errors(reply, &QCNetworkReply::errorOccurred);
     reply->execute();
     QCOMPARE(reply->state(), ReplyState::Running);
     QCOMPARE(QCCurlMultiManager::instance()->runningRequestsCount(), 1);
