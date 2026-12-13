@@ -324,15 +324,19 @@ def _record_name_at_line(source: str, spans: list[_RecordSpan], line: int) -> st
 
 
 def _resolve_compile_commands(source_root: Path, requested: Path | None) -> Path:
-    candidates = []
-    if requested is not None:
-        candidates.append(requested)
-    candidates.extend((source_root / "build-clang", source_root / "build"))
+    candidates = (
+        (requested,)
+        if requested is not None
+        else (source_root / "build-clang", source_root / "build")
+    )
     for candidate in candidates:
         path = candidate / "compile_commands.json" if candidate.is_dir() else candidate
         if path.is_file():
             return path.resolve()
-    raise AstScanError("未找到 compile_commands.json，无法执行全局 Clang AST 分类")
+    raise AstScanError(
+        "未找到 compile_commands.json，无法执行全局 Clang AST 分类；检查路径："
+        + ", ".join(str(candidate) for candidate in candidates)
+    )
 
 
 def _resolve_clang_query(requested: str | None) -> str:
@@ -346,44 +350,41 @@ def _read_sanitized_database(source: Path) -> list[dict[str, object]]:
     try:
         entries = json.loads(source.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise AstScanError(f"无法解析 compile_commands.json: {error}") from error
+        raise AstScanError(f"无法解析 compile_commands.json ({source}): {error}") from error
+    invalid_database = f"无效的 compile_commands.json ({source}): "
     if not isinstance(entries, list):
-        raise AstScanError("无效的 compile_commands.json: 顶层必须是数组")
+        raise AstScanError(f"{invalid_database}顶层必须是数组")
 
     sanitized: list[dict[str, object]] = []
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict):
             raise AstScanError(
-                f"无效的 compile_commands.json: 第 {index + 1} 项不是对象"
+                f"{invalid_database}第 {index + 1} 项不是对象"
             )
         directory = entry.get("directory")
         file_path = entry.get("file")
         if not isinstance(directory, str) or not isinstance(file_path, str):
             raise AstScanError(
-                "无效的 compile_commands.json: "
-                f"第 {index + 1} 项缺少字符串 directory/file"
+                f"{invalid_database}第 {index + 1} 项缺少字符串 directory/file"
             )
         arguments = entry.get("arguments")
         if arguments is None:
             command = entry.get("command")
             if not isinstance(command, str):
                 raise AstScanError(
-                    "无效的 compile_commands.json: "
-                    f"第 {index + 1} 项缺少 arguments/command"
+                    f"{invalid_database}第 {index + 1} 项缺少 arguments/command"
                 )
             try:
                 arguments = shlex.split(command)
             except ValueError as error:
                 raise AstScanError(
-                    "无效的 compile_commands.json: "
-                    f"第 {index + 1} 项 command 无法解析: {error}"
+                    f"{invalid_database}第 {index + 1} 项 command 无法解析: {error}"
                 ) from error
         if not isinstance(arguments, list) or not all(
             isinstance(argument, str) for argument in arguments
         ):
             raise AstScanError(
-                "无效的 compile_commands.json: "
-                f"第 {index + 1} 项 arguments 必须是字符串数组"
+                f"{invalid_database}第 {index + 1} 项 arguments 必须是字符串数组"
             )
         value: dict[str, object] = {
             "directory": directory,

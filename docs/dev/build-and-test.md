@@ -176,10 +176,28 @@ python3 tests/public_api/run_public_api_checks.py hard-break-guards --repo-root 
 python3 scripts/check_qt_member_naming.py --source-root . --compile-commands build
 ```
 
+`--compile-commands` 接受构建目录或数据库文件路径；显式输入不存在、不可读或无效时直接
+失败并报告路径，不会改用源码树中的另一份数据库。
+
 门禁逐文件串行扫描；同一文件的全部编译配置分成每进程最多 8 条命令，不能把 8 个文件
 当成 8 个 AST。未单独登记的头文件仍使用 Clang 原生编译命令推断。每批先核对 stdout
 摘要与原始字段绑定数量，再跨批去重；摘要缺失、字段无法映射、编译错误或超时均判失败。
 进程退出释放该批 AST，以降低峰值内存；AST 大小随源码变化，8 条命令不是固定内存上限。
+
+Python 全量检查包含真实仓库 AST 检查和已构建库的 ABI 检查。先准备对应当前源码的完整
+shared Release 构建（包含 Core、Other Extras、Test Support），并保留编译数据库和生成头。
+设置 `QCURL_BUILD_DIR` 为 AST 使用的构建目录；现有 `QCURL_ABI_TEST_BUILD_DIR` 单独选择
+ABI 检查读取的 Release producer。符合这两个条件时可指向同一目录，例如：
+
+```bash
+export QCURL_BUILD_DIR=/mnt/HDD1T/qcurl-build-release
+export QCURL_ABI_TEST_BUILD_DIR="$QCURL_BUILD_DIR"
+LC_ALL=C python3 -m pytest -q tests --ignore=tests/libcurl_consistency
+```
+
+该命令从仓库根目录执行，需要 pytest 和 `clang-query`；目录须已配置并完成构建，环境变量
+不会创建构建树。真实仓库 AST 集成测试缺少 `QCURL_BUILD_DIR` 会明确失败。`LC_ALL=C`
+保证现有 ABI/release 检查读取英文工具输出。外置构建无需在源码目录建立 `build` 软链接。
 
 检查文档时还需核对有效链接/章节、仓内路径、命令参数和前置条件。词法扫描不会编译 C++ 示例；修改 Quickstart/README 示例时从最终正文取用代码，在安装前缀上独立 configure、build 并核对实际响应。API 文档生成与产物检查见[Doxygen 正文](api-docs.md)。
 
