@@ -6,30 +6,30 @@
 #ifndef QCCOOKIEPOLICYCODE_P_H
 #define QCCOOKIEPOLICYCODE_P_H
 
-#include <QString>
+#include <QLatin1StringView>
 
 namespace QCurl::Internal::cookiepolicy {
 
-inline const QString kApplied                 = QStringLiteral("cookie.applied");
-inline const QString kApplyFailedRolledBack   = QStringLiteral("cookie.apply_failed_rolled_back");
-inline const QString kClearFailed             = QStringLiteral("cookie.clear_failed");
-inline const QString kExportFailed            = QStringLiteral("cookie.export_failed");
-inline const QString kExportParseFailed       = QStringLiteral("cookie.export_parse_failed");
-inline const QString kHandleInitFailed        = QStringLiteral("cookie.handle_init_failed");
-inline const QString kInvalidInput            = QStringLiteral("cookie.invalid_input");
-inline const QString kInvalidManager          = QStringLiteral("cookie.invalid_manager");
-inline const QString kMultiUnavailable        = QStringLiteral("cookie.multi_unavailable");
-inline const QString kOptionApplied           = QStringLiteral("cookie.option_applied");
-inline const QString kPersistenceFailed       = QStringLiteral("cookie.persistence_failed");
-inline const QString kRequiredOptionFailed    = QStringLiteral("cookie.required_option_failed");
-inline const QString kRollbackFailed          = QStringLiteral("cookie.rollback_failed");
-inline const QString kShareBusy               = QStringLiteral("cookie.share_busy");
-inline const QString kShareContextUnavailable = QStringLiteral("cookie.share_context_unavailable");
-inline const QString kShareDisabled           = QStringLiteral("cookie.share_disabled");
-inline const QString kShareInitFailed         = QStringLiteral("cookie.share_init_failed");
-inline const QString kSnapshotFailed          = QStringLiteral("cookie.snapshot_failed");
-inline const QString kStorePoisoned           = QStringLiteral("cookie.store_poisoned");
-inline const QString kValidated               = QStringLiteral("cookie.validated");
+inline constexpr QLatin1StringView kApplied("cookie.applied");
+inline constexpr QLatin1StringView kApplyFailedRolledBack("cookie.apply_failed_rolled_back");
+inline constexpr QLatin1StringView kClearFailed("cookie.clear_failed");
+inline constexpr QLatin1StringView kExportFailed("cookie.export_failed");
+inline constexpr QLatin1StringView kExportParseFailed("cookie.export_parse_failed");
+inline constexpr QLatin1StringView kHandleInitFailed("cookie.handle_init_failed");
+inline constexpr QLatin1StringView kInvalidInput("cookie.invalid_input");
+inline constexpr QLatin1StringView kInvalidManager("cookie.invalid_manager");
+inline constexpr QLatin1StringView kMultiUnavailable("cookie.multi_unavailable");
+inline constexpr QLatin1StringView kOptionApplied("cookie.option_applied");
+inline constexpr QLatin1StringView kPersistenceFailed("cookie.persistence_failed");
+inline constexpr QLatin1StringView kRequiredOptionFailed("cookie.required_option_failed");
+inline constexpr QLatin1StringView kRollbackFailed("cookie.rollback_failed");
+inline constexpr QLatin1StringView kShareBusy("cookie.share_busy");
+inline constexpr QLatin1StringView kShareContextUnavailable("cookie.share_context_unavailable");
+inline constexpr QLatin1StringView kShareDisabled("cookie.share_disabled");
+inline constexpr QLatin1StringView kShareInitFailed("cookie.share_init_failed");
+inline constexpr QLatin1StringView kSnapshotFailed("cookie.snapshot_failed");
+inline constexpr QLatin1StringView kStorePoisoned("cookie.store_poisoned");
+inline constexpr QLatin1StringView kValidated("cookie.validated");
 
 } // namespace QCurl::Internal::cookiepolicy
 

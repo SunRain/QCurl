@@ -64,18 +64,8 @@ QCCurlShareCookieStore::State::prepareOperation(const QCNetworkAccessManager *ma
                                QStringLiteral("cookie store 已进入不可恢复状态"));
         return {};
     }
-    if (!context->m_share || !sameConfig(context->m_applied, desired)) {
-        if (hasUsers(*context)) {
-            result.store = failure(CookieStoreStatus::RejectedBeforeMutation,
-                                   cookiepolicy::kShareBusy,
-                                   QStringLiteral("share handle 正在使用中，无法切换配置"));
-            return {};
-        }
-        result.lifecycle = apply(*context, desired);
-        if (result.lifecycle.state != ShareCallState::Callable || context->m_lastInitFailed) {
-            result.store = context->m_lastInitResult;
-            return {};
-        }
+    if (!prepareOperationConfig(*context, desired, result)) {
+        return {};
     }
     auto operation       = std::make_unique<Operation>();
     operation->m_context = context;
@@ -83,6 +73,39 @@ QCCurlShareCookieStore::State::prepareOperation(const QCNetworkAccessManager *ma
     observe("operation-enter");
     operation->m_handle.emplace();
     return operation;
+}
+
+bool QCCurlShareCookieStore::State::prepareOperationConfig(Context &context,
+                                                           const Config &desired,
+                                                           CookieCommandResult &result)
+{
+    if (context.m_share && sameConfig(context.m_applied, desired)) {
+        return true;
+    }
+    if (hasUsers(context)) {
+        result.store = failure(CookieStoreStatus::RejectedBeforeMutation,
+                               cookiepolicy::kShareBusy,
+                               QStringLiteral("share handle 正在使用中，无法切换配置"));
+        return false;
+    }
+    result.lifecycle = apply(context, desired);
+    if (result.lifecycle.state != ShareCallState::Callable || context.m_lastInitFailed) {
+        result.store = context.m_lastInitResult;
+        return false;
+    }
+    if (result.lifecycle.curlCode == CURLE_OK && result.lifecycle.shareCode == CURLSHE_OK
+        && result.lifecycle.message.isEmpty() && result.lifecycle.warnings.isEmpty()) {
+        return true;
+    }
+    // Callable 仅证明原生 ownership 安全，不能把配置失败当作命令成功。
+    result.store           = failure(CookieStoreStatus::RejectedBeforeMutation,
+                                     cookiepolicy::kRequiredOptionFailed,
+                                     result.lifecycle.message.isEmpty()
+                                         ? result.lifecycle.warnings.join(QLatin1Char('\n'))
+                                         : result.lifecycle.message);
+    result.store.curlCode  = result.lifecycle.curlCode;
+    result.store.shareCode = result.lifecycle.shareCode;
+    return false;
 }
 
 CookieStoreResult QCCurlShareCookieStore::State::setupOperation(Operation &operation)

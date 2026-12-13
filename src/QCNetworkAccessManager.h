@@ -70,7 +70,7 @@ public:
     /// 析构网络访问管理器；已创建的 reply 仍遵循 Qt 对象生命周期。
     ~QCNetworkAccessManager() override;
 
-    enum CookieFileModeFlag {
+    enum CookieFileModeFlag : int {
         NotOpen   = 0x0,
         ReadOnly  = 0x1,
         WriteOnly = 0x2,
@@ -97,6 +97,7 @@ public:
     /**
      * @brief 导出当前 manager 的 cookies（仅在 shareCookies 开启时可用）。
      * @param filterUrl 可选过滤 URL；为空时返回当前 share context 可见的全部 cookies。
+     * 指定协议时，Secure cookie 仅匹配 https/wss；未指定协议时只检查域名与路径。
      * @param error 可选错误输出；返回空值时写入失败原因。
      * @return 空值表示导出失败；空列表表示导出成功但没有匹配 cookie。
      */

@@ -113,6 +113,19 @@ Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject
 
 定时器等待须保持该毫秒语义，不因转换为更细时间单位溢出而提前重试。依赖旧“超大值等同于无建议”行为的应用须调整预算；业务解析器如另有重复字段聚合规则，不应机械替换成该 getter。
 
+### Secure cookie 的 URL 过滤
+
+`exportCookies(filterUrl)` 及相同筛选路径的异步导出在域/路径条件之外检查协议：
+
+| filterUrl | Secure cookie 是否可匹配 |
+| --- | --- |
+| `https://...`、`wss://...` | 可以，仍须满足域/路径条件 |
+| `http://...`、`ws://...` 或其他非空协议 | 不可以 |
+| 未指定协议 | 保持域/路径过滤，不凭空推断安全协议 |
+| 空 URL | 保持导出当前 store 可见全部 cookie 的用途 |
+
+无 URL 或无协议导出适合存储/检查，不等于允许把结果发送到任意目标。Blocking `QCCookieSnapshot` 仍要求调用方筛选域、路径、有效期、host-only 来源与 Secure 条件；本修复不替应用完成逐跳重定向授权。需要向 HTTP 目标发送的代码不能继续使用曾混入 Secure 条目的旧快照。
+
 ### 其余可见修复
 
 - 每次 attempt 累计原始响应头上限为 1 MiB；超限返回 `BodyTooLarge` 并安全终止，不再无限累积。上限是字节数，不是单个字段长度。

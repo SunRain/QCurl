@@ -19,6 +19,7 @@
 ### 行为与边界
 
 - 503 与 429 的自动重试共同处理 `Retry-After`；合法秒数/HTTP-date 的毫秒转换越界饱和至 `milliseconds::max()`，重试资格、策略上限与预算仍生效。
+- 按 URL 导出 cookie 时，非空且不是 https/wss 的协议不匹配 Secure cookie；未指定协议仍只按域/路径筛选。
 - 响应头每 attempt 累计上限为 1 MiB，超限以 `BodyTooLarge` 安全终止；上传设备销毁后不再被误判为可重放空 body。
 - 修复同步槽销毁、seek 回调重入、重试 flow 解除通知。
 - 缓存 key 尊重空 raw header 覆盖，元数据同名头替换去重，空磁盘目录拒绝；减少已确认热点的重复正文 I/O、解析和临时分配。

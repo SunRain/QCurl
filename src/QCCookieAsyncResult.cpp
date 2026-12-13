@@ -60,11 +60,13 @@ QCCookieOperationResult QCCookieOperationResult::failure(QCCookieAsyncError code
                                                          const QString &policyCode)
 {
     QCCookieOperationResult result;
-    result.d->success    = false;
-    result.d->errorCode  = code == QCCookieAsyncError::None ? QCCookieAsyncError::BusinessError
-                                                            : code;
-    result.d->policyCode = policyCode;
-    result.d->error      = error;
+    result.d->success   = false;
+    result.d->errorCode = code == QCCookieAsyncError::None ? QCCookieAsyncError::BusinessError
+                                                           : code;
+    if (result.d->errorCode == QCCookieAsyncError::BusinessError) {
+        result.d->policyCode = policyCode;
+    }
+    result.d->error = error;
     return result;
 }
 
@@ -127,11 +129,13 @@ QCCookieExportResult QCCookieExportResult::failure(QCCookieAsyncError code,
                                                    const QString &policyCode)
 {
     QCCookieExportResult result;
-    result.d->success    = false;
-    result.d->errorCode  = code == QCCookieAsyncError::None ? QCCookieAsyncError::BusinessError
-                                                            : code;
-    result.d->policyCode = policyCode;
-    result.d->error      = error;
+    result.d->success   = false;
+    result.d->errorCode = code == QCCookieAsyncError::None ? QCCookieAsyncError::BusinessError
+                                                           : code;
+    if (result.d->errorCode == QCCookieAsyncError::BusinessError) {
+        result.d->policyCode = policyCode;
+    }
+    result.d->error = error;
     return result;
 }
 

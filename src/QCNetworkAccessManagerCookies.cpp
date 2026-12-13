@@ -61,6 +61,22 @@ QCurl::QCCookieExportResult exportResult(const QCurl::Internal::CookieCommandRes
 }
 
 template<typename Result>
+void publishCookieResultQt6(QFutureInterface<Result> &interface, Result result)
+{
+    static_assert(QT_VERSION_MAJOR == 6, "Qt 主版本变化时必须复核取消结果发布语义");
+    // Qt 6.10 的公开 QPromise::addResult() 拒绝取消后的结果；此处保留取消标志，
+    // 隔离依赖 Qt6 内部结果存储的发布操作，保证完成的 Future 始终有一个结构化结果。
+    QMutexLocker locker(&interface.mutex());
+    auto &store     = interface.resultStoreBase();
+    const int index = store.template emplaceResult<Result>(0, std::move(result));
+    if (index != 0) {
+        // 唯一终态不变量损坏时不能报告非法索引，或伪装成无结果的成功完成。
+        qFatal("CookieCompletionState: 结果存储拒绝唯一终态（index=%d）", index);
+    }
+    interface.reportResultsReady(index, index + 1);
+}
+
+template<typename Result>
 class CookieCompletionState
 {
 public:
@@ -75,15 +91,7 @@ public:
         if (!m_completed.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             return false;
         }
-        {
-            // 取消只阻止尚未执行的命令，不丢弃结构化终态。Qt 6.10 的 reportResult()
-            // 会拒绝已取消的 Future，因此在其互斥锁内直接发布唯一结果，不清除取消标志。
-            QMutexLocker locker(&m_interface.mutex());
-            auto &store     = m_interface.resultStoreBase();
-            const int index = store.template emplaceResult<Result>(0, std::move(result));
-            Q_ASSERT(index == 0);
-            m_interface.reportResultsReady(index, index + 1);
-        }
+        publishCookieResultQt6(m_interface, std::move(result));
         m_interface.reportFinished();
         return true;
     }

@@ -242,7 +242,9 @@ private Q_SLOTS:
     void testNoEventLoopFailFast();
     void testCrossThreadCookiesApis();
     void testCookieFutureFailureStates();
+    void testCookieFutureCancellation_data();
     void testCookieFutureCancellation();
+    void testCookieFutureManagerDestroyed_data();
     void testCookieFutureManagerDestroyed();
     void testCookieQFutureAsyncBridge();
     void testRunningRequestCountDropsOnFinish();
@@ -473,8 +475,17 @@ void tst_QCNetworkActorThreadModel::testCookieFutureFailureStates()
     actorThread.wait();
 }
 
+void tst_QCNetworkActorThreadModel::testCookieFutureCancellation_data()
+{
+    QTest::addColumn<int>("command");
+    QTest::newRow("import") << 0;
+    QTest::newRow("export") << 1;
+    QTest::newRow("clear") << 2;
+}
+
 void tst_QCNetworkActorThreadModel::testCookieFutureCancellation()
 {
+    QFETCH(int, command);
     QThread actorThread;
     actorThread.start();
     QVERIFY(waitForEventDispatcher(&actorThread));
@@ -487,9 +498,13 @@ void tst_QCNetworkActorThreadModel::testCookieFutureCancellation()
         actorThread.quit();
         actorThread.wait();
     });
-
+    const QUrl origin(QStringLiteral("http://example.local/cancelled"));
+    auto seeded = manager->importCookiesAsync({QCCookie("kept", "value")}, origin);
+    seeded.waitForFinished();
+    QVERIFY(seeded.result().isSuccess());
     QSemaphore entered;
     QSemaphore release;
+    const auto unblock = qScopeGuard([&release]() { release.release(); });
     QVERIFY(QMetaObject::invokeMethod(
         manager,
         [&]() {
@@ -499,26 +514,41 @@ void tst_QCNetworkActorThreadModel::testCookieFutureCancellation()
         Qt::QueuedConnection));
     QVERIFY(entered.tryAcquire(1, 1000));
 
-    QCCookie sid(QByteArrayLiteral("sid"), QByteArrayLiteral("cancelled"));
-    auto future = manager->importCookiesAsync({sid},
-                                              QUrl(QStringLiteral(
-                                                  "http://example.local/cancelled")));
-    future.cancel();
-    release.release();
-    future.waitForFinished();
-
-    QCOMPARE(future.resultCount(), 1);
-    QCOMPARE(future.result().errorCode(), QCCookieAsyncError::Cancelled);
-
-    auto exportFuture = manager->exportCookiesAsync(
-        QUrl(QStringLiteral("http://example.local/cancelled")));
+    const auto cancelAndCheck = [&release](auto future) {
+        future.cancel();
+        release.release();
+        future.waitForFinished();
+        QVERIFY(future.isCanceled());
+        QCOMPARE(future.resultCount(), 1);
+        QCOMPARE(future.result().errorCode(), QCCookieAsyncError::Cancelled);
+        QVERIFY(!future.result().isSuccess());
+        future.cancel();
+        QCOMPARE(future.resultCount(), 1);
+    };
+    if (command == 0) {
+        cancelAndCheck(manager->importCookiesAsync({QCCookie("sid", "cancelled")}, origin));
+    } else if (command == 1) {
+        cancelAndCheck(manager->exportCookiesAsync(origin));
+    } else {
+        cancelAndCheck(manager->clearAllCookiesAsync());
+    }
+    auto exportFuture = manager->exportCookiesAsync(origin);
     exportFuture.waitForFinished();
     QVERIFY(exportFuture.result().isSuccess());
-    QVERIFY(exportFuture.result().cookies().isEmpty());
+    QCOMPARE(exportFuture.result().cookies().size(), 1);
+    QCOMPARE(exportFuture.result().cookies().first().name(), QByteArray("kept"));
+}
+
+void tst_QCNetworkActorThreadModel::testCookieFutureManagerDestroyed_data()
+{
+    QTest::addColumn<bool>("canceled");
+    QTest::newRow("pending") << false;
+    QTest::newRow("canceled") << true;
 }
 
 void tst_QCNetworkActorThreadModel::testCookieFutureManagerDestroyed()
 {
+    QFETCH(bool, canceled);
     QThread actorThread;
     actorThread.start();
     QVERIFY(waitForEventDispatcher(&actorThread));
@@ -537,20 +567,27 @@ void tst_QCNetworkActorThreadModel::testCookieFutureManagerDestroyed()
     });
 
     // 借用对象必须覆盖 async 入口调用；只让已提交的命令与后续销毁竞争。
-    QVERIFY(QMetaObject::invokeMethod(manager, [&]() {
-        entered.release();
-        release.acquire();
-    }, Qt::QueuedConnection));
+    QVERIFY(QMetaObject::invokeMethod(
+        manager,
+        [&]() {
+            entered.release();
+            release.acquire();
+        },
+        Qt::QueuedConnection));
     QVERIFY(entered.tryAcquire(1, 1000));
     QVERIFY(
         QMetaObject::invokeMethod(manager, [manager]() { delete manager; }, Qt::QueuedConnection));
     auto future = manager->clearAllCookiesAsync();
+    if (canceled) {
+        future.cancel();
+    }
     release.release();
     future.waitForFinished();
 
     actorThread.quit();
     QVERIFY(actorThread.wait(1000));
     QVERIFY(managerGuard.isNull());
+    QCOMPARE(future.isCanceled(), canceled);
     QCOMPARE(future.resultCount(), 1);
     QCOMPARE(future.result().errorCode(), QCCookieAsyncError::ManagerDestroyed);
 }

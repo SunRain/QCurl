@@ -82,10 +82,102 @@ private Q_SLOTS:
     void scopeIsLazyAndRetiredIdentityIsIsolated();
     void sslTogglePreservesCookies_data();
     void sslTogglePreservesCookies();
+    void disablingSslOnlyReleasesShare_data();
+    void disablingSslOnlyReleasesShare();
+    void cookieCommandKeepsConfigurationFailure_data();
+    void cookieCommandKeepsConfigurationFailure();
 
 private:
     Q_DISABLE_COPY_MOVE(TestQCCurlShareCookieStore)
 };
+
+void TestQCCurlShareCookieStore::cookieCommandKeepsConfigurationFailure_data()
+{
+    QTest::addColumn<int>("command");
+    QTest::newRow("import") << 0;
+    QTest::newRow("export") << 1;
+    QTest::newRow("clear") << 2;
+}
+
+void TestQCCurlShareCookieStore::cookieCommandKeepsConfigurationFailure()
+{
+    QFETCH(int, command);
+    QCNetworkAccessManager manager;
+    QCCurlShareCookieStore store(QThread::currentThread());
+    const auto finish = qScopeGuard([&] {
+        qunsetenv("QCURL_TEST_FORCE_SHARE_OPTION_ERROR");
+        static_cast<void>(store.shutdownScopes());
+    });
+    QVERIFY(store.openScope(&manager));
+    const QUrl origin(QStringLiteral("https://example.com/"));
+    const QList<QCCookie> cookies{QCCookie("retained", "value")};
+    QVERIFY(store.importCookies(&manager, config(1), cookies, origin).store.isSuccess());
+    qputenv("QCURL_TEST_FORCE_SHARE_OPTION_ERROR", "CURLSHOPT_SHARE:CURL_LOCK_DATA_SSL_SESSION");
+    CookieCommandResult result;
+    if (command == 0) {
+        result = store.importCookies(&manager, config(3), cookies, origin);
+    } else if (command == 1) {
+        result = store.exportCookies(&manager, config(3), origin);
+    } else {
+        result = store.clearAllCookies(&manager, config(3));
+    }
+    QCOMPARE(result.lifecycle.state, ShareCallState::Callable);
+    QCOMPARE(result.store.status, CookieStoreStatus::RejectedBeforeMutation);
+    QCOMPARE(result.store.shareCode, CURLSHE_BAD_OPTION);
+    QVERIFY(!result.store.message.isEmpty());
+    QVERIFY(!Access::snapshot(store, &manager).applied.shareSslSession());
+    const auto unchanged = store.exportCookies(&manager, config(1), origin);
+    QVERIFY(unchanged.store.isSuccess());
+    QCOMPARE(unchanged.store.cookies.size(), 1);
+    QCOMPARE(unchanged.store.cookies.first().value(), QByteArray("value"));
+    qunsetenv("QCURL_TEST_FORCE_SHARE_OPTION_ERROR");
+    const auto recovered = store.exportCookies(&manager, config(3), origin);
+    QVERIFY(recovered.store.isSuccess());
+    QVERIFY(recovered.lifecycle.message.isEmpty());
+    QVERIFY(Access::snapshot(store, &manager).applied.shareSslSession());
+}
+
+void TestQCCurlShareCookieStore::disablingSslOnlyReleasesShare_data()
+{
+    QTest::addColumn<bool>("busy");
+    QTest::newRow("idle") << false;
+    QTest::newRow("last-user") << true;
+}
+
+void TestQCCurlShareCookieStore::disablingSslOnlyReleasesShare()
+{
+    QFETCH(bool, busy);
+    auto lease = acquireRuntimeLease();
+    QVERIFY(lease.isValid());
+    QCNetworkAccessManager manager;
+    QCCurlShareCookieStore store(QThread::currentThread());
+    QCCurlHandleManager transfer;
+    const auto finish = qScopeGuard([&] {
+        static_cast<void>(store.unbindHttp(transfer.handle(), "test-cleanup"));
+        static_cast<void>(store.shutdownScopes());
+    });
+    QVERIFY(store.openScope(&manager));
+    QCOMPARE(store.bindHttp(&manager, config(2), transfer.handle(), false).state,
+             ShareCallState::Callable);
+    if (!busy) {
+        QCOMPARE(store.unbindHttp(transfer.handle(), "test-idle").state, ShareCallState::Callable);
+    }
+    QCOMPARE(Access::snapshot(store, &manager).handles, 1);
+    clearShareCookieLifecycleForTest();
+    QCOMPARE(store.synchronizeScope(&manager, config(0)).state, ShareCallState::Callable);
+    if (busy) {
+        const auto pending = Access::snapshot(store, &manager);
+        QCOMPARE(pending.handles, 1);
+        QVERIFY(pending.pending);
+        QCOMPARE(store.unbindHttp(transfer.handle(), "test-last-user").state,
+                 ShareCallState::Callable);
+    }
+    const auto disabled = Access::snapshot(store, &manager);
+    QCOMPARE(disabled.handles, 0);
+    QVERIFY(!disabled.applied.enabled());
+    QVERIFY(!disabled.pending);
+    QCOMPARE(shareCookieLifecycleForTest().count(QStringLiteral("share-cleanup")), 1);
+}
 
 void TestQCCurlShareCookieStore::sslTogglePreservesCookies_data()
 {

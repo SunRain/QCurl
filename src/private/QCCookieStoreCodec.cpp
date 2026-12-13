@@ -160,6 +160,12 @@ std::optional<QCCookie> parseCurlCookieLine(const QByteArray &line)
 
 bool cookieMatchesUrl(const QCCookie &cookie, const QUrl &filterUrl)
 {
+    const QString scheme = filterUrl.scheme();
+    if (cookie.isSecure() && !scheme.isEmpty()
+        && scheme.compare(QLatin1StringView("https"), Qt::CaseInsensitive) != 0
+        && scheme.compare(QLatin1StringView("wss"), Qt::CaseInsensitive) != 0) {
+        return false;
+    }
     if (filterUrl.host().isEmpty()) {
         return true;
     }

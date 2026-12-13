@@ -474,7 +474,9 @@ target_compile_definitions(tst_QCNetworkMiddlewareConsumers PRIVATE QCURL_ENABLE
 add_qcurl_test(tst_QCNetworkUnifiedPolicyMiddlewareOffline tst_QCNetworkUnifiedPolicyMiddlewareOffline.cpp) # 统一重试/脱敏日志/观测埋点（离线门禁）
 target_link_libraries(tst_QCNetworkUnifiedPolicyMiddlewareOffline
     PRIVATE ${QCURL_QTTEST_OTHER_EXTRAS_TARGET})
-add_qcurl_test(tst_QCNetworkCookieBridge tst_QCNetworkCookieBridge.cpp) # cookie bridge（share cookie store）离线门禁
+add_qcurl_test(tst_QCNetworkCookieBridge
+    tst_QCNetworkCookieBridge.h tst_QCNetworkCookieBridge.cpp
+    qcnetwork_cookie_result_tests.cpp) # cookie bridge（share cookie store）离线门禁
 target_compile_definitions(tst_QCNetworkCookieBridge PRIVATE QCURL_ENABLE_TEST_HOOKS)
 add_qcurl_test(tst_QCNetworkCancelToken
     tst_QCNetworkCancelToken.h

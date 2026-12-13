@@ -176,7 +176,8 @@ ShareCallResult QCCurlShareCookieStore::State::synchronize(Context &context, con
 
 ShareCallResult QCCurlShareCookieStore::State::apply(Context &context, const Config &desired)
 {
-    if (context.m_share && context.m_applied.shareCookies() == desired.shareCookies()) {
+    if (context.m_share && desired.enabled()
+        && context.m_applied.shareCookies() == desired.shareCookies()) {
         const bool enabled = desired.shareSslSession();
         const auto option  = CookieOptionAdapter::setShare(context.m_share,
                                                            enabled ? CURLSHOPT_SHARE

@@ -365,6 +365,8 @@ Cookie、DNS 或连接缓存。非空配置在有用户时延迟，仍按旧 app
 最后用户退出后应用最新期望。连续变更只保留最新值，改回 applied 会撤回 pending，
 不会在空闲时重放已撤回的配置。必需 share 操作失败拒绝传输，不无声改为不共享。
 
+`exportCookies(filterUrl)` 和相同筛选路径的异步导出按域/路径匹配，并在协议非空时过滤 Secure cookie：只有 `https` / `wss` 可以匹配，`http` / `ws` 及其他协议均排除。无协议时保留域/路径筛选，空 URL 导出当前 store 可见全部 cookie；后二者不是向任意目标发送的授权。Blocking snapshot 仍须由调用方按下文要求筛选。
+
 `maxIdleTime` / `maxConnectionLifetime` 限制可复用连接的空闲年龄与总年龄；
 TCP keepalive 固定启用，空闲 60 秒后探测，间隔 30 秒。`multiplexingEnabled` 控制原生
 多路复用，不改写请求 HTTP 版本。无效的重复上限、HTTP/1.1 pipelining 与 warming 开关已移除。

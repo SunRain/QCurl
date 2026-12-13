@@ -120,6 +120,9 @@ private:
     [[nodiscard]] std::unique_ptr<Operation> prepareOperation(const QCNetworkAccessManager *manager,
                                                               const Config &desired,
                                                               CookieCommandResult &result);
+    [[nodiscard]] bool prepareOperationConfig(Context &context,
+                                              const Config &desired,
+                                              CookieCommandResult &result);
     [[nodiscard]] CookieStoreResult setupOperation(Operation &operation);
     [[nodiscard]] CookieCommandResult finishOperation(std::unique_ptr<Operation> operation,
                                                       CookieStoreResult result);
