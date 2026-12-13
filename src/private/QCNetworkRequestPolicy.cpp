@@ -245,20 +245,39 @@ template<typename Target, typename Source>
                                       failure));
 }
 
-bool validateHeaders(const QCNetworkRequest &request, QString &failure)
+[[nodiscard]] bool isValidHeaderValue(QByteArrayView bytes) noexcept
+{
+    for (const auto byte : bytes) {
+        const auto value = static_cast<unsigned char>(byte);
+        if ((value < 0x20 && value != 0x09) || value == 0x7f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validateHeaders(const QCNetworkRequest &request,
+                     const RequestHeaderPolicy &policy,
+                     QString &failure)
 {
     for (const auto &name : request.rawHeaderList()) {
         if (!QCNetworkProtocolPolicy::isValidHttpMethodToken(name)) {
             failure = QStringLiteral("请求配置无效：HTTP 字段名必须是非空 token");
             return false;
         }
-        for (const auto byte : request.rawHeader(name)) {
-            const auto value = static_cast<unsigned char>(byte);
-            if ((value < 0x20 && value != 0x09) || value == 0x7f) {
-                failure = QStringLiteral("请求配置无效：HTTP 字段值含非法控制字符");
-                return false;
-            }
+        if (!isValidHeaderValue(request.rawHeader(name))) {
+            failure = QStringLiteral("请求配置无效：HTTP 字段值含非法控制字符");
+            return false;
         }
+    }
+    // 只校验优先级选择后会生效的派生字节，raw 空值覆盖也必须保留。
+    if (policy.referer && !isValidHeaderValue(*policy.referer)) {
+        failure = QStringLiteral("请求配置无效：Referer 字段值含非法控制字符");
+        return false;
+    }
+    if (policy.acceptEncoding && !isValidHeaderValue(*policy.acceptEncoding)) {
+        failure = QStringLiteral("请求配置无效：Accept-Encoding 字段值含非法控制字符");
+        return false;
     }
     return true;
 }
@@ -304,7 +323,7 @@ RequestPolicyResult compileRequestPolicy(const QCNetworkRequest &request)
     RequestPolicy policy;
     policy.headers = compileHeaders(request, result.diagnostics);
     if (!compileProtocols(request, policy, result.failure)
-        || !validateHeaders(request, result.failure)
+        || !validateHeaders(request, policy.headers, result.failure)
         || !compileProxy(request, policy, result.failure)
         || !compileTimeouts(request, policy, result.failure)
         || !validateLowSpeed(request, result.failure)
