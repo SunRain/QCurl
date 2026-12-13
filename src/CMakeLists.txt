@@ -24,7 +24,6 @@ set(QCURL_CORE_SOURCES
     QCNetworkRequestTransferAccessors.cpp
     QCNetworkRedirectConfig.cpp
     QCNetworkTransferConfig.cpp
-    QCUtility.cpp
 )
 
 set(QCURL_CORE_HEADERS
@@ -38,7 +37,6 @@ set(QCURL_CORE_HEADERS
     QCNetworkRequestConfig.h
     QCNetworkRequest.h
     private/QCNetworkRequestPrivate_p.h
-    QCUtility.h
     qbytedata_p.h
 )
 
@@ -64,6 +62,7 @@ set(QCURL_TEST_SUPPORT_SOURCES
 )
 
 set(QCURL_OTHER_EXTRAS_SOURCES
+    private/QCCurlOptionAdapter.cpp # 各运行库独立编译隐藏的 curl 参数辅助实现
     QCNetworkLogRedaction.cpp       # Other Extras 复用的隐藏脱敏实现
     QCNetworkDiagnostics.cpp        # Other Extras（Preview）: DNS 诊断工具
     QCNetworkDiagnosticsConnectivity.cpp # Other Extras（Preview）: 连接、SSL、HTTP 诊断工具

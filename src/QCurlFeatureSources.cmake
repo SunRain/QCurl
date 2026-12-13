@@ -77,6 +77,7 @@ set(QCURL_FEATURE_SOURCES
     private/QCCurlShareCookieOperation.cpp
     private/QCCurlShareCookieCommands.cpp
     private/QCCurlRequiredOptionAdapter.cpp
+    private/QCCurlOptionAdapter.cpp
     private/QCCookieStoreCodec.cpp
     QCNetworkRetryPolicy.cpp
     private/QCNetworkRequestScheduler.cpp

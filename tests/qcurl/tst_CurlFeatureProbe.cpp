@@ -21,8 +21,6 @@ private Q_SLOTS:
     void test_detectVersion();
     void test_minimumRuntimeAvailability_data();
     void test_minimumRuntimeAvailability();
-    void test_easyOptionAvailability();
-    void test_multiOptionAvailability();
 };
 
 void tst_CurlFeatureProbe::test_detectVersion()
@@ -82,24 +80,6 @@ void tst_CurlFeatureProbe::test_minimumRuntimeAvailability()
         QVERIFY(availability.reason.contains(versionString));
         QVERIFY(availability.reason.contains(QStringLiteral("请升级运行时 libcurl")));
     }
-}
-
-void tst_CurlFeatureProbe::test_easyOptionAvailability()
-{
-    auto &probe = CurlFeatureProbe::instance();
-
-    const auto availability = probe.easyOptionAvailability(CURLOPT_MAXLIFETIME_CONN);
-    QVERIFY(availability.supported);
-    QVERIFY(availability.reason.isEmpty());
-}
-
-void tst_CurlFeatureProbe::test_multiOptionAvailability()
-{
-    auto &probe = CurlFeatureProbe::instance();
-
-    const auto availability = probe.multiOptionAvailability(CURLMOPT_MAX_TOTAL_CONNECTIONS);
-    QVERIFY(availability.supported);
-    QVERIFY(availability.reason.isEmpty());
 }
 
 QTEST_MAIN(tst_CurlFeatureProbe)

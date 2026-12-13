@@ -2,10 +2,10 @@
 #include "QCNetworkReply.h"
 #include "private/QCCurlMultiDomain_p.h"
 #include "private/QCCurlMultiTransferRecord_p.h"
-#include "private/QCCurlOptionAdapter_p.h"
 #include "private/QCNetworkLogRedaction_p.h"
 #include "private/QCNetworkReplyCallbacks_p.h"
 
+#include <QByteArray>
 #include <QDebug>
 #include <QMetaObject>
 #include <QMutexLocker>
@@ -17,6 +17,35 @@
 namespace QCurl {
 
 namespace {
+
+[[nodiscard]] CURLMcode removeMultiHandle(CURLM *multiHandle, CURL *easyHandle)
+{
+#ifdef QCURL_ENABLE_TEST_HOOKS
+    const QByteArray forced = qgetenv("QCURL_TEST_FORCE_MULTI_REMOVE_ERROR").trimmed();
+    if (forced == "recursive" || forced == "recursive-once") {
+        static thread_local QByteArray consumedFor;
+        static thread_local bool consumed = false;
+        if (consumedFor != forced) {
+            consumedFor = forced;
+            consumed    = false;
+        }
+        if (forced == "recursive" || !consumed) {
+            consumed = true;
+            return CURLM_RECURSIVE_API_CALL;
+        }
+    } else if (forced == "internal") {
+        return CURLM_INTERNAL_ERROR;
+    } else if (forced == "bad-easy") {
+        return CURLM_BAD_EASY_HANDLE;
+    } else if (forced == "bad-handle") {
+        return CURLM_BAD_HANDLE;
+    }
+#else
+    Q_UNUSED(multiHandle);
+    Q_UNUSED(easyHandle);
+#endif
+    return curl_multi_remove_handle(multiHandle, easyHandle);
+}
 
 void logFinishedTransfer(CURL *easy,
                          quintptr token,
@@ -166,8 +195,7 @@ bool QCCurlMultiManager::removeTransferHandleLocked(
         poisonLocked(context, CURLM_BAD_HANDLE);
         return false;
     }
-    const CURLMcode removeResult = Internal::CurlOptions::removeMultiHandle(domain->multi,
-                                                                            record->handle());
+    const CURLMcode removeResult = removeMultiHandle(domain->multi, record->handle());
     if (removeResult == CURLM_RECURSIVE_API_CALL) {
         if (m_isShuttingDown.load(std::memory_order_relaxed)) {
             poisonLocked(context, removeResult);

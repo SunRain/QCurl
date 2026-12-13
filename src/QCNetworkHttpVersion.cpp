@@ -24,9 +24,8 @@ long toCurlHttpVersion(QCNetworkHttpVersion version) noexcept
             return CURL_HTTP_VERSION_3ONLY;
         case QCNetworkHttpVersion::HttpAny:
             return CURL_HTTP_VERSION_NONE;
-        default:
-            return CURL_HTTP_VERSION_1_1;
     }
+    return CURL_HTTP_VERSION_1_1;
 }
 
 Internal::HttpVersionFacts sampleHttpVersionFacts()
