@@ -378,7 +378,8 @@ void TestQCNetworkRetryBudgetOffline::retryAfterQuery_data()
     QTest::newRow("negative") << QByteArrayLiteral("-1") << qint64(-1);
     QTest::newRow("missing") << QByteArray() << qint64(-1);
     QTest::newRow("invalid") << QByteArrayLiteral("invalid") << qint64(-1);
-    QTest::newRow("overflow") << QByteArrayLiteral("9223372036854775807") << qint64(-1);
+    QTest::newRow("overflow-saturates")
+        << QByteArrayLiteral("9223372036854775807") << std::numeric_limits<qint64>::max();
 }
 
 void TestQCNetworkRetryBudgetOffline::retryAfterQuery()

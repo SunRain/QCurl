@@ -8,24 +8,18 @@
 
 #include <QDebug>
 
-#include <cmath>
 #include <curl/curl.h>
-#include <limits>
 
 namespace QCurl::Internal {
 namespace {
 
-std::optional<std::chrono::milliseconds> secondsToDelay(qint64 seconds)
+std::chrono::milliseconds secondsToDelay(quint64 seconds)
 {
-    if (seconds < 0) {
-        qWarning() << "QCurl ignored negative Retry-After header";
-        return std::nullopt;
+    constexpr auto maximum = std::chrono::milliseconds::max();
+    if (seconds > static_cast<quint64>(maximum.count() / 1000)) {
+        return maximum;
     }
-    if (seconds > std::numeric_limits<qint64>::max() / 1000) {
-        qWarning() << "QCurl ignored overflowing Retry-After header";
-        return std::nullopt;
-    }
-    return std::chrono::milliseconds(seconds * 1000);
+    return std::chrono::milliseconds(static_cast<qint64>(seconds) * 1000);
 }
 
 std::optional<std::chrono::milliseconds> dateToDelay(const QString &raw, std::time_t now)
@@ -39,13 +33,9 @@ std::optional<std::chrono::milliseconds> dateToDelay(const QString &raw, std::ti
     if (parsed <= now) {
         return std::chrono::milliseconds(0);
     }
-    const long double delta = static_cast<long double>(parsed) - static_cast<long double>(now);
-    if (!std::isfinite(delta)
-        || delta > static_cast<long double>(std::numeric_limits<qint64>::max()) / 1000.0L) {
-        qWarning() << "QCurl ignored overflowing Retry-After HTTP-date";
-        return std::nullopt;
-    }
-    return std::chrono::milliseconds(static_cast<qint64>(delta * 1000.0L));
+    // parsed > now；无符号差值能完整表示跨越 time_t 符号边界的秒数。
+    const quint64 seconds = static_cast<quint64>(parsed) - static_cast<quint64>(now);
+    return secondsToDelay(seconds);
 }
 
 } // namespace
@@ -63,7 +53,14 @@ std::optional<std::chrono::milliseconds> QCReplyResponse::retryAfterDelay(std::t
         }
         bool ok              = false;
         const qint64 seconds = raw.toLongLong(&ok);
-        return ok ? secondsToDelay(seconds) : dateToDelay(raw, now);
+        if (!ok) {
+            return dateToDelay(raw, now);
+        }
+        if (seconds < 0) {
+            qWarning() << "QCurl ignored negative Retry-After header";
+            return std::nullopt;
+        }
+        return secondsToDelay(static_cast<quint64>(seconds));
     }
     return std::nullopt;
 }

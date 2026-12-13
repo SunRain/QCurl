@@ -218,6 +218,7 @@ public:
     /// 返回请求耗时（毫秒）。
     [[nodiscard]] qint64 durationMs() const noexcept;
     /// 返回最终响应头中的 Retry-After；缺失或非法时返回空值，仅在所属线程调用。
+    /// 合法秒数或 HTTP-date 超出毫秒表示范围时饱和至 milliseconds::max()。
     [[nodiscard]] std::optional<std::chrono::milliseconds> retryAfterDelay() const;
     /// 返回本 Reply 已接受的重试次数，不包含初次传输。
     [[nodiscard]] int retryAttemptCount() const noexcept;

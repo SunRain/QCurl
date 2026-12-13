@@ -42,6 +42,7 @@ private Q_SLOTS:
     void exchangeTimingUsesFinalBlock();
     void oversizedHeadersAbortWithoutGrowingBuffer();
     void wrongThreadDestructionDoesNotMutateOwnerProperties();
+    void extremeRetryAfterDatesSaturate();
     void terminalClassificationPreservesIdleTimeout();
 
 private:
@@ -155,7 +156,8 @@ void TestQCNetworkResponseHeadersOffline::retryAfterParsing_data()
     const auto maximumSeconds = std::numeric_limits<qint64>::max() / 1000;
     QTest::newRow("maximum-seconds")
         << QByteArray::number(maximumSeconds) << qint64(maximumSeconds * 1000);
-    QTest::newRow("milliseconds-overflow") << QByteArray::number(maximumSeconds + 1) << qint64(-1);
+    QTest::newRow("milliseconds-overflow") << QByteArray::number(maximumSeconds + 1)
+                                           << qint64(std::chrono::milliseconds::max().count());
     QTest::newRow("integer-overflow") << QByteArray("999999999999999999999999999") << qint64(-1);
 }
 
@@ -273,6 +275,16 @@ void TestQCNetworkResponseHeadersOffline::wrongThreadDestructionDoesNotMutateOwn
     destroyer.join();
     QVERIFY(!ownerPropertyWritten);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+}
+
+void TestQCNetworkResponseHeadersOffline::extremeRetryAfterDatesSaturate()
+{
+    Internal::QCReplyResponse response;
+    QVERIFY(response.appendHeaders("HTTP/1.1 503 Unavailable\r\n"
+                                   "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n\r\n"));
+    const auto delay = response.retryAfterDelay(std::numeric_limits<std::time_t>::min());
+    QVERIFY(delay.has_value());
+    QCOMPARE(*delay, std::chrono::milliseconds::max());
 }
 
 void TestQCNetworkResponseHeadersOffline::terminalClassificationPreservesIdleTimeout()

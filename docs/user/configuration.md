@@ -436,9 +436,11 @@ GET 和设备下载均省略 Cookie 头。
 
 在 Reply 所属线程读取 `retryAttemptCount()`、`cumulativeRetryDelay()` 和 `retryAfterDelay()`。
 次数不含首次传输，累计量不是实际睡眠时间；最终头中的合法 0 为 0 ms，缺失、非法、
-负值或溢出的 Retry-After 返回 `nullopt`；HTTP-date 按查询时刻计算，过去日期为 0。
-getter 不依赖是否开启重试，不增加计数或预算；调度仅在原有 429 分支使用相同解析算法。
-预算检查先于输出回滚，其既有策略优先关系保持不变。
+负值或非法文本的 Retry-After 返回 `nullopt`；HTTP-date 按查询时刻计算，过去日期为 0。
+可解析的非负秒数或日期差超过毫秒范围时饱和到 `std::chrono::milliseconds::max()`；
+查询取最终头的第一个匹配字段，不聚合重复值。getter 不依赖是否开启重试，不增加计数或预算。
+自动重试在 429 与 503 分支共同使用相同解析算法；服务端建议仍受 `maxDelay`、重试资格及两项预算约束。
+等待不能因定时器单位转换溢出而提前。预算检查先于输出回滚，其既有策略优先关系保持不变。
 
 普通 Core 消费者无需功能宏即可调用 `setResolveOverride({QStringLiteral("host:443:127.0.0.1")})`。
 只接受 host:port:IPv4，端口 1–65535；各字段首尾空白去除，空列表清除覆盖。

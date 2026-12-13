@@ -12,8 +12,29 @@
 #include <QTimer>
 
 #include <ctime>
+#include <limits>
 
 namespace QCurl::Internal {
+namespace {
+
+ReplyRetryAttemptFacts retryAttemptFacts(QCNetworkReplyPrivate *reply, NetworkError error)
+{
+    const auto holder = reply->transferState;
+    ReplyRetryAttemptFacts facts;
+    facts.error            = error;
+    facts.bodyReplayable   = holder->bodySource.replayable();
+    facts.bodyDelivered    = holder->response.bodyDelivered();
+    facts.outputRestorable = bool(reply->restoreResponseBeforeRetry);
+    facts.elapsed          = std::chrono::milliseconds(holder->lifecycle.elapsedMs());
+    if (error == NetworkError::HttpTooManyRequests
+        || error == NetworkError::HttpServiceUnavailable) {
+        holder->response.parseHeaders();
+        facts.retryAfter = holder->response.retryAfterDelay(std::time(nullptr));
+    }
+    return facts;
+}
+
+} // namespace
 
 void appendReplyCapabilityWarning(QCNetworkReplyPrivate *reply, const QString &message)
 {
@@ -31,21 +52,11 @@ ReplyRetryAdvanceResult advanceReplyRetryIfNeeded(QCNetworkReplyPrivate *d, Netw
     if (!d) {
         return {};
     }
-    const auto holder = d->transferState;
-    ReplyRetryAttemptFacts facts;
-    facts.error            = error;
-    facts.bodyReplayable   = holder->bodySource.replayable();
-    facts.bodyDelivered    = holder->response.bodyDelivered();
-    facts.outputRestorable = bool(d->restoreResponseBeforeRetry);
-    facts.elapsed          = std::chrono::milliseconds(holder->lifecycle.elapsedMs());
-    if (error == NetworkError::HttpTooManyRequests) {
-        holder->response.parseHeaders();
-        facts.retryAfter = holder->response.retryAfterDelay(std::time(nullptr));
-    }
+    const auto holder   = d->transferState;
     const auto proposal = d->retry.evaluate(d->request.retryPolicy(),
                                             d->httpMethod,
                                             d->request,
-                                            facts);
+                                            retryAttemptFacts(d, error));
     if (!proposal) {
         return {};
     }
@@ -108,18 +119,27 @@ void scheduleAsyncReplyRetry(QPointer<QCNetworkReply> safeReply,
         return;
     }
 
-    QTimer::singleShot(delay, safeReply.data(), [safeReply, d]() {
-        if (!safeReply) {
-            return;
-        }
+    // Qt 的 chrono 重载转换为纳秒；按 int 毫秒分段，避免极大合法退避溢出后立即重试。
+    const auto chunk = std::min(delay, std::chrono::milliseconds(std::numeric_limits<int>::max()));
+    QTimer::singleShot(static_cast<int>(chunk.count()),
+                       Qt::PreciseTimer,
+                       safeReply.data(),
+                       [safeReply, d, remaining = delay - chunk]() {
+                           if (!safeReply) {
+                               return;
+                           }
 
-        if (d->transferState->lifecycle.isTerminal()) {
-            return;
-        }
+                           if (d->transferState->lifecycle.isTerminal()) {
+                               return;
+                           }
+                           if (remaining.count() > 0) {
+                               scheduleAsyncReplyRetry(safeReply, d, remaining);
+                               return;
+                           }
 
-        resetReplyForRetry(d, true);
-        safeReply->execute();
-    });
+                           resetReplyForRetry(d, true);
+                           safeReply->execute();
+                       });
 }
 
 } // namespace QCurl::Internal
