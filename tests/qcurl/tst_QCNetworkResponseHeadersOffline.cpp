@@ -18,6 +18,7 @@
 #include "qcnetwork_managed_reply_wait_helper.h"
 #include "qcnetwork_mock_test_support.h"
 
+#include <QBuffer>
 #include <QScopedPointer>
 #include <QtTest/QtTest>
 
@@ -25,6 +26,27 @@
 #include <thread>
 
 using namespace QCurl;
+
+class CancellingSeekBuffer final : public QBuffer
+{
+    Q_OBJECT
+
+public:
+    CancellingSeekBuffer() = default;
+
+    QCNetworkReply *m_reply = nullptr;
+    bool m_callbackActive   = false;
+
+    bool seek(qint64 position) override
+    {
+        m_callbackActive = Internal::isInReplyCurlCallback();
+        m_reply->cancel();
+        return QBuffer::seek(position);
+    }
+
+private:
+    Q_DISABLE_COPY_MOVE(CancellingSeekBuffer)
+};
 
 class TestQCNetworkResponseHeadersOffline final : public QObject
 {
@@ -41,7 +63,9 @@ private Q_SLOTS:
     void retryAfterHttpDateUsesQueryClock();
     void exchangeTimingUsesFinalBlock();
     void oversizedHeadersAbortWithoutGrowingBuffer();
+    void seekCallbackDefersReentrantCancellation();
     void wrongThreadDestructionDoesNotMutateOwnerProperties();
+    void destroyedBodySourceRejectsRetry();
     void extremeRetryAfterDatesSaturate();
     void terminalClassificationPreservesIdleTimeout();
 
@@ -249,6 +273,30 @@ void TestQCNetworkResponseHeadersOffline::oversizedHeadersAbortWithoutGrowingBuf
     QCOMPARE(state.response.rawHeaderData(), before);
 }
 
+void TestQCNetworkResponseHeadersOffline::seekCallbackDefersReentrantCancellation()
+{
+    CancellingSeekBuffer source;
+    source.setData("body");
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QCNetworkReply reply(QCNetworkReply::TestOnlyKey{},
+                         QCNetworkRequest(QUrl(QStringLiteral("http://mock.invalid/seek"))),
+                         HttpMethod::Post);
+    source.m_reply = &reply;
+    QCNetworkReplyTransferState state(Internal::CurlPlan{});
+    QString error;
+    QVERIFY(state.bodySource.prepare(Internal::makeDeviceRequestBody(&source, 4, false),
+                                     HttpMethod::Post,
+                                     QCNetworkHttpVersion::Http1_1,
+                                     false,
+                                     &error));
+    QVERIFY(!Internal::isInReplyCurlCallback());
+    QCOMPARE(Internal::seekReplyBodySourceCallback(&state, 0, SEEK_SET), CURL_SEEKFUNC_OK);
+    QVERIFY(source.m_callbackActive);
+    QVERIFY(!Internal::isInReplyCurlCallback());
+    QCoreApplication::sendPostedEvents(&reply, QEvent::MetaCall);
+    QCOMPARE(reply.state(), ReplyState::Cancelled);
+}
+
 void TestQCNetworkResponseHeadersOffline::wrongThreadDestructionDoesNotMutateOwnerProperties()
 {
     QCNetworkAccessManager manager;
@@ -275,6 +323,25 @@ void TestQCNetworkResponseHeadersOffline::wrongThreadDestructionDoesNotMutateOwn
     destroyer.join();
     QVERIFY(!ownerPropertyWritten);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+}
+
+void TestQCNetworkResponseHeadersOffline::destroyedBodySourceRejectsRetry()
+{
+    auto source = std::make_unique<QBuffer>();
+    source->setData("body");
+    QVERIFY(source->open(QIODevice::ReadOnly));
+    Internal::QCReplyBodySource body;
+    QString error;
+    QVERIFY(body.prepare(Internal::makeDeviceRequestBody(source.get(), 4, false),
+                         HttpMethod::Post,
+                         QCNetworkHttpVersion::Http1_1,
+                         true,
+                         &error));
+    QVERIFY(body.replayable());
+    source.reset();
+    QVERIFY(!body.replayable());
+    QVERIFY(!body.rewindForRetry(&error));
+    QVERIFY(!error.isEmpty());
 }
 
 void TestQCNetworkResponseHeadersOffline::extremeRetryAfterDatesSaturate()

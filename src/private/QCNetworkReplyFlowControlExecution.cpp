@@ -154,6 +154,18 @@ SignalEmissionResult clearReplyFlowControlOnTerminalState(QCNetworkReplyPrivate 
     return SignalEmissionResult::Alive;
 }
 
+SignalEmissionResult resetReplyFlowControlForRetry(QCNetworkReplyPrivate *reply)
+{
+    const QPointer<QCNetworkReply> observer(reply->qObject());
+    const auto holder              = reply->transferState;
+    const bool backpressureChanged = holder->flow.backpressureActive();
+    const bool uploadPauseChanged  = holder->flow.uploadSendPaused();
+    holder->flow.resetForRetry();
+    return publishFlowChange(observer,
+                             holder,
+                             {true, CURLE_OK, 0, backpressureChanged, uploadPauseChanged, false});
+}
+
 void pauseReplyTransport(QCNetworkReply *reply, QCNetworkReplyPrivate *privateReply, PauseMode mode)
 {
     if (!onOwnerThread(privateReply)) {

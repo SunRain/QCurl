@@ -24,6 +24,8 @@ namespace Internal {
 void scheduleReplyBackpressureResumeAfterRead(QCNetworkReply *reply,
                                               QCNetworkReplyPrivate *privateReply);
 [[nodiscard]] SignalEmissionResult clearReplyFlowControlOnTerminalState(QCNetworkReplyPrivate *reply);
+/// 重试清理内部暂停状态并发布解除信号；每次重入后复查销毁和终态。
+[[nodiscard]] SignalEmissionResult resetReplyFlowControlForRetry(QCNetworkReplyPrivate *reply);
 void pauseReplyTransport(QCNetworkReply *reply, QCNetworkReplyPrivate *privateReply, PauseMode mode);
 void resumeReplyTransport(QCNetworkReply *reply, QCNetworkReplyPrivate *privateReply);
 } // namespace Internal

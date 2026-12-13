@@ -19,11 +19,14 @@ struct QCNetworkReplyTransferState;
 
 namespace Internal {
 
-class ReplyCurlCallbackScope
+class [[nodiscard]] ReplyCurlCallbackScope
 {
 public:
     ReplyCurlCallbackScope();
     ~ReplyCurlCallbackScope();
+
+private:
+    Q_DISABLE_COPY_MOVE(ReplyCurlCallbackScope)
 };
 
 [[nodiscard]] bool isInReplyCurlCallback() noexcept;

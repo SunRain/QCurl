@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 
 using namespace QCurl;
 
@@ -218,6 +219,15 @@ private:
                 return;
             }
 
+            if (path == QByteArrayLiteral("/retry_pre_seek")) {
+                safeSocket->write("HTTP/1.1 503 Service Unavailable\r\n"
+                                  "Content-Length: 0\r\n"
+                                  "Connection: close\r\n\r\n");
+                safeSocket->flush();
+                safeSocket->disconnectFromHost();
+                return;
+            }
+
             const QByteArray resp = "HTTP/1.1 200 OK\r\n"
                                     "Content-Type: application/octet-stream\r\n"
                                     "Content-Length: "
@@ -393,6 +403,38 @@ public:
     }
 };
 
+class DeletingSeekBuffer final : public QBuffer
+{
+    Q_OBJECT
+
+public:
+    DeletingSeekBuffer(const QByteArray &data, bool seekSucceeds, QObject *parent)
+        : QBuffer(parent)
+        , m_seekSucceeds(seekSucceeds)
+    {
+        setData(data);
+        open(QIODevice::ReadOnly);
+    }
+
+    void deleteReplyOnSeek(QCNetworkReply *reply) { m_replyToDelete = reply; }
+
+    bool seek(qint64 pos) override
+    {
+        if (!m_replyToDelete) {
+            return QBuffer::seek(pos);
+        }
+        const bool result = m_seekSucceeds && QBuffer::seek(pos);
+        delete m_replyToDelete.data();
+        return result;
+    }
+
+private:
+    Q_DISABLE_COPY_MOVE(DeletingSeekBuffer)
+
+    QPointer<QCNetworkReply> m_replyToDelete;
+    bool m_seekSucceeds;
+};
+
 class ObservedUploadBuffer final : public QBuffer
 {
 public:
@@ -463,6 +505,8 @@ private Q_SLOTS:
     void testNonSeekableFollowLocationFailsFast();
     void testNonSeekableRetryPolicyFailsFast();
     void testSeekableRetryPreSeekFailureIsDiagnosable();
+    void testRetryPreSeekSynchronousDelete_data();
+    void testRetryPreSeekSynchronousDelete();
     void testSeekableFollowLocationSeekFailureIsDiagnosable();
 
     void testUploadDeviceCloseDuringTransferFails();
@@ -777,6 +821,51 @@ void TestQCNetworkStreamUpload::testSeekableRetryPreSeekFailureIsDiagnosable()
              "pre-seek failure should mention seek/rewind");
 
     reply->deleteLater();
+}
+
+void TestQCNetworkStreamUpload::testRetryPreSeekSynchronousDelete_data()
+{
+    QTest::addColumn<bool>("seekSucceeds");
+    QTest::newRow("seek-fails") << false;
+    QTest::newRow("seek-succeeds") << true;
+}
+
+void TestQCNetworkStreamUpload::testRetryPreSeekSynchronousDelete()
+{
+    QFETCH(bool, seekSucceeds);
+    UploadEchoServer server;
+    QVERIFY2(server.start(), "Cannot bind local port for stream upload test server");
+    QCNetworkAccessManager manager;
+    const QByteArray payload(4096, 's');
+    DeletingSeekBuffer buffer(payload, seekSucceeds, this);
+    QCNetworkRequest request(server.url(QStringLiteral("/retry_pre_seek")));
+    request.setFollowLocation(false);
+    QCNetworkRetryPolicy policy;
+    QCOMPARE(QCNetworkRetryPolicy::tryCreate(1, std::chrono::milliseconds(1), 1.0, &policy),
+             QCNetworkRetryPolicy::UpdateResult::Applied);
+    QCOMPARE(policy.setRetryMethodPolicy(QCNetworkRetryMethodPolicy::AllowExplicitIdempotencyKey),
+             QCNetworkRetryPolicy::UpdateResult::Applied);
+    request.setRawHeader(QByteArrayLiteral("Idempotency-Key"), QByteArrayLiteral("delete-on-seek"));
+    request.setRetryPolicy(policy);
+    QPointer<QCNetworkReply> reply(manager.put(request, &buffer, payload.size()));
+    QVERIFY(reply);
+    QSignalSpy attempts(reply.data(), &QCNetworkReply::retryAttempt);
+    QSignalSpy errors(reply.data(), &QCNetworkReply::errorOccurred);
+    QSignalSpy finished(reply.data(), &QCNetworkReply::finished);
+    QSignalSpy destroyed(reply.data(), &QObject::destroyed);
+    // 首轮实际上传完成后才武装删除，确保命中回调外的重试预回卷。
+    connect(reply.data(), &QCNetworkReply::retryAttempt, this, [&]() {
+        buffer.deleteReplyOnSeek(reply.data());
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(reply.isNull(), 3000);
+    QCOMPARE(attempts.size(), 1);
+    QCOMPARE(destroyed.size(), 1);
+    QCOMPARE(errors.size(), 0);
+    QCOMPARE(finished.size(), 0);
+    QTest::qWait(20);
+    QCOMPARE(server.requestCount(), 1);
+    QCOMPARE(server.body(), payload);
+    QVERIFY(buffer.isOpen());
 }
 
 void TestQCNetworkStreamUpload::testSeekableFollowLocationSeekFailureIsDiagnosable()

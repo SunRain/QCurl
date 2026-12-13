@@ -74,12 +74,14 @@ bool QCReplyBodySource::prepare(const RequestBody &body,
     m_sizeBytes = -1;
     m_bytesRead = 0;
     m_seekable  = false;
+    m_hasDevice = false;
     m_failure.reset();
 
     QIODevice *device = body.device.data();
     if (!device) {
         return true;
     }
+    m_hasDevice = true;
     if (!device->isReadable()) {
         return fail(error, QStringLiteral("request body source: 源 QIODevice 不可读"));
     }
@@ -188,6 +190,9 @@ int QCReplyBodySource::seek(curl_off_t offset, int origin)
 
 bool QCReplyBodySource::rewindForRetry(QString *error)
 {
+    if (m_hasDevice && !m_device) {
+        return fail(error, QStringLiteral("request body source: 重试前源 QIODevice 已被销毁"));
+    }
     if (!m_device || !m_seekable) {
         return !m_device
                || fail(error,
@@ -210,7 +215,7 @@ QIODevice *QCReplyBodySource::device() const noexcept
 
 bool QCReplyBodySource::replayable() const noexcept
 {
-    return !m_device || m_seekable;
+    return !m_hasDevice || (m_device && m_seekable);
 }
 
 bool QCReplyBodySource::readiness() const

@@ -48,6 +48,8 @@ private Q_SLOTS:
     void testNonIdempotentNetworkErrorRequiresIdempotencyKey();
     void testExplicitIdempotencyKeyAllowsHttpAndNetworkRetry();
     void testCancelDuringRetryDelay();
+    void retryClearsFlowWithReentrantSignals_data();
+    void retryClearsFlowWithReentrantSignals();
     void serviceUnavailableRespectsRetryAfter_data();
     void serviceUnavailableRespectsRetryAfter();
     void extremeRetryDelayDoesNotFireEarly();
@@ -79,6 +81,65 @@ void TestQCNetworkRetryOffline::cleanup()
         m_manager = nullptr;
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void TestQCNetworkRetryOffline::retryClearsFlowWithReentrantSignals_data()
+{
+    QTest::addColumn<int>("action");
+    QTest::newRow("continue") << 0;
+    QTest::newRow("cancel-on-backpressure") << 1;
+    QTest::newRow("destroy-on-backpressure") << 2;
+    QTest::newRow("destroy-on-upload") << 3;
+}
+
+void TestQCNetworkRetryOffline::retryClearsFlowWithReentrantSignals()
+{
+    QFETCH(int, action);
+    QCNetworkRequest request(QUrl(QStringLiteral("http://mock.invalid/retry-flow")));
+    request.setRetryPolicy(TestSupport::makeRetryPolicyOrFail(1,
+                                                              std::chrono::milliseconds(1),
+                                                              1.0,
+                                                              std::chrono::milliseconds(10)));
+    QCOMPARE(request.setBackpressureLimitBytes(4), QCNetworkConfigUpdateResult::Applied);
+    auto *reply = m_manager->get(request);
+    QCNetworkReplyPrivate subject(reply, request, HttpMethod::Get, Internal::makeEmptyRequestBody());
+    const auto holder = subject.transferState;
+    QVERIFY(holder->lifecycle.transition(ReplyState::Running));
+    Internal::setReplyPauseTestHook([](CURL *, int) { return CURLE_OK; });
+    const auto cleanup = qScopeGuard([] { Internal::setReplyPauseTestHook(nullptr); });
+    QVERIFY(holder->flow.afterReadyRead(subject.curlManager.handle(), 4, false).backpressureChanged);
+    QVERIFY(holder->flow.sourceWait());
+    int backpressure = 0;
+    int upload       = 0;
+    connect(reply, &QCNetworkReply::backpressureStateChanged, this, [&](bool active) {
+        if (!active) {
+            ++backpressure;
+            if (action == 1) {
+                holder->lifecycle.cancelSilently();
+            } else if (action == 2) {
+                delete reply;
+                reply = nullptr;
+            }
+        }
+    });
+    connect(reply, &QCNetworkReply::uploadSendPausedChanged, this, [&](bool active) {
+        if (!active) {
+            ++upload;
+            if (action == 3) {
+                delete reply;
+                reply = nullptr;
+            }
+        }
+    });
+    const auto result = Internal::advanceReplyRetryIfNeeded(&subject,
+                                                            NetworkError::HttpServiceUnavailable);
+    QCOMPARE(backpressure, 1);
+    QCOMPARE(upload, action == 1 || action == 2 ? 0 : 1);
+    QCOMPARE(result.emissionResult,
+             action >= 2 ? Internal::SignalEmissionResult::Destroyed
+                         : Internal::SignalEmissionResult::Alive);
+    QCOMPARE(result.delay.has_value(), action == 0);
+    delete reply;
 }
 
 void TestQCNetworkRetryOffline::serviceUnavailableRespectsRetryAfter_data()

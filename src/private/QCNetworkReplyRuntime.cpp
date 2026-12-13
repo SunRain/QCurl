@@ -4,6 +4,7 @@
  */
 
 #include "QCNetworkReply_p.h"
+#include "private/QCNetworkReplyFlowControlExecution_p.h"
 #include "private/QCNetworkReplyResponse_p.h"
 #include "private/QCNetworkReplyRuntime_p.h"
 #include "private/QCReplyRetry_p.h"
@@ -74,7 +75,12 @@ ReplyRetryAdvanceResult advanceReplyRetryIfNeeded(QCNetworkReplyPrivate *d, Netw
         return {d->setState(ReplyState::Error), std::nullopt};
     }
     d->retry.commit(*proposal);
-    holder->flow.resetForRetry();
+    if (resetReplyFlowControlForRetry(d) == SignalEmissionResult::Destroyed) {
+        return {SignalEmissionResult::Destroyed, std::nullopt};
+    }
+    if (holder->lifecycle.isTerminal()) {
+        return {};
+    }
     resetReplyForRetry(d, false);
     holder->receiveIdle.reset();
     const int attemptCount = d->retry.attemptCount();

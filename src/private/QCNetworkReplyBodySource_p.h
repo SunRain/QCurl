@@ -70,6 +70,7 @@ private:
     qint64 m_sizeBytes = -1;
     qint64 m_bytesRead = 0;
     bool m_seekable    = false;
+    bool m_hasDevice   = false;
     std::optional<ReplyAttemptErrorInfo> m_failure;
 };
 

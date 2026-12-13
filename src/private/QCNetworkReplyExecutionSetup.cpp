@@ -8,6 +8,8 @@
 #include "private/QCNetworkReplyConfigurationExecution_p.h"
 #include "private/QCNetworkReplyExecution_p.h"
 
+#include <QPointer>
+
 namespace QCurl::Internal {
 namespace {
 
@@ -54,14 +56,24 @@ bool configureDebugTrace(QCNetworkReplyPrivate *reply, CURL *easy)
 
 bool rewindBodySource(QCNetworkReplyPrivate *reply)
 {
-    auto &source = reply->transferState->bodySource;
+    // 外部 seek 可同步销毁 reply；独立持有整个回卷过程仍需访问的请求体状态。
+    const auto holder = reply->transferState;
+    auto &source      = holder->bodySource;
     source.clearFailure();
-    QString error;
-    if (reply->retry.attemptCount() <= 0 || source.rewindForRetry(&error)) {
+    if (reply->retry.attemptCount() <= 0) {
         return true;
     }
-    reply->setError(NetworkError::InvalidRequest, error);
-    return false;
+    const QPointer<QCNetworkReply> observer(reply->qObject());
+    QString error;
+    const bool rewound = source.rewindForRetry(&error);
+    if (!observer || holder->lifecycle.isTerminal()) {
+        return false;
+    }
+    if (!rewound) {
+        reply->setError(NetworkError::InvalidRequest, error);
+        Q_UNUSED(reply->setState(ReplyState::Error));
+    }
+    return rewound;
 }
 
 } // namespace
@@ -79,11 +91,13 @@ bool QCNetworkReplyExecution::prepareNetwork(QCNetworkReply *reply, QCNetworkAcc
     const bool configured = publishReplyCurlConfigurationResult(d,
                                                                 configuration.applyCookieFile(easy))
                             && configureHttpStateFiles(d, easy, manager)
-                            && configureDebugTrace(d, easy) && rewindBodySource(d);
+                            && configureDebugTrace(d, easy);
     if (!configured) {
         Q_UNUSED(d->setState(ReplyState::Error));
+        return false;
     }
-    return configured;
+    // 回卷可能销毁 reply，返回后不能再访问私有状态或继续 admission。
+    return rewindBodySource(d);
 }
 
 } // namespace QCurl::Internal

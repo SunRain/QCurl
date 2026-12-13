@@ -212,6 +212,7 @@ size_t readReplyBodySourceCallback(char *ptr,
 
 int seekReplyBodySourceCallback(QCNetworkReplyTransferState *state, curl_off_t offset, int origin)
 {
+    ReplyCurlCallbackScope callbackScope;
     return !state || state->lifecycle.isTerminal() ? CURL_SEEKFUNC_FAIL
                                                    : state->bodySource.seek(offset, origin);
 }
