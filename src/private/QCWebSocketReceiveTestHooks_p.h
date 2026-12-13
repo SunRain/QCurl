@@ -4,6 +4,7 @@
 #ifdef QCURL_ENABLE_TEST_HOOKS
 
 #include <QtGlobal>
+
 #include <curl/curl.h>
 
 namespace QCurl {

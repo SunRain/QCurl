@@ -25,8 +25,11 @@ thread_local Internal::WebSocketReceiveObserver receiveObserver = nullptr;
 
 using ReceivePhase = Internal::WebSocketReceivePhase;
 
-void observeReceive(QCWebSocketPrivate *socket, ReceivePhase phase, quint64 generation,
-                    int iteration = 0, CURLcode result = CURLE_OK)
+void observeReceive(QCWebSocketPrivate *socket,
+                    ReceivePhase phase,
+                    quint64 generation,
+                    int iteration   = 0,
+                    CURLcode result = CURLE_OK)
 {
     if (receiveObserver) {
         receiveObserver({socket, phase, generation, iteration, result});
@@ -73,13 +76,14 @@ void recordAbnormalClosure(QCWebSocketPrivate *socket)
     socket->hasRetriableCloseCode = true;
 }
 
-[[nodiscard]] FlushAction handleFlushError(
-    QCWebSocketPrivate *socket, const Internal::QCWebSocketSendQueue::FlushResult &result)
+[[nodiscard]] FlushAction handleFlushError(QCWebSocketPrivate *socket,
+                                           const Internal::QCWebSocketSendQueue::FlushResult &result)
 {
     if (result.curlCode == CURLE_OK) {
         return socket->protocolError(QCWebSocket::CloseCode::InternalError, result.error)
                        == Internal::SignalEmissionResult::Destroyed
-                   ? FlushAction::Destroyed : FlushAction::Return;
+                   ? FlushAction::Destroyed
+                   : FlushAction::Return;
     }
     const auto generation = socket->connectionGeneration;
     if (socket->state == QCWebSocket::State::Connected) {
@@ -138,8 +142,9 @@ void recordAbnormalClosure(QCWebSocketPrivate *socket)
     return FlushAction::Return;
 }
 
-Internal::SignalEmissionResult handleReceiveError(QCWebSocketPrivate *socket, CURLcode result,
-                                                 quint64 generation)
+Internal::SignalEmissionResult handleReceiveError(QCWebSocketPrivate *socket,
+                                                  CURLcode result,
+                                                  quint64 generation)
 {
     recordAbnormalClosure(socket);
     const auto message = result == CURLE_GOT_NOTHING
@@ -149,7 +154,7 @@ Internal::SignalEmissionResult handleReceiveError(QCWebSocketPrivate *socket, CU
         return Internal::SignalEmissionResult::Destroyed;
     }
     return socket->connectionGeneration == generation ? socket->cleanupConnection()
-                                                       : Internal::SignalEmissionResult::Alive;
+                                                      : Internal::SignalEmissionResult::Alive;
 }
 
 } // namespace
@@ -355,6 +360,8 @@ QCWebSocketCommandResult QCWebSocketPrivate::queueClosePayload(const QByteArray 
 Internal::SignalEmissionResult QCWebSocketPrivate::protocolError(QCWebSocket::CloseCode closeCode,
                                                                  const QString &message)
 {
+    Q_Q(QCWebSocket);
+    const QPointer<QCWebSocket> guard(q);
     const auto generation = connectionGeneration;
     if (handleError(message) == Internal::SignalEmissionResult::Destroyed) {
         return Internal::SignalEmissionResult::Destroyed;
@@ -363,8 +370,10 @@ Internal::SignalEmissionResult QCWebSocketPrivate::protocolError(QCWebSocket::Cl
         return Internal::SignalEmissionResult::Alive;
     }
     if (state == QCWebSocket::State::Connected || state == QCWebSocket::State::Closing) {
+        // Close 命令的接纳结果不表示同步信号后 socket 仍存活。
         static_cast<void>(queueCloseFrame(closeCode, message.toUtf8()));
-        return Internal::SignalEmissionResult::Alive;
+        return guard ? Internal::SignalEmissionResult::Alive
+                     : Internal::SignalEmissionResult::Destroyed;
     }
     return cleanupConnection();
 }

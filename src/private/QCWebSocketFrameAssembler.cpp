@@ -173,6 +173,76 @@ WebSocketFrameDisposition processMessageFrame(QCWebSocketPrivate *d,
     return emitCompletedMessage(d, q);
 }
 
+WebSocketFrameDisposition processCloseFrame(QCWebSocketPrivate *d,
+                                            QCWebSocket *q,
+                                            const QByteArray &payload)
+{
+    const auto generation = d->connectionGeneration;
+    QString reason;
+    QString error;
+    if (!parseCloseFrame(d, payload, &reason, &error)) {
+        static_cast<void>(d->protocolError(QCWebSocket::CloseCode::ProtocolError, error));
+        return WebSocketFrameDisposition::Stop;
+    }
+
+    const int wireCloseCode = d->lastWireCloseCode;
+    d->peerCloseReceived    = true;
+    if (d->setState(QCWebSocket::State::Closing) == SignalEmissionResult::Destroyed) {
+        return WebSocketFrameDisposition::Destroyed;
+    }
+    if (d->connectionGeneration != generation) {
+        return WebSocketFrameDisposition::Stop;
+    }
+    const auto closeResult = emitWebSocketSignal(q, [wireCloseCode, reason](QCWebSocket *socket) {
+        Q_EMIT socket->closeReceived(wireCloseCode, reason);
+    });
+    if (closeResult == SignalEmissionResult::Destroyed) {
+        return WebSocketFrameDisposition::Destroyed;
+    }
+    if (d->connectionGeneration != generation) {
+        return WebSocketFrameDisposition::Stop;
+    }
+    if (!d->closeFrameSent) {
+        static_cast<void>(d->queueClosePayload(payload));
+        return WebSocketFrameDisposition::Stop;
+    }
+    return d->cleanupConnection() == SignalEmissionResult::Destroyed
+               ? WebSocketFrameDisposition::Destroyed
+               : WebSocketFrameDisposition::Stop;
+}
+
+WebSocketFrameDisposition processCompletedControlFrame(QCWebSocketPrivate *d,
+                                                       QCWebSocket *q,
+                                                       unsigned int completedFlags,
+                                                       const QByteArray &payload)
+{
+    if (completedFlags & CURLWS_PONG) {
+        const auto result = emitWebSocketSignal(q, [payload](QCWebSocket *socket) {
+            Q_EMIT socket->pongReceived(payload);
+        });
+        return result == SignalEmissionResult::Destroyed ? WebSocketFrameDisposition::Destroyed
+                                                         : WebSocketFrameDisposition::Continue;
+    }
+    const auto generation = d->connectionGeneration;
+    if (completedFlags & CURLWS_PING) {
+        const auto result = emitWebSocketSignal(q, [payload](QCWebSocket *socket) {
+            Q_EMIT socket->pingReceived(payload);
+        });
+        if (result == SignalEmissionResult::Destroyed) {
+            return WebSocketFrameDisposition::Destroyed;
+        }
+        if (d->connectionGeneration != generation) {
+            return WebSocketFrameDisposition::Stop;
+        }
+        if (d->state == QCWebSocket::State::Connected && d->options.autoPongEnabled()
+            && !d->sendFrame(payload, CURLWS_PONG).isAccepted()) {
+            return WebSocketFrameDisposition::Stop;
+        }
+        return WebSocketFrameDisposition::Continue;
+    }
+    return processCloseFrame(d, q, payload);
+}
+
 WebSocketFrameDisposition processControlFrame(QCWebSocketPrivate *d,
                                               QCWebSocket *q,
                                               const curl_ws_frame *meta,
@@ -224,63 +294,7 @@ WebSocketFrameDisposition processControlFrame(QCWebSocketPrivate *d,
     const unsigned int completedFlags = d->controlFrameFlags;
     d->controlFrameBuffer.clear();
     d->controlFrameFlags = 0;
-
-    if (completedFlags & CURLWS_PONG) {
-        const auto result = emitWebSocketSignal(q, [payload](QCWebSocket *socket) {
-            Q_EMIT socket->pongReceived(payload);
-        });
-        return result == SignalEmissionResult::Destroyed ? WebSocketFrameDisposition::Destroyed
-                                                         : WebSocketFrameDisposition::Continue;
-    }
-    const auto generation = d->connectionGeneration;
-    if (completedFlags & CURLWS_PING) {
-        const auto result = emitWebSocketSignal(q, [payload](QCWebSocket *socket) {
-            Q_EMIT socket->pingReceived(payload);
-        });
-        if (result == SignalEmissionResult::Destroyed) {
-            return WebSocketFrameDisposition::Destroyed;
-        }
-        if (d->connectionGeneration != generation) {
-            return WebSocketFrameDisposition::Stop;
-        }
-        if (d->options.autoPongEnabled() && !d->sendFrame(payload, CURLWS_PONG).isAccepted()) {
-            return WebSocketFrameDisposition::Stop;
-        }
-        return WebSocketFrameDisposition::Continue;
-    }
-
-    QString reason;
-    QString error;
-    if (!parseCloseFrame(d, payload, &reason, &error)) {
-        static_cast<void>(d->protocolError(QCWebSocket::CloseCode::ProtocolError, error));
-        return WebSocketFrameDisposition::Stop;
-    }
-
-    const int wireCloseCode = d->lastWireCloseCode;
-    d->peerCloseReceived    = true;
-    if (d->setState(QCWebSocket::State::Closing) == SignalEmissionResult::Destroyed) {
-        return WebSocketFrameDisposition::Destroyed;
-    }
-    if (d->connectionGeneration != generation) {
-        return WebSocketFrameDisposition::Stop;
-    }
-    const auto closeResult = emitWebSocketSignal(q, [wireCloseCode, reason](QCWebSocket *socket) {
-        Q_EMIT socket->closeReceived(wireCloseCode, reason);
-    });
-    if (closeResult == SignalEmissionResult::Destroyed) {
-        return WebSocketFrameDisposition::Destroyed;
-    }
-    if (d->connectionGeneration != generation) {
-        return WebSocketFrameDisposition::Stop;
-    }
-    if (!d->closeFrameSent) {
-        static_cast<void>(d->queueClosePayload(payload));
-        return WebSocketFrameDisposition::Stop;
-    } else {
-        return d->cleanupConnection() == SignalEmissionResult::Destroyed
-                   ? WebSocketFrameDisposition::Destroyed
-                   : WebSocketFrameDisposition::Stop;
-    }
+    return processCompletedControlFrame(d, q, completedFlags, payload);
 }
 
 } // namespace

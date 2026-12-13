@@ -1,54 +1,18 @@
 /**
  * @file
- * @brief 实现 QCWebSocket 的资源撤销与 header backing quarantine。
+ * @brief 实现 QCWebSocket 的资源撤销。
  */
 
 #include "QCWebSocket_p.h"
 
 #ifdef QCURL_WEBSOCKET_SUPPORT
 
-#include <QMutex>
-#include <QMutexLocker>
 #include <QSocketNotifier>
 #include <QTimer>
-
-#include <utility>
-#include <vector>
 
 namespace QCurl {
 
 namespace {
-
-namespace CurlOptions = Internal::CurlOptions;
-
-/**
- * @brief 保存无法证明已从 easy handle 解绑的 header backing storage。
- *
- * registry 具有进程生命周期，持有对象只允许保留，禁止再次传入任何 libcurl API。
- */
-struct ProcessHeaderBackingQuarantine final
-{
-    QMutex mutex;
-    std::vector<CurlOptions::CurlSlistOwner> headerLists;
-};
-
-[[nodiscard]] ProcessHeaderBackingQuarantine &processHeaderBackingQuarantine()
-{
-    static auto *s_quarantine = new ProcessHeaderBackingQuarantine;
-    return *s_quarantine;
-}
-
-/// 把仍可能被 easy handle 引用的 header list 转移到进程期 NonCallable quarantine。
-void retainNonCallableHeaderBacking(CurlOptions::CurlSlistOwner &&headers)
-{
-    if (!headers) {
-        return;
-    }
-
-    ProcessHeaderBackingQuarantine &quarantine = processHeaderBackingQuarantine();
-    QMutexLocker locker(&quarantine.mutex);
-    quarantine.headerLists.push_back(std::move(headers));
-}
 
 void stopTimer(QTimer *&timer, QCWebSocket *owner)
 {
@@ -74,9 +38,7 @@ void disableNotifier(QSocketNotifier *&notifier, QCWebSocket *owner)
 
 QCWebSocketPrivate::QCWebSocketPrivate(QCWebSocket *parent)
     : q_ptr(parent)
-{
-    resetTransport();
-}
+{}
 
 QCWebSocketPrivate::~QCWebSocketPrivate()
 {
@@ -92,7 +54,7 @@ void QCWebSocketPrivate::teardownForDestruction()
 
     const quintptr token = transferToken;
     transferToken        = 0;
-    resetTransport();
+    transportBorrow.reset();
 
     disableNotifier(socketReadNotifier, q_ptr);
     disableNotifier(socketWriteNotifier, q_ptr);
@@ -116,45 +78,6 @@ void QCWebSocketPrivate::teardownForDestruction()
         removePersistentTransfer(token);
     }
 }
-
-void QCWebSocketPrivate::resetTransport(CURL *detachedHandle)
-{
-    if (!clearRequestHeaders(detachedHandle ? detachedHandle : transportHandle())) {
-        retainNonCallableHeaderBacking(std::move(requestHeaders));
-    }
-    transportBorrow.reset();
-}
-
-bool QCWebSocketPrivate::clearRequestHeaders()
-{
-    return clearRequestHeaders(transportHandle());
-}
-
-bool QCWebSocketPrivate::clearRequestHeaders(CURL *curl)
-{
-    if (!requestHeaders) {
-        return true;
-    }
-    if (!curl || CurlOptions::setHttpHeaderList(curl, nullptr) != CURLE_OK) {
-        return false;
-    }
-
-    requestHeaders.reset();
-    return true;
-}
-
-#ifdef QCURL_ENABLE_TEST_HOOKS
-namespace Internal {
-
-int quarantinedWebSocketHeaderBackingCountForTest() noexcept
-{
-    ProcessHeaderBackingQuarantine &quarantine = processHeaderBackingQuarantine();
-    QMutexLocker locker(&quarantine.mutex);
-    return static_cast<int>(quarantine.headerLists.size());
-}
-
-} // namespace Internal
-#endif
 
 } // namespace QCurl
 

@@ -198,12 +198,19 @@ QCWebSocketOptions QCWebSocket::options() const
 
 bool QCWebSocket::setOptions(const QCWebSocketOptions &options, QString *error)
 {
+    const auto threadResult = rejectWrongThread(this);
+    if (!threadResult.isAccepted()) {
+        return failOption(error, threadResult.error());
+    }
     Q_D(QCWebSocket);
     if (isConfigurationLockedState(d->state)) {
         return failOption(error, QStringLiteral("活动连接状态不允许修改 WebSocket 配置"));
     }
 
     d->options = options;
+    if (error) {
+        error->clear();
+    }
     return true;
 }
 

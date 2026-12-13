@@ -164,9 +164,9 @@ void performOpen(QCWebSocketPrivate *d, QCWebSocket *q)
                                               d->onHandshakeFinished(readyToken, result, httpStatus);
                                           }
                                       },
-                                      [safeSocket, d](quintptr revokedToken, CURL *detachedHandle) {
+                                      [safeSocket, d](quintptr revokedToken, CURL *) {
                                           if (safeSocket) {
-                                              d->onTransportRevoked(revokedToken, detachedHandle);
+                                              d->onTransportRevoked(revokedToken);
                                           }
                                       }},
                                      &token,
@@ -236,8 +236,6 @@ void QCWebSocketPrivate::onHandshakeFinished(quintptr token, CURLcode result, lo
     if (token == 0 || transferToken != token || !transportHandle()) {
         return;
     }
-    static_cast<void>(clearRequestHeaders());
-
     Q_Q(QCWebSocket);
     if (result != CURLE_OK) {
         if (handleOpenFailure(transportHandle(), result, this, q)
@@ -252,14 +250,14 @@ void QCWebSocketPrivate::onHandshakeFinished(quintptr token, CURLcode result, lo
     finishOpen(this, q);
 }
 
-void QCWebSocketPrivate::onTransportRevoked(quintptr token, CURL *detachedHandle)
+void QCWebSocketPrivate::onTransportRevoked(quintptr token)
 {
     if (token == 0 || transferToken != token) {
         return;
     }
     transferToken = 0;
     cancelReconnect();
-    Q_UNUSED(cleanupConnection(detachedHandle));
+    Q_UNUSED(cleanupConnection());
 }
 
 CURL *QCWebSocketPrivate::transportHandle() const noexcept
@@ -267,7 +265,7 @@ CURL *QCWebSocketPrivate::transportHandle() const noexcept
     return transportBorrow ? transportBorrow->handle : nullptr;
 }
 
-Internal::SignalEmissionResult QCWebSocketPrivate::cleanupConnection(CURL *detachedHandle)
+Internal::SignalEmissionResult QCWebSocketPrivate::cleanupConnection()
 {
     if (state == QCWebSocket::State::Closed) {
         return Internal::SignalEmissionResult::Alive;
@@ -303,7 +301,7 @@ Internal::SignalEmissionResult QCWebSocketPrivate::cleanupConnection(CURL *detac
     sendQueue.clear();
     closeFrameSent    = false;
     peerCloseReceived = false;
-    resetTransport(detachedHandle);
+    transportBorrow.reset();
 
     if (token != 0) {
         removePersistentTransfer(token);

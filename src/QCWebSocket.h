@@ -96,8 +96,8 @@ private:
 class QCURL_OTHER_EXTRAS_EXPORT QCWebSocket : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(State state READ state NOTIFY stateChanged)
-    Q_PROPERTY(QUrl url READ url)
+    Q_PROPERTY(State state READ state NOTIFY stateChanged FINAL)
+    Q_PROPERTY(QUrl url READ url CONSTANT FINAL)
     Q_PROPERTY(bool isValid READ isValid NOTIFY isValidChanged FINAL)
 
 public:
@@ -275,7 +275,11 @@ public:
     /**
      * @brief 设置 WebSocket 配置。
      *
-     * 只能在未连接状态或 Closed 状态下调用。
+     * 只能在对象所属线程的未连接状态或 Closed 状态下调用。
+     * 错误线程同步拒绝，不读取连接状态或修改配置。
+     * @param options 新配置；成功时复制到 socket。
+     * @param error 可选诊断输出；失败时写入原因，成功时清空，连接错误不受影响。
+     * @return 配置已更新时返回 true；拒绝时原配置不变。
      */
     [[nodiscard]] bool setOptions(const QCWebSocketOptions &options, QString *error = nullptr);
 

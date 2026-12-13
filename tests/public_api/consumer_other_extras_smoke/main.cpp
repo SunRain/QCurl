@@ -209,6 +209,12 @@ int main(int argc, char **argv)
                != QByteArrayLiteral("isValidChanged(bool)")) {
         return 9;
     }
+    const QMetaProperty stateProperty = socketMeta->property(socketMeta->indexOfProperty("state"));
+    const QMetaProperty urlProperty   = socketMeta->property(socketMeta->indexOfProperty("url"));
+    if (!stateProperty.isValid() || !stateProperty.isFinal() || !urlProperty.isValid()
+        || !urlProperty.isFinal() || !urlProperty.isConstant()) {
+        return 12;
+    }
 
     QCurl::QCWebSocketPoolConfig poolConfig;
     poolConfig.setMaxPoolSize(4);

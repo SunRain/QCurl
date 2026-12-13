@@ -110,11 +110,6 @@ template<typename T>
     return curl_easy_setopt(handle, option.id, value);
 }
 
-[[nodiscard]] static inline CURLcode setHttpHeaderList(CURL *handle, curl_slist *headers)
-{
-    return setWithTestHook(handle, QCURL_CURL_OPTION(CURLOPT_HTTPHEADER), headers);
-}
-
 [[nodiscard]] inline CURLcode setEnabled(CURL *handle, CURLoption option, bool enabled)
 {
     return setLong(handle, option, enabled ? kEnabled : kDisabled);

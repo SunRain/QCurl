@@ -76,6 +76,8 @@ private Q_SLOTS:
     void testDestructorTeardownIsSilent();
     void testDeleteParentFromPublicSignal_data();
     void testDeleteParentFromPublicSignal();
+    void testProtocolErrorSynchronousDeletion_data();
+    void testProtocolErrorSynchronousDeletion();
     void testDeleteParentFromPartialPingSuppressesAutomaticPong();
     void testOpenIsNonBlocking();
     void testConnectWss();
@@ -89,6 +91,8 @@ private Q_SLOTS:
     void testCommandAdmissionRejectsInvalidStateWithoutMutation();
     void testOpenRejectsDuplicateCommandWithoutMutation();
     void testCommandsRejectWrongThreadWithoutMutation();
+    void testOptionsUpdateThreadContract_data();
+    void testOptionsUpdateThreadContract();
 
     // ========================================================================
     // 消息收发测试
@@ -118,6 +122,7 @@ private Q_SLOTS:
     void testFragmentedFramesReassembly();
     void testPartialControlFramesReassembleIndependently();
     void testPartialPingDoesNotAutoPongWhenDisabled();
+    void testClosingDrainsPingAndCloseInSameBatch();
     void testEmptyClosePayloadReports1005();
     void testCloseReasonTruncatesAtUtf8Boundary();
     void testInvalidUtf8ClosesWith1007();
@@ -150,21 +155,6 @@ private Q_SLOTS:
      */
     void testSslVerifyInfoFailurePreservesCurlError();
     void testServerClosedConnection();
-
-    /**
-     * @brief 验证 HTTP header 解绑失败时仍保留 backing storage。
-     */
-    void testHeaderUnbindFailureRetainsBackingStorage();
-
-    /**
-     * @brief 验证析构期 header 解绑失败时 backing storage 进入进程期 quarantine。
-     */
-    void testHeaderUnbindFailureDuringTeardownQuarantinesBackingStorage();
-
-    /**
-     * @brief 验证 persistent transfer 的 header storage 只清理一次。
-     */
-    void testPersistentTransferHeaderCleanupExactlyOnce();
 
 private:
     /**
@@ -388,8 +378,8 @@ struct ReceiveDrainEvidence
     int again = 0;
     int budgets = 0;
     int lastBudgetCall = 0;
-    QList<int> budgetIterations;
-    std::function<void(const Internal::WebSocketReceiveObservation &)> onPhase;
+    QList<int> budgetIterations{};
+    std::function<void(const Internal::WebSocketReceiveObservation &)> onPhase{};
 };
 thread_local ReceiveDrainEvidence receiveEvidence;
 
@@ -525,7 +515,7 @@ struct ReceiveReopenEvidence
     int newQueued = 0;
     int newStarted = 0;
     bool newPendingAtStart = true;
-    QStringList trace;
+    QStringList trace{};
 
     void abortAndReopen()
     {
@@ -1143,6 +1133,67 @@ void TestQCWebSocket::testDeleteParentFromPublicSignal()
     QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
 }
 
+void TestQCWebSocket::testProtocolErrorSynchronousDeletion_data()
+{
+    QTest::addColumn<bool>("deleteOnClosing");
+    QTest::addColumn<bool>("viaSendQueue");
+    QTest::newRow("error") << false << false;
+    QTest::newRow("closing") << true << false;
+    QTest::newRow("flush-error") << false << true;
+    QTest::newRow("flush-closing") << true << true;
+}
+
+void TestQCWebSocket::testProtocolErrorSynchronousDeletion()
+{
+    QFETCH(bool, deleteOnClosing);
+    QFETCH(bool, viaSendQueue);
+    auto *socket = new QCWebSocket{QUrl(m_testEvidenceServerUrl), QCWebSocketOptions{}};
+    const QPointer<QCWebSocket> observer(socket);
+    const auto cleanupSocket = qScopeGuard([observer] { delete observer.data(); });
+    QSignalSpy errors(socket, &QCWebSocket::errorOccurred);
+    QSignalSpy states(socket, &QCWebSocket::stateChanged);
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curlHandle(viaSendQueue ? curl_easy_init()
+                                                                                : nullptr,
+                                                                   &curl_easy_cleanup);
+    // 独立 private 保留至返回，避免依赖释放后内存布局来验证销毁结果的传播。
+    QCWebSocketPrivate privateData(socket);
+    privateData.state = QCWebSocket::State::Connected;
+    if (deleteOnClosing) {
+        connect(socket, &QCWebSocket::stateChanged, this, [observer](QCWebSocket::State state) {
+            if (state == QCWebSocket::State::Closing) {
+                delete observer.data();
+            }
+        });
+    } else {
+        connect(socket, &QCWebSocket::errorOccurred, this, [observer] { delete observer.data(); });
+    }
+    auto result = Internal::SignalEmissionResult::Alive;
+    if (viaSendQueue) {
+        QVERIFY(curlHandle != nullptr);
+        privateData.transportBorrow         = std::make_shared<QCCurlPersistentTransferBorrow>();
+        privateData.transportBorrow->handle = curlHandle.get();
+        QString error;
+        QVERIFY2(privateData.sendQueue.enqueue(QByteArrayLiteral("pending"),
+                                               CURLWS_TEXT,
+                                               false,
+                                               privateData.options.maxPendingSendBytes(),
+                                               &error),
+                 qPrintable(error));
+        Internal::failNextWebSocketSendForTest(CURLWS_TEXT, CURLE_OK);
+        result = privateData.flushSendQueue();
+    } else {
+        result = privateData.protocolError(QCWebSocket::CloseCode::ProtocolError,
+                                           QStringLiteral("协议输入无效"));
+    }
+    QVERIFY(observer.isNull());
+    QCOMPARE(errors.count(), 1);
+    QCOMPARE(states.count(), deleteOnClosing ? 1 : 0);
+    if (deleteOnClosing) {
+        QCOMPARE(states.first().first().value<QCWebSocket::State>(), QCWebSocket::State::Closing);
+    }
+    QCOMPARE(result, Internal::SignalEmissionResult::Destroyed);
+}
+
 void TestQCWebSocket::testDeleteParentFromPartialPingSuppressesAutomaticPong()
 {
     const QString caseId = QString::fromLatin1(QTest::currentTestFunction());
@@ -1475,6 +1526,44 @@ void TestQCWebSocket::testCommandsRejectWrongThreadWithoutMutation()
     }
     QCOMPARE(socket.state(), QCWebSocket::State::Unconnected);
     QVERIFY(socket.errorString().isEmpty());
+}
+
+void TestQCWebSocket::testOptionsUpdateThreadContract_data()
+{
+    QTest::addColumn<bool>("wrongThread");
+    QTest::addColumn<bool>("reportError");
+    QTest::newRow("owner-clears-error") << false << true;
+    QTest::newRow("owner-null-error") << false << false;
+    QTest::newRow("wrong-thread-error") << true << true;
+    QTest::newRow("wrong-thread-null-error") << true << false;
+}
+
+void TestQCWebSocket::testOptionsUpdateThreadContract()
+{
+    QFETCH(bool, wrongThread);
+    QFETCH(bool, reportError);
+    QCWebSocket socket{QUrl(m_testServerUrl), QCWebSocketOptions{}};
+    const bool initialAutoPong = socket.options().autoPongEnabled();
+    auto changedOptions        = socket.options();
+    changedOptions.setAutoPongEnabled(!initialAutoPong);
+    const QString staleError = QStringLiteral("上一次配置错误");
+    QString error            = staleError;
+    QString *output          = reportError ? &error : nullptr;
+    const auto update        = [&] { return socket.setOptions(changedOptions, output); };
+    const bool accepted = wrongThread ? std::async(std::launch::async, update).get() : update();
+
+    QCOMPARE(accepted, !wrongThread);
+    QCOMPARE(socket.options().autoPongEnabled(), wrongThread ? initialAutoPong : !initialAutoPong);
+    QCOMPARE(socket.state(), QCWebSocket::State::Unconnected);
+    QVERIFY(socket.errorString().isEmpty());
+    if (!reportError) {
+        QCOMPARE(error, staleError);
+    } else if (wrongThread) {
+        QVERIFY(!error.isEmpty());
+        QVERIFY(error != staleError);
+    } else {
+        QVERIFY(error.isEmpty());
+    }
 }
 
 // ============================================================================
@@ -2008,6 +2097,46 @@ void TestQCWebSocket::testPartialPingDoesNotAutoPongWhenDisabled()
                                                  == 0xA;
                                       });
     QVERIFY(!sentPong);
+}
+
+void TestQCWebSocket::testClosingDrainsPingAndCloseInSameBatch()
+{
+    StalledWebSocketPeer peer;
+    QVERIFY(peer.start());
+    QCWebSocketOptions options;
+    QVERIFY(options.setCloseHandshakeTimeout(std::chrono::seconds(10)));
+    QCWebSocket socket{peer.url(), options};
+    ReceiveObservationScope observationScope;
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy ping(&socket, &QCWebSocket::pingReceived);
+    QSignalSpy close(&socket, &QCWebSocket::closeReceived);
+    QSignalSpy disconnected(&socket, &QCWebSocket::disconnected);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
+    QVERIFY(socket.open().isAccepted());
+    QVERIFY(TestWaitUtils::waitForSpyCount(connected, 1, 5000));
+    auto *d = receiveEvidence.socket;
+    QVERIFY(d != nullptr);
+    QVERIFY(d->socketReadNotifier != nullptr);
+    d->socketReadNotifier->setEnabled(false);
+    QVERIFY(socket.close().isAccepted());
+    QCOMPARE(socket.state(), QCWebSocket::State::Closing);
+
+    const auto wire = StalledWebSocketPeer::frame(QByteArrayLiteral("closing-ping"), 9)
+                      + StalledWebSocketPeer::frame(QByteArray::fromHex("03e8"), 8);
+    QVERIFY(peer.sendFrames(wire));
+    // 收到首个 Ping 后不再补读，关闭握手必须在该次排空中完成，不能依赖超时。
+    QVERIFY(TestWaitUtils::waitUntil(
+        [&] {
+            static_cast<void>(d->processIncomingData());
+            return ping.count() == 1;
+        },
+        1000));
+    QCOMPARE(ping.count(), 1);
+    QCOMPARE(close.count(), 1);
+    QCOMPARE(close.first().first().toInt(), 1000);
+    QCOMPARE(disconnected.count(), 1);
+    QCOMPARE(socket.state(), QCWebSocket::State::Closed);
+    QCOMPARE(errors.count(), 0);
 }
 
 void TestQCWebSocket::testEmptyClosePayloadReports1005()
@@ -2730,104 +2859,6 @@ void TestQCWebSocket::testRejectReservedCloseCodeOnSend()
     QCOMPARE(errorSpy.count(), 0);
 
     socket.abort();
-}
-
-void TestQCWebSocket::testHeaderUnbindFailureRetainsBackingStorage()
-{
-    QCWebSocket socket{QUrl(QStringLiteral("ws://127.0.0.1:1")), QCWebSocketOptions{}};
-    QCWebSocketPrivate privateData(&socket);
-
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curlHandle(curl_easy_init(),
-                                                                   &curl_easy_cleanup);
-    QVERIFY(curlHandle != nullptr);
-
-    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>
-        headers(curl_slist_append(nullptr, "X-QCurl-Test: retained"), &curl_slist_free_all);
-    QVERIFY(headers != nullptr);
-    QCOMPARE(curl_easy_setopt(curlHandle.get(), CURLOPT_HTTPHEADER, headers.get()), CURLE_OK);
-
-    privateData.transportBorrow         = std::make_shared<QCCurlPersistentTransferBorrow>();
-    privateData.transportBorrow->handle = curlHandle.get();
-    privateData.requestHeaders.reset(headers.release());
-
-    const QByteArray previousFailure = qgetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
-    const auto restoreFailure        = qScopeGuard([previousFailure]() {
-        if (previousFailure.isEmpty()) {
-            qunsetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
-        } else {
-            qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", previousFailure);
-        }
-    });
-    Q_UNUSED(restoreFailure);
-    qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", "CURLOPT_HTTPHEADER");
-
-    QVERIFY(!privateData.clearRequestHeaders());
-    QVERIFY(privateData.requestHeaders.get() != nullptr);
-
-    qunsetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
-    QVERIFY(privateData.clearRequestHeaders());
-    QVERIFY(privateData.requestHeaders.get() == nullptr);
-}
-
-void TestQCWebSocket::testHeaderUnbindFailureDuringTeardownQuarantinesBackingStorage()
-{
-    QCWebSocket socket{QUrl(QStringLiteral("ws://127.0.0.1:1")), QCWebSocketOptions{}};
-    QCWebSocketPrivate privateData(&socket);
-
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curlHandle(curl_easy_init(),
-                                                                   &curl_easy_cleanup);
-    QVERIFY(curlHandle != nullptr);
-
-    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>
-        headers(curl_slist_append(nullptr, "X-QCurl-Test: quarantine"), &curl_slist_free_all);
-    QVERIFY(headers != nullptr);
-    QCOMPARE(curl_easy_setopt(curlHandle.get(), CURLOPT_HTTPHEADER, headers.get()), CURLE_OK);
-
-    privateData.transportBorrow         = std::make_shared<QCCurlPersistentTransferBorrow>();
-    privateData.transportBorrow->handle = curlHandle.get();
-    privateData.requestHeaders.reset(headers.release());
-    const int initialCount = Internal::quarantinedWebSocketHeaderBackingCountForTest();
-
-    const QByteArray previousFailure = qgetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
-    const auto restoreFailure        = qScopeGuard([previousFailure]() {
-        if (previousFailure.isEmpty()) {
-            qunsetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
-        } else {
-            qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", previousFailure);
-        }
-    });
-    Q_UNUSED(restoreFailure);
-    qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", "CURLOPT_HTTPHEADER");
-
-    privateData.teardownForDestruction();
-
-    QVERIFY(privateData.requestHeaders.get() == nullptr);
-    QCOMPARE(Internal::quarantinedWebSocketHeaderBackingCountForTest(), initialCount + 1);
-}
-
-void TestQCWebSocket::testPersistentTransferHeaderCleanupExactlyOnce()
-{
-    QCWebSocket socket{QUrl(QStringLiteral("ws://127.0.0.1:1")), QCWebSocketOptions{}};
-    QCWebSocketPrivate privateData(&socket);
-
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curlHandle(curl_easy_init(),
-                                                                   &curl_easy_cleanup);
-    QVERIFY(curlHandle != nullptr);
-
-    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>
-        headers(curl_slist_append(nullptr, "X-QCurl-Test: once"), &curl_slist_free_all);
-    QVERIFY(headers != nullptr);
-    QCOMPARE(curl_easy_setopt(curlHandle.get(), CURLOPT_HTTPHEADER, headers.get()), CURLE_OK);
-
-    privateData.transportBorrow         = std::make_shared<QCCurlPersistentTransferBorrow>();
-    privateData.transportBorrow->handle = curlHandle.get();
-    privateData.requestHeaders.reset(headers.release());
-
-    QVERIFY(privateData.clearRequestHeaders());
-    QVERIFY(privateData.requestHeaders.get() == nullptr);
-
-    QVERIFY(privateData.clearRequestHeaders());
-    QVERIFY(privateData.requestHeaders.get() == nullptr);
 }
 
 // ============================================================================

@@ -13,7 +13,7 @@
 - Reply 错误信号从 `error(NetworkError)` 改为 `errorOccurred(NetworkError)`，无参错误码查询不变；删除旧信号，不提供 alias。
 - Range 起止值统一为 `qint64`。Happy Eyeballs 与本地端口范围 setter 返回 `QCNetworkConfigUpdateResult`，非法输入保留旧值，新增显式 clear；这些高级接口的 opt-in 边界不变。
 - HTTP header 和 content-encoding 常量改为 constexpr view；非平凡公开默认实参移到 out-of-line 重载。需要 owning 值或指定函数指针的调用方须相应调整。
-- TestSupport 捕获的 connect/receive-idle/total timeout 统一为 `set*TimeoutMs(qint64)` + `clear*TimeoutMs()`；Request 与 scheduler equality 改为 hidden friend。logger 不再可拷贝/移动。
+- TestSupport 捕获的 connect/receive-idle/total timeout 统一为 `set*TimeoutMs(qint64)` + `clear*TimeoutMs()`；Request 与 scheduler equality 改为 hidden friend。WebSocket 属性统一稳定性标记，logger 不再可拷贝/移动。
 - 最低依赖保持 Qt 6.10.3、libcurl 8.14.1、CMake 3.16、GCC 11 / C++17；Core 不增加 `Qt6::CorePrivate`。
 
 ### 行为与边界
@@ -23,7 +23,7 @@
 - 响应头每 attempt 累计上限为 1 MiB，超限以 `BodyTooLarge` 安全终止；上传设备销毁后不再被误判为可重放空 body。
 - 修复同步槽销毁、seek 回调重入、重试 flow 解除通知和 mock 已终态后继续计时；完善原生句柄解绑、share 生命周期和诊断退出收尾。
 - 缓存 key 尊重空 raw header 覆盖，元数据同名头替换去重，空磁盘目录拒绝；减少已确认热点的重复正文 I/O、解析和临时分配。
-- Blocking 上传错误使用结构化分类，Multipart 长度和 seek 边界严格校验，诊断 TLS 结果使用实际协商协议。
+- Blocking 上传错误使用结构化分类，Multipart 长度和 seek 边界严格校验；WebSocket Closing 时继续处理同批次 Close，诊断 TLS 结果使用实际协商协议。
 - D-005 采用方案 B：`QCNetworkCancelToken` 在 owner thread 析构时同步停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。仅对本次提交 `Cancelled` 的存活 Reply，在事件循环继续时统一延迟发布 `stateChanged(Cancelled) → cancelled → finished`，flow 通知保持既有终态顺序；每个信号槽同步删除 Reply 即停止后续通知，Reply/parent 提前销毁则撤销通知。
 - token 仍只借用 Reply，不改 parent、不持有 Reply 强引用；显式 `cancel()` 保持同步，终态及 Scheduler 计账不重复，析构不发 token 自身的 `cancelled` / `requestCompleted`。存活 middleware 和 download/resumable Job 的收尾恢复沿用 Reply `finished`，不新增公共开关或兼容路径。
 - 延迟通知不保证任意父对象析构栈已退出；owner 析构主动推进 nested event loop 前须断开或失效化业务观察。事件循环停止不保证通知必达，资源仍由原 owner 清理。升级责任见[取消与生命周期迁移](docs/user/migration-2.4.md#cancel-token-destruction)。

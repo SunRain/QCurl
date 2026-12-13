@@ -47,8 +47,6 @@ using WebSocketSendObserver = void (*)(size_t requested, size_t sent, CURLcode r
 void setWebSocketSendObserverForTest(WebSocketSendObserver observer);
 /// 让下一次带指定标志位的帧不调用 curl_ws_send，直接返回注入的原生失败；每次只消费一次。
 void failNextWebSocketSendForTest(unsigned int flags, CURLcode result);
-/// 返回进程期 WebSocket header backing quarantine 中的对象数量。
-[[nodiscard]] Q_DECL_HIDDEN int quarantinedWebSocketHeaderBackingCountForTest() noexcept;
 #endif
 
 } // namespace Internal
@@ -159,9 +157,6 @@ public:
     bool peerCloseReceived = false;
     QTimer *closeTimer     = nullptr;
 
-    /// WebSocket 握手 header list，cleanup 时必须显式解除 CURLOPT_HTTPHEADER 绑定。
-    Internal::CurlOptions::CurlSlistOwner requestHeaders;
-
     // ==================
     // 内部方法
     // ==================
@@ -194,7 +189,7 @@ public:
     [[nodiscard]] Internal::SignalEmissionResult handleError(const QString &error);
 
     /// 撤销当前传输，随后根据重连策略安排重连或提交最终断开。
-    [[nodiscard]] Internal::SignalEmissionResult cleanupConnection(CURL *detachedHandle = nullptr);
+    [[nodiscard]] Internal::SignalEmissionResult cleanupConnection();
 
     /// 同步撤销析构期资源；不发射业务信号、不重连，也不依赖 DeferredDelete。
     void teardownForDestruction();
@@ -204,21 +199,15 @@ public:
 
     /// 处理 multi 驱动的握手完成通知；token 对应的传输在 teardown 前持有 easy handle。
     void onHandshakeFinished(quintptr token, CURLcode result, long httpStatus);
-    void onTransportRevoked(quintptr token, CURL *detachedHandle);
-    void resetTransport(CURL *detachedHandle = nullptr);
+    void onTransportRevoked(quintptr token);
 
     /**
-     * @brief 清理握手 header list，并从 easy handle 上解除绑定。
-     * @return 已安全解除绑定或当前没有 header list 时返回 true。
-     */
-    [[nodiscard]] bool clearRequestHeaders();
-    [[nodiscard]] bool clearRequestHeaders(CURL *curl);
-
-    /**
-     * @brief 发送 WebSocket 数据帧
+     * @brief 同步提交 WebSocket 数据帧发送命令。
      * @param data 要发送的数据
      * @param flags WebSocket 帧标志（CURLWS_TEXT、CURLWS_BINARY 等）
-     * @return 实际发送的字节数，失败返回 -1
+     * @return 同步接受或拒绝的命令结果；acceptedBytes() 表示已接受进入发送链路的
+     * payload 字节数，不表示已写入网络或完成交付。拒绝时接受字节数为 0，
+     * status() 和 error() 描述拒绝原因。
      */
     [[nodiscard]] QCWebSocketCommandResult sendFrame(const QByteArray &data, unsigned int flags);
     [[nodiscard]] QCWebSocketCommandResult enqueueFrame(const QByteArray &data,

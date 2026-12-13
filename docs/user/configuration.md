@@ -395,7 +395,7 @@ WebSocket 的 public 配置入口集中在以下头文件注释：
 - 重连数值 setter 返回 `UpdateResult`。次数必须非负，延迟可取 0 到 `INT_MAX` 毫秒，退避乘数必须有限且非负。`InvalidArgument` 表示保留原值
 - `close(reason)` 的 `reason` 最大 123 字节。可发送和接收 `BadGateway`（1014），协议保留状态码不能发送
 - `ping(...)` / `pong(...)` 的 payload 最大 125 字节
-- `setOptions(...)` 必须在下一次 `open()` 前调用；`Closed` 状态可为重连前重新配置，`Connecting / Connected / Closing` 阶段会拒绝修改并保留旧值
+- `setOptions(...)` 必须在 owner thread、下一次 `open()` 前调用；`Closed` 状态可为重连前重新配置，`Connecting / Connected / Closing` 阶段或错误线程会拒绝修改并保留旧值，成功时清空错误输出
 - `maxFrameBytes`、`maxMessageBytes`、`maxPendingSendBytes`、`maxReceiveBufferBytes` 必须为正值且不超过 256 MiB；非法设置返回 `false` 并保留旧值
 - `closeHandshakeTimeout` 必须为正值；超时后连接会执行有界 teardown
 - WebSocket 属于 Other Extras 组件并标记为 Preview，须显式消费 OtherExtras；握手复用现有 multi 驱动，不使用 owner-thread 阻塞传输或独立 worker transport
