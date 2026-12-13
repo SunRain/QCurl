@@ -54,9 +54,9 @@ enum class NetworkError {
     CurlErrorBase = 1000, ///< libcurl 错误起始值（CURLE_* + 1000）
 
     // 应用层错误
-    OperationCancelled = 42, ///< 操作被用户取消
-    InvalidRequest     = 3,  ///< 无效的请求（URL 格式错误等）
-    BodyTooLarge          = 200, ///< Blocking Extras 内存响应体超过上限
+    OperationCancelled    = 42,  ///< 操作被用户取消
+    InvalidRequest        = 3,   ///< 无效的请求（URL 格式错误等）
+    BodyTooLarge          = 200, ///< 响应头缓冲或 Blocking Extras 内存响应体超过上限
     OutputDeviceError     = 201, ///< Blocking Extras 输出设备写入失败
     InputDeviceError      = 202, ///< Blocking Extras 输入设备读取失败
     ReplayNotSupported    = 203, ///< Blocking Extras 输入设备不支持重放

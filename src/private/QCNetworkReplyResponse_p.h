@@ -35,7 +35,8 @@ struct ReplyResponseTiming
 class Q_DECL_HIDDEN QCReplyResponse
 {
 public:
-    void appendHeaders(QByteArrayView bytes);
+    /// 累计响应头最多保留 1 MiB；超限返回 false，保持已接收数据不变。
+    [[nodiscard]] bool appendHeaders(QByteArrayView bytes);
     /// 仅缓存网络请求收集交换时序，CONNECT 头早于 beginExchange。
     void collectExchangeTiming(bool enabled);
     void beginExchange();

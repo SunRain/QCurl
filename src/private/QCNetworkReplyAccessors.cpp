@@ -229,10 +229,4 @@ QByteArray Internal::testCurlPlanDigest(const QCNetworkReply *reply)
 #endif
 }
 
-QMap<QByteArray, QByteArray> QCNetworkReply::parseResponseHeaders()
-{
-    Q_D(QCNetworkReply);
-    return d->transferState->response.parsedResponseHeaders();
-}
-
 } // namespace QCurl

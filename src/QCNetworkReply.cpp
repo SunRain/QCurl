@@ -152,6 +152,11 @@ bool QCNetworkReply::isReceiveIdleTimeout() const noexcept
 
 QCNetworkReply::~QCNetworkReply()
 {
+    // 错误线程析构属于调用方违约，不能继续读 owner 状态或排队捕获正在销毁的 this。
+    if (QThread::currentThread() != thread()) {
+        qWarning() << "QCNetworkReply: 必须在所属线程销毁，请使用 deleteLater";
+        return;
+    }
     Q_D(QCNetworkReply);
 
     // 如果正在运行，先取消

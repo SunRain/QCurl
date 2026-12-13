@@ -9,6 +9,8 @@
 namespace QCurl::Internal {
 namespace {
 
+constexpr qsizetype kMaximumResponseHeaderBytes = 1024 * 1024;
+
 QByteArray joinedSegments(const QList<QByteArray> &segments)
 {
     QByteArray value;
@@ -122,13 +124,17 @@ void QCReplyResponse::observeHeaderTiming(QByteArrayView bytes)
     }
 }
 
-void QCReplyResponse::appendHeaders(QByteArrayView bytes)
+bool QCReplyResponse::appendHeaders(QByteArrayView bytes)
 {
+    if (bytes.size() > kMaximumResponseHeaderBytes - m_headerData.size()) {
+        return false;
+    }
     observeHeaderTiming(bytes);
     m_headerData.append(bytes.data(), bytes.size());
     if (m_headerData.endsWith("\r\n\r\n") || m_headerData.endsWith("\n\n")) {
         parseHeaders();
     }
+    return true;
 }
 
 void QCReplyResponse::parseHeaders()

@@ -402,7 +402,6 @@ private:
     // ==================
 
     bool loadFromCache(bool ignoreExpiry);
-    QMap<QByteArray, QByteArray> parseResponseHeaders();
 };
 
 } // namespace QCurl

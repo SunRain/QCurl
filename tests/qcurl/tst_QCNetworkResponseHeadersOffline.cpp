@@ -11,7 +11,10 @@
 #include "QCNetworkMockHandler.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
+#include "private/QCNetworkReplyCallbacks_p.h"
+#include "private/QCNetworkReplyProperties_p.h"
 #include "private/QCNetworkReplyResponse_p.h"
+#include "private/QCNetworkReplyTransferState_p.h"
 #include "qcnetwork_managed_reply_wait_helper.h"
 #include "qcnetwork_mock_test_support.h"
 
@@ -19,6 +22,7 @@
 #include <QtTest/QtTest>
 
 #include <limits>
+#include <thread>
 
 using namespace QCurl;
 
@@ -36,6 +40,9 @@ private Q_SLOTS:
     void retryAfterParsing();
     void retryAfterHttpDateUsesQueryClock();
     void exchangeTimingUsesFinalBlock();
+    void oversizedHeadersAbortWithoutGrowingBuffer();
+    void wrongThreadDestructionDoesNotMutateOwnerProperties();
+    void terminalClassificationPreservesIdleTimeout();
 
 private:
     Q_DISABLE_COPY_MOVE(TestQCNetworkResponseHeadersOffline)
@@ -157,8 +164,9 @@ void TestQCNetworkResponseHeadersOffline::retryAfterParsing()
     QFETCH(QByteArray, value);
     QFETCH(qint64, expectedMs);
     Internal::QCReplyResponse response;
-    response.appendHeaders(QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\nrEtRy-AfTeR: ")
-                           + value + QByteArrayLiteral("\r\n\r\n"));
+    QVERIFY(
+        response.appendHeaders(QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\nrEtRy-AfTeR: ")
+                               + value + QByteArrayLiteral("\r\n\r\n")));
     const auto result = response.retryAfterDelay(1700000000);
     QCOMPARE(result.has_value(), expectedMs >= 0);
     if (result) {
@@ -171,8 +179,9 @@ void TestQCNetworkResponseHeadersOffline::retryAfterParsing()
 void TestQCNetworkResponseHeadersOffline::retryAfterHttpDateUsesQueryClock()
 {
     Internal::QCReplyResponse response;
-    response.appendHeaders(QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\n"
-                                             "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n\r\n"));
+    QVERIFY(response.appendHeaders(
+        QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\n"
+                          "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n\r\n")));
     constexpr std::time_t kDate = 1445412480;
     QCOMPARE(response.retryAfterDelay(kDate - 3)->count(), 3000);
     QCOMPARE(response.retryAfterDelay(kDate - 1)->count(), 1000);
@@ -184,34 +193,96 @@ void TestQCNetworkResponseHeadersOffline::exchangeTimingUsesFinalBlock()
 {
     Internal::QCReplyResponse response;
     response.collectExchangeTiming(true);
-    response.appendHeaders("HTTP/1.1 200 Connection established\r\n");
-    response.appendHeaders("\r\n");
+    QVERIFY(response.appendHeaders("HTTP/1.1 200 Connection established\r\n"));
+    QVERIFY(response.appendHeaders("\r\n"));
     QVERIFY(!response.exchangeTiming());
     response.beginExchange();
-    response.appendHeaders("HTTP/1.1 103 Early Hints\r\n");
-    response.appendHeaders("\r\n");
+    QVERIFY(response.appendHeaders("HTTP/1.1 103 Early Hints\r\n"));
+    QVERIFY(response.appendHeaders("\r\n"));
     QVERIFY(!response.exchangeTiming());
     const auto before = QDateTime::currentDateTimeUtc();
-    response.appendHeaders("HTTP/1.1 200 OK\r\n");
+    QVERIFY(response.appendHeaders("HTTP/1.1 200 OK\r\n"));
     QVERIFY(!response.exchangeTiming());
-    response.appendHeaders("\r\n");
+    QVERIFY(response.appendHeaders("\r\n"));
     QVERIFY(response.exchangeTiming());
     const auto timing = *response.exchangeTiming();
     QVERIFY(timing.responseTime >= before);
     QVERIFY(timing.responseTime <= QDateTime::currentDateTimeUtc());
     QVERIFY(timing.responseDelayMs >= 0);
-    response.appendHeaders("X-Trailer: trailer\r\n");
-    response.appendHeaders("\r\n");
+    QVERIFY(response.appendHeaders("X-Trailer: trailer\r\n"));
+    QVERIFY(response.appendHeaders("\r\n"));
     QCOMPARE(response.exchangeTiming()->responseTime, timing.responseTime);
     QCOMPARE(response.exchangeTiming()->responseDelayMs, timing.responseDelayMs);
     response.beginExchange();
     QVERIFY(!response.exchangeTiming());
-    response.appendHeaders("HTTP/1.1 304 Not Modified\r\n");
-    response.appendHeaders("\r\n");
+    QVERIFY(response.appendHeaders("HTTP/1.1 304 Not Modified\r\n"));
+    QVERIFY(response.appendHeaders("\r\n"));
     QVERIFY(response.exchangeTiming());
     response.resetForAttempt();
     QVERIFY(!response.exchangeTiming());
     QVERIFY(!response.needsExchangeTiming());
+}
+
+void TestQCNetworkResponseHeadersOffline::oversizedHeadersAbortWithoutGrowingBuffer()
+{
+    Internal::CurlPlan plan;
+    QCNetworkReplyTransferState state(plan);
+    QByteArray data(1024 * 1024, 'x');
+    QCOMPARE(Internal::headerReplyCurlCallback(data.data(), 1, data.size(), &state),
+             static_cast<size_t>(data.size()));
+    const QByteArray before = state.response.rawHeaderData();
+    char extra              = 'x';
+    QCOMPARE(Internal::headerReplyCurlCallback(&extra, 1, 1, &state), size_t(0));
+    QCOMPARE(state.response.rawHeaderData(), before);
+    QCOMPARE(state.lifecycle.error(), NetworkError::BodyTooLarge);
+    QVERIFY(!state.lifecycle.errorMessage().isEmpty());
+    const auto outcome = state.lifecycle.classifyNetworkResult(CURLE_WRITE_ERROR,
+                                                               200,
+                                                               std::nullopt,
+                                                               false,
+                                                               false);
+    QCOMPARE(outcome.error, NetworkError::BodyTooLarge);
+    QCOMPARE(Internal::headerReplyCurlCallback(&extra, std::numeric_limits<size_t>::max(), 2, &state),
+             size_t(0));
+    QCOMPARE(state.response.rawHeaderData(), before);
+}
+
+void TestQCNetworkResponseHeadersOffline::wrongThreadDestructionDoesNotMutateOwnerProperties()
+{
+    QCNetworkAccessManager manager;
+    QCNetworkMockHandler mock;
+    TestSupport::setMockHandler(manager, &mock);
+    const QUrl url(QStringLiteral("http://mock.invalid/wrong-thread-destruction"));
+    mock.mockResponse(HttpMethod::Get, url, "unused");
+    mock.setGlobalDelay(1000);
+    auto *reply = manager.get(QCNetworkRequest(url));
+    reply->execute();
+    QCOMPARE(reply->state(), ReplyState::Running);
+    reply->setParent(nullptr);
+    bool ownerPropertyWritten = false;
+    connect(
+        reply,
+        &QObject::destroyed,
+        &manager,
+        [&](QObject *object) {
+            ownerPropertyWritten = object->property(Internal::replyproperties::kDestroying).toBool();
+        },
+        Qt::DirectConnection);
+    // 刻意误用线程边界：析构防御不能再跨线程写属性或排队捕获 this。
+    std::thread destroyer([reply] { delete reply; });
+    destroyer.join();
+    QVERIFY(!ownerPropertyWritten);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+}
+
+void TestQCNetworkResponseHeadersOffline::terminalClassificationPreservesIdleTimeout()
+{
+    Internal::QCReplyLifecycle lifecycle;
+    lifecycle.recordError(NetworkError::ConnectionTimeout, QStringLiteral("空闲超时"), true);
+    QVERIFY(lifecycle.transition(ReplyState::Error));
+    const auto result = lifecycle.classifyNetworkResult(CURLE_OK, 200, std::nullopt, false, false);
+    QCOMPARE(result.error, NetworkError::ConnectionTimeout);
+    QVERIFY(result.receiveIdleTimeout);
 }
 
 QTEST_MAIN(TestQCNetworkResponseHeadersOffline)

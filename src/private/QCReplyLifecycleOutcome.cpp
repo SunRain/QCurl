@@ -21,14 +21,16 @@ ReplyAttemptErrorInfo QCReplyLifecycle::classifyNetworkResult(
     const std::optional<ReplyAttemptErrorInfo> &sourceFailure,
     bool sourcePresent,
     bool rangeSatisfied,
-    bool receiveIdleExpired)
+    bool receiveIdleExpired) const
 {
     if (isTerminal()) {
-        return {m_error, m_errorMessage};
+        return {m_error, m_errorMessage, m_receiveIdleTimeout};
     }
     ReplyAttemptErrorInfo result;
     // 已取得的 total/low-speed 等原生失败保留其来源；仅空闲主动中止走本地分类。
-    if (receiveIdleExpired && (code == CURLE_ABORTED_BY_CALLBACK || code == CURLE_OK)) {
+    if (m_error != NetworkError::NoError) {
+        result = {m_error, m_errorMessage, m_receiveIdleTimeout};
+    } else if (receiveIdleExpired && (code == CURLE_ABORTED_BY_CALLBACK || code == CURLE_OK)) {
         result = {NetworkError::ConnectionTimeout, QStringLiteral("接收空闲时限已到期"), true};
     } else if (code != CURLE_OK) {
         result = {fromCurlCode(static_cast<int>(code)), QString::fromUtf8(curl_easy_strerror(code))};

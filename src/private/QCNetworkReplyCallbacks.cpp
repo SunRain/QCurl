@@ -130,12 +130,24 @@ size_t headerReplyCurlCallback(char *ptr,
     if (!state) {
         return 0;
     }
+    if (size != 0 && nmemb > std::numeric_limits<size_t>::max() / size) {
+        state->lifecycle.recordError(NetworkError::BodyTooLarge,
+                                     QStringLiteral("响应头长度超出可表示范围"));
+        return 0;
+    }
     const size_t totalSize = size * nmemb;
     if (!state->lifecycle.isTerminal()) {
         if (totalSize > 0) {
             state->receiveIdle.receivedBytes();
         }
-        state->response.appendHeaders(QByteArrayView(ptr, static_cast<qsizetype>(totalSize)));
+        if (totalSize > size_t(std::numeric_limits<qsizetype>::max())
+            || !state->response.appendHeaders(
+                QByteArrayView(ptr, static_cast<qsizetype>(totalSize)))) {
+            // 返回短写让 libcurl 在安全点完成解绑，不在 header 回调内递归移除传输。
+            state->lifecycle.recordError(NetworkError::BodyTooLarge,
+                                         QStringLiteral("累计响应头超过 1 MiB 上限"));
+            return 0;
+        }
     }
     return totalSize;
 }

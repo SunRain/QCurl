@@ -53,7 +53,7 @@ public:
         const std::optional<ReplyAttemptErrorInfo> &sourceFailure,
         bool sourcePresent,
         bool rangeSatisfied,
-        bool receiveIdleExpired = false);
+        bool receiveIdleExpired = false) const;
     /// 回放不具有原生诊断；显式错误优先于 HTTP status，来源错误优先于两者。
     [[nodiscard]] ReplyAttemptErrorInfo classifyMockResult(
         bool explicitError,
