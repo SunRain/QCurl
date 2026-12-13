@@ -6,9 +6,9 @@
 #ifndef QCBLOCKINGCURLADAPTER_P_H
 #define QCBLOCKINGCURLADAPTER_P_H
 
+#include "QCBlockingCookieStore.h"
 #include "QCBlockingNetworkClient.h"
 #include "QCBlockingNetworkResult.h"
-#include "QCBlockingCookieStore.h"
 #include "QCNetworkHttpMethod.h"
 #include "QCNetworkRequest.h"
 #include "private/QCBlockingRequestBody_p.h"
@@ -20,22 +20,12 @@ class QIODevice;
 
 namespace QCurl::Internal {
 
-[[nodiscard]] QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
-                                                             HttpMethod method,
-                                                             const QByteArray &body,
-                                                             const QCBlockingRequestOptions
-                                                                 &options = {});
-[[nodiscard]] QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
-                                                             HttpMethod method,
-                                                             QCBlockingRequestBody body,
-                                                             const QCBlockingRequestOptions
-                                                                 &options = {});
-[[nodiscard]] QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
-                                                             HttpMethod method,
-                                                             QCBlockingRequestBody body,
-                                                             const QCCookieSnapshot &cookies,
-                                                             const QCBlockingRequestOptions
-                                                                 &options = {});
+[[nodiscard]] QCBlockingNetworkResult performBlockingRequest(
+    const QCNetworkRequest &request,
+    HttpMethod method,
+    QCBlockingRequestBody body,
+    const QCCookieSnapshot &cookies,
+    const QCBlockingRequestOptions &options = {});
 [[nodiscard]] QCBlockingNetworkResult performBlockingCustomRequest(
     const QCNetworkRequest &request,
     QByteArrayView method,
@@ -48,7 +38,7 @@ namespace QCurl::Internal {
     QCBlockingRequestBody body,
     QIODevice *output,
     const QCBlockingRequestOptions &options = {},
-    qint64 abortAfterBytes = -1);
+    qint64 abortAfterBytes                  = -1);
 
 } // namespace QCurl::Internal
 

@@ -6,6 +6,8 @@
 #ifndef QCBLOCKINGREQUESTBODY_P_H
 #define QCBLOCKINGREQUESTBODY_P_H
 
+#include "QCNetworkError.h"
+
 #include <QByteArray>
 #include <QString>
 #include <QtGlobal>
@@ -39,6 +41,7 @@ struct QCBlockingRequestBodyReadState
     QCBlockingRequestBody body;
     qint64 offset = 0;
     QString failureMessage;
+    NetworkError failureError = NetworkError::NoError;
 };
 
 [[nodiscard]] QCBlockingRequestBody makeBlockingBytesBody(const QByteArray &body);

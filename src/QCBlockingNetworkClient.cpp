@@ -70,7 +70,8 @@ bool resolveBlockingDeviceSize(QIODevice *body,
     if (body->isSequential()) {
         *failure = QCBlockingNetworkResult::failure(
             NetworkError::ReplayNotSupported,
-            QStringLiteral("Blocking Extras raw body device requires explicit size when sequential"));
+            QStringLiteral(
+                "Blocking Extras raw body device requires explicit size when sequential"));
         return false;
     }
 
@@ -300,11 +301,11 @@ QCBlockingNetworkResult QCBlockingNetworkClient::downloadToDevice(
                                                      requestOptions);
 }
 
-QCBlockingNetworkResult QCBlockingNetworkClient::perform(const QCNetworkRequest &request,
-                                                         HttpMethod method,
-                                                         const QByteArray &body,
-                                                         const QCBlockingRequestOptions
-                                                             &requestOptions) const
+QCBlockingNetworkResult QCBlockingNetworkClient::perform(
+    const QCNetworkRequest &request,
+    HttpMethod method,
+    const QByteArray &body,
+    const QCBlockingRequestOptions &requestOptions) const
 {
     if (applicationThreadRejected()) {
         return QCBlockingNetworkResult::failure(
@@ -312,12 +313,11 @@ QCBlockingNetworkResult QCBlockingNetworkClient::perform(const QCNetworkRequest 
             QStringLiteral("Blocking Extras requests require explicit application-thread opt-in"));
     }
 
-    return Internal::performBlockingRequest(
-        request,
-        method,
-        Internal::makeBlockingBytesBody(body),
-        requestOptions.cookieSnapshot(),
-        requestOptions);
+    return Internal::performBlockingRequest(request,
+                                            method,
+                                            Internal::makeBlockingBytesBody(body),
+                                            requestOptions.cookieSnapshot(),
+                                            requestOptions);
 }
 
 QCBlockingNetworkResult QCBlockingNetworkClient::perform(
@@ -338,7 +338,7 @@ QCBlockingNetworkResult QCBlockingNetworkClient::perform(
     }
 
     qint64 resolvedSize = -1;
-    bool explicitSize = false;
+    bool explicitSize   = false;
     if (!resolveBlockingDeviceSize(body, sizeBytes, &resolvedSize, &explicitSize, &failure)) {
         return failure;
     }
@@ -346,8 +346,8 @@ QCBlockingNetworkResult QCBlockingNetworkClient::perform(
     return Internal::performBlockingRequest(request,
                                             method,
                                             Internal::makeBlockingDeviceBody(body,
-                                                                            resolvedSize,
-                                                                            explicitSize),
+                                                                             resolvedSize,
+                                                                             explicitSize),
                                             requestOptions.cookieSnapshot(),
                                             requestOptions);
 }

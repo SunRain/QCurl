@@ -19,16 +19,15 @@ namespace {
 
 std::pair<QByteArray, QByteArray> splitCookieAttribute(const QByteArray &attribute)
 {
-    const int equals = attribute.indexOf('=');
-    const QByteArray name =
-        (equals >= 0 ? attribute.left(equals) : attribute).trimmed().toLower();
+    const int equals       = attribute.indexOf('=');
+    const QByteArray name  = (equals >= 0 ? attribute.left(equals) : attribute).trimmed().toLower();
     const QByteArray value = equals >= 0 ? attribute.mid(equals + 1).trimmed() : QByteArray();
     return {name, value};
 }
 
 bool setCookieMaxAge(QCCookie *cookie, const QByteArray &value)
 {
-    bool ok = false;
+    bool ok              = false;
     const qint64 seconds = value.toLongLong(&ok);
     if (!ok) {
         return false;
@@ -46,7 +45,7 @@ bool setCookieMaxAge(QCCookie *cookie, const QByteArray &value)
 QDateTime parseCookieExpiresDate(const QByteArray &value)
 {
     const QString text = QString::fromUtf8(value).trimmed();
-    QDateTime expires = QDateTime::fromString(text, Qt::RFC2822Date);
+    QDateTime expires  = QDateTime::fromString(text, Qt::RFC2822Date);
     if (expires.isValid()) {
         return expires.toTimeZone(QTimeZone::utc());
     }
@@ -97,12 +96,12 @@ std::optional<QCCookie> parseSetCookieHeader(const QByteArray &header)
     }
 
     const QByteArray nameValue = parts.first().trimmed();
-    const int equals = nameValue.indexOf('=');
+    const int equals           = nameValue.indexOf('=');
     if (equals <= 0) {
         return std::nullopt;
     }
 
-    QCCookie cookie(nameValue.left(equals), nameValue.mid(equals + 1));
+    QCCookie cookie(nameValue.left(equals).trimmed(), nameValue.mid(equals + 1).trimmed());
     bool maxAgeSeen = false;
     for (int i = 1; i < parts.size(); ++i) {
         applyCookieAttribute(&cookie, parts.at(i), &maxAgeSeen);

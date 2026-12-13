@@ -41,8 +41,7 @@ qint64 resolveDeviceSeekPosition(const QCBlockingRequestBodyReadState &state,
         case SEEK_CUR:
             return device->pos() + static_cast<qint64>(offset);
         case SEEK_END:
-            return state.body.basePosition + state.body.sizeBytes
-                   + static_cast<qint64>(offset);
+            return state.body.basePosition + state.body.sizeBytes + static_cast<qint64>(offset);
         default:
             return -1;
     }
@@ -52,6 +51,50 @@ bool isDeviceSeekPositionInRange(const QCBlockingRequestBodyReadState &state, qi
 {
     const qint64 endPosition = state.body.basePosition + state.body.sizeBytes;
     return targetPosition >= state.body.basePosition && targetPosition <= endPosition;
+}
+
+size_t failRead(QCBlockingRequestBodyReadState &state, const QString &message)
+{
+    state.failureError   = NetworkError::InputDeviceError;
+    state.failureMessage = message;
+    return CURL_READFUNC_ABORT;
+}
+
+int failSeek(QCBlockingRequestBodyReadState &state, const QString &message, int result)
+{
+    state.failureError   = NetworkError::ReplayNotSupported;
+    state.failureMessage = message;
+    return result;
+}
+
+size_t readDeviceBody(QCBlockingRequestBodyReadState &state, char *data, qint64 amount)
+{
+    QIODevice *device = state.body.device;
+    if (!device) {
+        return failRead(state, QStringLiteral("Blocking Extras raw body device is missing"));
+    }
+    if (!state.body.explicitSize && state.body.initialDeviceSize >= 0
+        && device->size() != state.body.initialDeviceSize) {
+        return failRead(state,
+                        QStringLiteral(
+                            "Blocking Extras raw body device size changed during upload"));
+    }
+    const qint64 read = device->read(data, amount);
+    if (read < 0) {
+        return failRead(state,
+                        QStringLiteral(
+                            "Blocking Extras raw body device read failed during upload"));
+    }
+    if (read == 0) {
+        return failRead(
+            state,
+            device->atEnd()
+                ? QStringLiteral("Blocking Extras raw body device ended before declared size")
+                : QStringLiteral(
+                      "Blocking Extras raw body device is not ready for synchronous upload"));
+    }
+    state.offset += read;
+    return static_cast<size_t>(read);
 }
 
 } // namespace
@@ -92,21 +135,23 @@ curl_off_t curlBodySize(const QCBlockingRequestBody &body) noexcept
 size_t readBlockingRequestBodyCallback(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
     auto *state = static_cast<QCBlockingRequestBodyReadState *>(userdata);
-    if (!state || !ptr) {
+    if (!state) {
         return CURL_READFUNC_ABORT;
     }
+    if (!ptr) {
+        return failRead(*state, QStringLiteral("Blocking Extras upload buffer is missing"));
+    }
 
-    const auto capacity = static_cast<qint64>(size * nmemb);
+    const auto capacity    = static_cast<qint64>(size * nmemb);
     const qint64 remaining = state->body.sizeBytes - state->offset;
-    const qint64 amount = std::min(capacity, remaining);
+    const qint64 amount    = std::min(capacity, remaining);
     if (amount <= 0) {
         return 0;
     }
 
     if (state->body.kind == QCBlockingRequestBody::Kind::Bytes) {
         if (!state->body.bytes) {
-            state->failureMessage = QStringLiteral("Blocking Extras request body is missing");
-            return CURL_READFUNC_ABORT;
+            return failRead(*state, QStringLiteral("Blocking Extras request body is missing"));
         }
         std::memcpy(ptr,
                     state->body.bytes->constData() + state->offset,
@@ -115,32 +160,7 @@ size_t readBlockingRequestBodyCallback(char *ptr, size_t size, size_t nmemb, voi
         return static_cast<size_t>(amount);
     }
 
-    QIODevice *device = state->body.device;
-    if (!device) {
-        state->failureMessage = QStringLiteral("Blocking Extras raw body device is missing");
-        return CURL_READFUNC_ABORT;
-    }
-    if (!state->body.explicitSize && state->body.initialDeviceSize >= 0
-        && device->size() != state->body.initialDeviceSize) {
-        state->failureMessage = QStringLiteral(
-            "Blocking Extras raw body device size changed during upload");
-        return CURL_READFUNC_ABORT;
-    }
-
-    const qint64 read = device->read(ptr, amount);
-    if (read < 0) {
-        state->failureMessage = QStringLiteral(
-            "Blocking Extras raw body device read failed during upload");
-        return CURL_READFUNC_ABORT;
-    }
-    if (read == 0 && !device->atEnd()) {
-        state->failureMessage = QStringLiteral(
-            "Blocking Extras raw body device is not ready for synchronous upload");
-        return CURL_READFUNC_ABORT;
-    }
-
-    state->offset += read;
-    return static_cast<size_t>(read);
+    return readDeviceBody(*state, ptr, amount);
 }
 
 Q_DECL_HIDDEN int seekBlockingRequestBodyCallback(void *userdata, curl_off_t offset, int origin)
@@ -153,7 +173,10 @@ Q_DECL_HIDDEN int seekBlockingRequestBodyCallback(void *userdata, curl_off_t off
     if (state->body.kind == QCBlockingRequestBody::Kind::Bytes) {
         const qint64 targetOffset = resolveBytesSeekOffset(*state, offset, origin);
         if (targetOffset < 0 || targetOffset > state->body.sizeBytes) {
-            return CURL_SEEKFUNC_FAIL;
+            return failSeek(*state,
+                            QStringLiteral(
+                                "Blocking Extras request body replay seek target is out of range"),
+                            CURL_SEEKFUNC_FAIL);
         }
         state->offset = targetOffset;
         return CURL_SEEKFUNC_OK;
@@ -161,20 +184,23 @@ Q_DECL_HIDDEN int seekBlockingRequestBodyCallback(void *userdata, curl_off_t off
 
     QIODevice *device = state->body.device;
     if (!device || !state->body.seekable) {
-        state->failureMessage = QStringLiteral(
-            "Blocking Extras raw body device does not support replay seek");
-        return CURL_SEEKFUNC_CANTSEEK;
+        return failSeek(*state,
+                        QStringLiteral(
+                            "Blocking Extras raw body device does not support replay seek"),
+                        CURL_SEEKFUNC_CANTSEEK);
     }
 
     const qint64 targetPosition = resolveDeviceSeekPosition(*state, device, offset, origin);
     if (!isDeviceSeekPositionInRange(*state, targetPosition)) {
-        state->failureMessage = QStringLiteral(
-            "Blocking Extras raw body replay seek target is out of range");
-        return CURL_SEEKFUNC_FAIL;
+        return failSeek(*state,
+                        QStringLiteral(
+                            "Blocking Extras raw body replay seek target is out of range"),
+                        CURL_SEEKFUNC_FAIL);
     }
     if (!device->seek(targetPosition)) {
-        state->failureMessage = QStringLiteral("Blocking Extras raw body replay seek failed");
-        return CURL_SEEKFUNC_FAIL;
+        return failSeek(*state,
+                        QStringLiteral("Blocking Extras raw body replay seek failed"),
+                        CURL_SEEKFUNC_FAIL);
     }
 
     state->offset = targetPosition - state->body.basePosition;

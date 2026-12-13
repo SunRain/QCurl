@@ -127,8 +127,12 @@ private:
  *
  * @note 错误生命周期：每次同步请求返回独立的 `QCBlockingNetworkResult`，它是该调用的
  * 唯一权威状态；client 不保存可查询的 last-error。
- * @note QObject 借用合同：body device 必须满足对应入口的非空条件，并由调用方在同步调用
- * 期间保活；设备只在调用线程访问，函数返回后 client 不再保存或访问该借用。
+ *
+ * @anchor qcurl_blocking_device_borrow
+ * @note QObject 借用合同：上传设备 `body` 和下载设备 `output` 均为非 owning 借用，
+ * 必须非空并具有调用线程的线程亲和性。上传设备须预先打开且可读，下载设备须预先打开且可写。
+ * 调用方须保证设备存活并保持相应打开状态至同步调用返回；QCurl 不接管设备所有权，
+ * 不自动打开、关闭或迁移设备线程。返回后客户端不再保存或访问设备指针。
  */
 class QCURL_BLOCKING_EXTRAS_EXPORT QCBlockingNetworkClient
 {
@@ -205,23 +209,23 @@ public:
     /// 使用默认请求选项发送内联 PATCH 请求体。
     [[nodiscard]] QCBlockingNetworkResult patch(const QCNetworkRequest &request,
                                                 const QByteArray &body) const;
-    /// 以借用设备发送 POST；设备前置条件与期限见本类的 QObject 借用合同。
+    /// 以借用设备发送 POST；设备前置条件与期限见 @ref qcurl_blocking_device_borrow "设备借用合同"。
     [[nodiscard]] QCBlockingNetworkResult post(const QCNetworkRequest &request,
                                                QIODevice *body,
                                                std::optional<qint64> sizeBytes,
                                                const QCBlockingRequestOptions &requestOptions) const;
     /// 使用默认请求选项上传设备；省略长度时从可定位设备推导。
-    /// 设备前置条件与期限见本类的 QObject 借用合同。
+    /// 设备前置条件与期限见 @ref qcurl_blocking_device_borrow "设备借用合同"。
     [[nodiscard]] QCBlockingNetworkResult post(const QCNetworkRequest &request,
                                                QIODevice *body,
                                                std::optional<qint64> sizeBytes = std::nullopt) const;
-    /// 以借用设备发送 PUT；设备前置条件与期限见本类的 QObject 借用合同。
+    /// 以借用设备发送 PUT；设备前置条件与期限见 @ref qcurl_blocking_device_borrow "设备借用合同"。
     [[nodiscard]] QCBlockingNetworkResult put(const QCNetworkRequest &request,
                                               QIODevice *body,
                                               std::optional<qint64> sizeBytes,
                                               const QCBlockingRequestOptions &requestOptions) const;
     /// 使用默认请求选项上传设备；省略长度时从可定位设备推导。
-    /// 设备前置条件与期限见本类的 QObject 借用合同。
+    /// 设备前置条件与期限见 @ref qcurl_blocking_device_borrow "设备借用合同"。
     [[nodiscard]] QCBlockingNetworkResult put(const QCNetworkRequest &request,
                                               QIODevice *body,
                                               std::optional<qint64> sizeBytes = std::nullopt) const;
@@ -249,13 +253,13 @@ public:
      * @param output 非空、具有调用线程亲和性且预先打开可写的借用设备。
      * @param requestOptions 本次同步请求的显式选项。
      * @return 本次同步下载结果；设备校验或写入失败以 NetworkError::OutputDeviceError 报告。
-     * @note 保活、所有权及返回后的访问期限见本类的 QObject 借用合同。
+     * @note 保活、所有权及返回后的访问期限见 @ref qcurl_blocking_device_borrow "设备借用合同"。
      */
     [[nodiscard]] QCBlockingNetworkResult downloadToDevice(
         const QCNetworkRequest &request,
         QIODevice *output,
         const QCBlockingRequestOptions &requestOptions) const;
-    /// 使用默认请求选项下载；设备前置条件与期限见本类的 QObject 借用合同。
+    /// 使用默认请求选项下载；设备前置条件与期限见 @ref qcurl_blocking_device_borrow "设备借用合同"。
     [[nodiscard]] QCBlockingNetworkResult downloadToDevice(const QCNetworkRequest &request,
                                                            QIODevice *output) const;
 

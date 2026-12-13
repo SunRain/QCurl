@@ -37,7 +37,7 @@ bool failOption(RequestOptionStorage *storage, const char *optionName)
 
 [[nodiscard]] bool configureSlistOption(CURL *handle,
                                         const QStringList &entries,
-                                        curl_slist **list,
+                                        CurlSlistPointer *list,
                                         RequestOptionStorage *storage,
                                         CurlOptions::Option option)
 {
@@ -45,16 +45,15 @@ bool failOption(RequestOptionStorage *storage, const char *optionName)
     if (!appendStringList(&candidate, entries, &storage->failureMessage, option.name)) {
         return false;
     }
-    const CURLcode code = CurlOptions::setWithTestHook(handle, option, candidate);
+    CurlSlistPointer ownedCandidate(candidate);
+    const CURLcode code = CurlOptions::setWithTestHook(handle, option, ownedCandidate.get());
     if (code != CURLE_OK) {
-        curl_slist_free_all(candidate);
         storage->failureMessage = QStringLiteral("设置 %1 失败（%2）")
                                       .arg(QString::fromUtf8(option.name),
                                            QString::fromUtf8(curl_easy_strerror(code)));
         return false;
     }
-    curl_slist_free_all(*list);
-    *list = candidate;
+    *list = std::move(ownedCandidate);
     return true;
 }
 
@@ -77,36 +76,22 @@ bool failOption(RequestOptionStorage *storage, const char *optionName)
 
 } // namespace
 
-bool appendRequestHeaders(CURL *handle, const QCNetworkRequest &request, curl_slist **headers)
-{
-    QString ignoredError;
-    return appendRequestHeaders(handle, request, headers, &ignoredError);
-}
-
 bool appendRequestHeaders(CURL *handle,
                           const QCNetworkRequest &request,
                           curl_slist **headers,
-                          QString *error)
+                          QString &error)
 {
-    if (!error) {
-        return appendRequestHeaders(handle, request, headers);
-    }
-
     const QList<QByteArray> names = request.rawHeaderList();
     for (const QByteArray &name : names) {
         const QByteArray line = name + QByteArrayLiteral(": ") + request.rawHeader(name);
         if (Internal::CurlOptions::shouldForceSlistAppendFailure(
                 QCURL_CURL_OPTION(CURLOPT_HTTPHEADER).name)) {
-            if (error) {
-                *error = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败（测试故障注入）");
-            }
+            error = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败（测试故障注入）");
             return false;
         }
         curl_slist *next = curl_slist_append(*headers, line.constData());
         if (!next) {
-            if (error) {
-                *error = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败");
-            }
+            error = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败");
             return false;
         }
         *headers = next;
@@ -122,10 +107,8 @@ bool appendRequestHeaders(CURL *handle,
     if (rc == CURLE_OK) {
         return true;
     }
-    if (error) {
-        *error = QStringLiteral("设置 CURLOPT_HTTPHEADER 失败（%1）")
-                     .arg(QString::fromUtf8(curl_easy_strerror(rc)));
-    }
+    error = QStringLiteral("设置 CURLOPT_HTTPHEADER 失败（%1）")
+                .arg(QString::fromUtf8(curl_easy_strerror(rc)));
     return false;
 }
 

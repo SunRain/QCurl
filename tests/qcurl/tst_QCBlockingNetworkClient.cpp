@@ -7,6 +7,7 @@
 #include "QCBlockingNetworkClient.h"
 #include "QCNetworkError.h"
 #include "QCNetworkRequest.h"
+#include "private/QCBlockingRequestBody_p.h"
 #include "qcblocking_upload_echo_server.h"
 #include "qcurl_http_script_server.h"
 
@@ -18,6 +19,7 @@
 #include <QThread>
 #include <QtTest/QtTest>
 
+#include <cstdio>
 #include <cstring>
 #include <curl/curl.h>
 #include <future>
@@ -26,6 +28,58 @@
 using namespace QCurl;
 
 namespace {
+
+enum class UploadFailure {
+    Read,
+    NotReady,
+    SizeChange,
+    PrematureEnd,
+    Seek,
+};
+
+class FailingUploadDevice final : public QIODevice
+{
+    Q_OBJECT
+
+public:
+    explicit FailingUploadDevice(UploadFailure failure)
+        : m_failure(failure)
+    {}
+
+    qint64 size() const override { return 128 * 1024 + (m_sizeChanged ? 1 : 0); }
+    bool atEnd() const override
+    {
+        return m_failure == UploadFailure::PrematureEnd || QIODevice::atEnd();
+    }
+    bool seek(qint64 position) override
+    {
+        return m_failure != UploadFailure::Seek && QIODevice::seek(position);
+    }
+
+protected:
+    qint64 readData(char *data, qint64 maxSize) override
+    {
+        if (m_failure == UploadFailure::Read) {
+            setErrorString(QStringLiteral("输入读取失败"));
+            return -1;
+        }
+        if (m_failure == UploadFailure::NotReady || m_failure == UploadFailure::PrematureEnd) {
+            return 0;
+        }
+        const qint64 amount = qMin<qint64>(maxSize, 4096);
+        std::memset(data, 'x', static_cast<size_t>(amount));
+        m_sizeChanged = m_failure == UploadFailure::SizeChange;
+        return amount;
+    }
+
+    qint64 writeData(const char *, qint64) override { return -1; }
+
+private:
+    Q_DISABLE_COPY_MOVE(FailingUploadDevice)
+
+    UploadFailure m_failure;
+    bool m_sizeChanged = false;
+};
 
 class SequentialDevice final : public QIODevice
 {
@@ -151,6 +205,12 @@ class tst_QCBlockingNetworkClient : public QObject
 private Q_SLOTS:
     void postDeviceWithExplicitSize();
     void putDeviceWithInferredSeekableSize();
+    void uploadReadFailures_data();
+    void uploadReadFailures();
+    void requestBodyReadFailures_data();
+    void requestBodyReadFailures();
+    void requestBodySeekFailures_data();
+    void requestBodySeekFailures();
     void appliesCookieSnapshotAndReturnsCookieDelta();
     void downloadUsesCookieSnapshot_data();
     void downloadUsesCookieSnapshot();
@@ -218,6 +278,139 @@ void tst_QCBlockingNetworkClient::putDeviceWithInferredSeekableSize()
     QCOMPARE(result.body(), expected);
     QCOMPARE(server.lastRequest().method, QByteArrayLiteral("PUT"));
     QCOMPARE(server.lastRequest().body, expected);
+}
+
+void tst_QCBlockingNetworkClient::uploadReadFailures_data()
+{
+    QTest::addColumn<int>("failure");
+    QTest::newRow("read-error") << static_cast<int>(UploadFailure::Read);
+    QTest::newRow("not-ready") << static_cast<int>(UploadFailure::NotReady);
+    QTest::newRow("size-change") << static_cast<int>(UploadFailure::SizeChange);
+    QTest::newRow("premature-end") << static_cast<int>(UploadFailure::PrematureEnd);
+}
+
+void tst_QCBlockingNetworkClient::uploadReadFailures()
+{
+    QFETCH(int, failure);
+    HttpScriptServer server({HttpScriptServer::response(200, "ok")});
+    QVERIFY(server.start());
+    auto request = makeRequest(server.url());
+    request.setTimeout(std::chrono::milliseconds(2000));
+    auto pending = std::async(std::launch::async, [request, failure] {
+        FailingUploadDevice device(static_cast<UploadFailure>(failure));
+        if (!device.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+            return QCBlockingNetworkResult::failure(NetworkError::Unknown,
+                                                    QStringLiteral("测试设备打开失败"));
+        }
+        return QCBlockingNetworkClient().post(request, &device);
+    });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QVERIFY(!result.isSuccess());
+    QCOMPARE(result.error(), NetworkError::InputDeviceError);
+    QVERIFY(result.diagnosticCurlCode() != static_cast<int>(CURLE_OK));
+    QVERIFY(!result.errorMessage().isEmpty());
+}
+
+void tst_QCBlockingNetworkClient::requestBodyReadFailures_data()
+{
+    QTest::addColumn<QByteArray>("scenario");
+    for (const auto *scenario : {"null-state",
+                                 "null-buffer",
+                                 "missing-bytes",
+                                 "missing-device",
+                                 "read-error",
+                                 "not-ready",
+                                 "size-change",
+                                 "premature-end"}) {
+        QTest::newRow(scenario) << QByteArray(scenario);
+    }
+}
+
+void tst_QCBlockingNetworkClient::requestBodyReadFailures()
+{
+    QFETCH(QByteArray, scenario);
+    const auto failure = scenario == "not-ready"       ? UploadFailure::NotReady
+                         : scenario == "size-change"   ? UploadFailure::SizeChange
+                         : scenario == "premature-end" ? UploadFailure::PrematureEnd
+                                                       : UploadFailure::Read;
+    FailingUploadDevice device(failure);
+    QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
+    Internal::QCBlockingRequestBodyReadState state;
+    state.body = Internal::makeBlockingDeviceBody(&device, device.size(), false);
+    if (scenario == "missing-bytes") {
+        state.body.kind = Internal::QCBlockingRequestBody::Kind::Bytes;
+    } else if (scenario == "missing-device") {
+        state.body.device = nullptr;
+    }
+    char buffer[8] = {};
+    if (scenario == "size-change") {
+        QCOMPARE(Internal::readBlockingRequestBodyCallback(buffer, 1, sizeof(buffer), &state),
+                 sizeof(buffer));
+        QCOMPARE(state.failureError, NetworkError::NoError);
+    }
+    const auto oldOffset = state.offset;
+    const auto result
+        = Internal::readBlockingRequestBodyCallback(scenario == "null-buffer" ? nullptr : buffer,
+                                                    1,
+                                                    sizeof(buffer),
+                                                    scenario == "null-state" ? nullptr : &state);
+    QCOMPARE(result, static_cast<size_t>(CURL_READFUNC_ABORT));
+    if (scenario != "null-state") {
+        QCOMPARE(state.failureError, NetworkError::InputDeviceError);
+        QVERIFY(!state.failureMessage.isEmpty());
+    }
+    QCOMPARE(state.offset, oldOffset);
+}
+
+void tst_QCBlockingNetworkClient::requestBodySeekFailures_data()
+{
+    QTest::addColumn<QByteArray>("scenario");
+    QTest::addColumn<int>("expected");
+    for (const auto *scenario : {"null-state",
+                                 "bytes-negative",
+                                 "bytes-past-end",
+                                 "bytes-origin",
+                                 "device-negative",
+                                 "device-past-end",
+                                 "device-origin",
+                                 "seek-fails"}) {
+        QTest::newRow(scenario) << QByteArray(scenario) << CURL_SEEKFUNC_FAIL;
+    }
+    QTest::newRow("missing-device") << QByteArray("missing-device") << CURL_SEEKFUNC_CANTSEEK;
+    QTest::newRow("sequential-device") << QByteArray("sequential-device") << CURL_SEEKFUNC_CANTSEEK;
+}
+
+void tst_QCBlockingNetworkClient::requestBodySeekFailures()
+{
+    QFETCH(QByteArray, scenario);
+    QFETCH(int, expected);
+    FailingUploadDevice device(UploadFailure::Seek);
+    QVERIFY(device.open(QIODevice::ReadOnly));
+    const QByteArray bytes("payload");
+    Internal::QCBlockingRequestBodyReadState state;
+    state.body   = scenario.startsWith("bytes-")
+                       ? Internal::makeBlockingBytesBody(bytes)
+                       : Internal::makeBlockingDeviceBody(&device, bytes.size(), true);
+    state.offset = 1;
+    if (scenario == "missing-device") {
+        state.body.device = nullptr;
+    } else if (scenario == "sequential-device") {
+        state.body.seekable = false;
+    }
+    const curl_off_t offset = scenario.endsWith("negative")   ? -1
+                              : scenario.endsWith("past-end") ? bytes.size() + 1
+                                                              : 0;
+    const int origin        = scenario.endsWith("origin") ? -1 : SEEK_SET;
+    QCOMPARE(Internal::seekBlockingRequestBodyCallback(scenario == "null-state" ? nullptr : &state,
+                                                       offset,
+                                                       origin),
+             expected);
+    if (scenario != "null-state") {
+        QCOMPARE(state.failureError, NetworkError::ReplayNotSupported);
+        QVERIFY(!state.failureMessage.isEmpty());
+    }
+    QCOMPARE(state.offset, qint64(1));
 }
 
 void tst_QCBlockingNetworkClient::appliesCookieSnapshotAndReturnsCookieDelta()
@@ -585,6 +778,7 @@ void tst_QCBlockingNetworkClient::setCookieMaxAgeOverridesExpiresRegardlessOfOrd
                           "Expires=Tue, 09 Jun 2099 10:18:14 +0000; Path=/"),
         QByteArrayLiteral("Set-Cookie: expires-first=gone; "
                           "Expires=Tue, 09 Jun 2099 10:18:14 GMT; Max-Age=0; Path=/"),
+        QByteArrayLiteral("Set-Cookie: name = value ; Path=/"),
     };
     UploadEchoServer server(plan);
     QVERIFY(server.start());
@@ -593,13 +787,15 @@ void tst_QCBlockingNetworkClient::setCookieMaxAgeOverridesExpiresRegardlessOfOrd
     QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
 
     const auto cookies = result.cookieDelta().cookies();
-    QCOMPARE(cookies.size(), 2);
+    QCOMPARE(cookies.size(), 3);
     QCOMPARE(cookies.at(0).name(), QByteArrayLiteral("maxage-first"));
     QVERIFY(cookies.at(0).expirationDate().isValid());
     QVERIFY(cookies.at(0).expirationDate() <= QDateTime::currentDateTimeUtc());
     QCOMPARE(cookies.at(1).name(), QByteArrayLiteral("expires-first"));
     QVERIFY(cookies.at(1).expirationDate().isValid());
     QVERIFY(cookies.at(1).expirationDate() <= QDateTime::currentDateTimeUtc());
+    QCOMPARE(cookies.at(2).name(), QByteArrayLiteral("name"));
+    QCOMPARE(cookies.at(2).value(), QByteArrayLiteral("value"));
 }
 
 void tst_QCBlockingNetworkClient::setCookieExpiresGmtReturnsPersistentDelta()

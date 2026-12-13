@@ -62,12 +62,6 @@ struct BlockingRequestContext
         if (requestHeaders) {
             curl_slist_free_all(requestHeaders);
         }
-        if (storage.resolveList) {
-            curl_slist_free_all(storage.resolveList);
-        }
-        if (storage.connectToList) {
-            curl_slist_free_all(storage.connectToList);
-        }
     }
 
     CURL *handle = nullptr;
@@ -79,16 +73,10 @@ struct BlockingRequestContext
     QCBlockingProgressState progressState;
     QCBlockingRequestBodyReadState readState;
     QIODevice *downloadOutput = nullptr;
-};
 
-NetworkError requestBodyError(const QCBlockingRequestBodyReadState &readState)
-{
-    if (readState.failureMessage.contains(QStringLiteral("read failed"))
-        || readState.failureMessage.contains(QStringLiteral("missing"))) {
-        return NetworkError::InputDeviceError;
-    }
-    return NetworkError::ReplayNotSupported;
-}
+private:
+    Q_DISABLE_COPY_MOVE(BlockingRequestContext)
+};
 
 QCBlockingNetworkResult makeCurlFailure(CURLcode code, const QString &message, int httpStatus)
 {
@@ -141,7 +129,7 @@ std::optional<QCBlockingNetworkResult> configureRequestAndHeaders(BlockingReques
         && appendRequestHeaders(context->handle,
                                 request,
                                 &context->requestHeaders,
-                                &context->storage.failureMessage)) {
+                                context->storage.failureMessage)) {
         return std::nullopt;
     }
 
@@ -199,8 +187,8 @@ std::optional<QCBlockingNetworkResult> configureProgressCallback(BlockingRequest
 QCBlockingNetworkResult curlExecutionFailure(const BlockingRequestContext &context)
 {
     const int httpStatus = static_cast<int>(context.execution.httpStatus);
-    if (!context.readState.failureMessage.isEmpty()) {
-        return QCBlockingNetworkResult::failure(requestBodyError(context.readState),
+    if (context.readState.failureError != NetworkError::NoError) {
+        return QCBlockingNetworkResult::failure(context.readState.failureError,
                                                 context.readState.failureMessage,
                                                 httpStatus);
     }
@@ -230,6 +218,28 @@ QCBlockingNetworkResult curlExecutionFailure(const BlockingRequestContext &conte
     return makeCurlFailure(context.execution.code,
                            QString::fromUtf8(curl_easy_strerror(context.execution.code)),
                            httpStatus);
+}
+
+std::optional<QCBlockingNetworkResult> configureBlockingRequest(BlockingRequestContext &context,
+                                                                const QCNetworkRequest &request,
+                                                                HttpMethod method,
+                                                                const QByteArray &customMethod,
+                                                                const QCCookieSnapshot &cookies)
+{
+    if (const auto failure = configureRequestAndHeaders(&context, request)) {
+        return failure;
+    }
+    if (const auto failure = configureResponseCallbacks(&context, cookies)) {
+        return failure;
+    }
+    if (const auto failure = configureProgressCallback(&context)) {
+        return failure;
+    }
+    if (!configureBlockingCurlMethod(context.handle, method, customMethod, &context.readState)) {
+        return QCBlockingNetworkResult::failure(NetworkError::InvalidRequest,
+                                                context.readState.failureMessage);
+    }
+    return std::nullopt;
 }
 
 QCBlockingNetworkResult executeBlockingRequest(const QCNetworkRequest &request,
@@ -272,18 +282,9 @@ QCBlockingNetworkResult executeBlockingRequest(const QCNetworkRequest &request,
     }
 
     context.handle = handle;
-    if (const auto failure = configureRequestAndHeaders(&context, request)) {
+    if (const auto failure
+        = configureBlockingRequest(context, request, method, customMethod, cookies)) {
         return *failure;
-    }
-    if (const auto failure = configureResponseCallbacks(&context, cookies)) {
-        return *failure;
-    }
-    if (const auto failure = configureProgressCallback(&context)) {
-        return *failure;
-    }
-    if (!configureBlockingCurlMethod(handle, method, customMethod, &context.readState)) {
-        return QCBlockingNetworkResult::failure(NetworkError::InvalidRequest,
-                                                context.readState.failureMessage);
     }
 
     context.execution.code          = curl_easy_perform(handle);
@@ -297,22 +298,6 @@ QCBlockingNetworkResult executeBlockingRequest(const QCNetworkRequest &request,
 }
 
 } // namespace
-
-QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
-                                               HttpMethod method,
-                                               const QByteArray &body,
-                                               const QCBlockingRequestOptions &options)
-{
-    return performBlockingRequest(request, method, makeBlockingBytesBody(body), options);
-}
-
-QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
-                                               HttpMethod method,
-                                               QCBlockingRequestBody body,
-                                               const QCBlockingRequestOptions &options)
-{
-    return performBlockingRequest(request, method, std::move(body), QCCookieSnapshot(), options);
-}
 
 QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
                                                HttpMethod method,

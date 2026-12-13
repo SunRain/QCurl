@@ -14,6 +14,7 @@
 #include <QByteArray>
 
 #include <curl/curl.h>
+#include <memory>
 
 namespace QCurl {
 
@@ -21,14 +22,21 @@ class QCNetworkRequest;
 
 namespace Internal {
 
+struct CurlSlistDeleter
+{
+    void operator()(curl_slist *list) const noexcept { curl_slist_free_all(list); }
+};
+
+using CurlSlistPointer = std::unique_ptr<curl_slist, CurlSlistDeleter>;
+
 /// 保存一次阻塞请求配置期间必须保持存活的 libcurl 选项数据。
 struct RequestOptionStorage
 {
     std::optional<RequestPolicy> policy;
     QByteArray caInfo;
-    // easy handle 结束后由 Blocking 适配器分别释放；两个原生选项不能共用同一列表。
-    curl_slist *resolveList   = nullptr;
-    curl_slist *connectToList = nullptr;
+    // 两个原生选项各自拥有列表，存储活到同步执行结束。
+    CurlSlistPointer resolveList;
+    CurlSlistPointer connectToList;
     QString failureMessage;
     bool unsupportedCapability = false;
 };
@@ -62,13 +70,10 @@ template<typename T>
 [[nodiscard]] bool configureAuthOptions(CURL *handle,
                                         const RequestPolicy &policy,
                                         RequestOptionStorage *storage);
-[[nodiscard]] bool appendRequestHeaders(CURL *handle,
-                                        const QCNetworkRequest &request,
-                                        curl_slist **headers);
 [[nodiscard]] Q_DECL_HIDDEN bool appendRequestHeaders(CURL *handle,
                                                       const QCNetworkRequest &request,
                                                       curl_slist **headers,
-                                                      QString *error);
+                                                      QString &error);
 [[nodiscard]] QByteArray cookieHeaderValue(const QCCookieSnapshot &snapshot);
 [[nodiscard]] QCCookieDelta extractCookieDelta(const QCBlockingNetworkResult::HeaderList &headers);
 
