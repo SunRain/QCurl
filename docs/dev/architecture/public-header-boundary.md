@@ -20,7 +20,7 @@
 - RequestConfig 只承载现行配置族；严格的 resolve override 与隔离策略属于普通 Core，其他 DNS/DoH/connect-to/Happy Eyeballs/本地端口路径仍不作为默认公共能力导出。运行时 registry/lease、transfer record、handle accessor、日志脱敏 helper 留在非安装面；QCurlRuntimeState 这个公开枚举仍随 QCurlRuntime 交付，不能和私有 registry 混淆。
 - scheduler 实现和 admission core 不安装、不导出，用户配置、命令和通知只走 manager；行为细节链接[lane 正文](../../user/lane-scheduler.md)。
 - Body/Multipart helper 不承担 manager 发送；transfer job 不旁路 manager 管线。Middleware base 不泄漏具体策略状态，mock/capture/test hook 不回流 Core。
-- 磁盘缓存只接受有界 fixed-header v4，v3/未知格式按 miss 清理；QSaveFile 禁用 direct fallback，单文件原子提交。不得恢复无界 QDataStream 容器解析，缓存容器、锁与文件系统细节留在实现中。
+- 磁盘缓存只接受有界 fixed-header v5，v4 及更早版本或未知格式按 miss 清理；QSaveFile 禁用 direct fallback，单文件原子提交。不得恢复无界 QDataStream 容器解析，缓存容器、锁与文件系统细节留在实现中。
 - QCNetworkLoggerHandle 的共享控制块与最终删除留在库内，公开面不得恢复 owning smart pointer 或裸 owning logger 注入；reply 保留已捕获的 logger。使用方法见[配置](../../user/configuration.md)。
 
 ### QObject 借用的特殊边界

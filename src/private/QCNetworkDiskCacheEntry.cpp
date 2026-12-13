@@ -170,8 +170,9 @@ bool writeDiskCacheEntry(const QString &filePath, const QCNetworkDiskCacheEntry 
 
 bool isDiskCacheEntryFile(const QString &filePath)
 {
-    static const QRegularExpression name(QStringLiteral("^[0-9a-f]{64}-[0-9a-f]{64}\\.qce$"));
-    if (name.match(QFileInfo(filePath).fileName()).hasMatch()) {
+    static const QRegularExpression kEntryFileNamePattern(
+        QStringLiteral("^[0-9a-f]{64}-[0-9a-f]{64}\\.qce$"));
+    if (kEntryFileNamePattern.match(QFileInfo(filePath).fileName()).hasMatch()) {
         return true;
     }
     QFile file(filePath);

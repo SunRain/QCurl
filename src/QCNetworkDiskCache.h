@@ -19,13 +19,14 @@ class QCNetworkDiskCachePrivate;
  *
  * 将缓存数据持久化到磁盘，支持进程重启后恢复。
  * 成功命中会刷新条目的访问时间；达到容量上限时按 LRU 策略淘汰旧数据。实现线程安全。
+ * 若无法取得可写缓存位置则禁用磁盘缓存，直到设置可用目录。
  *
  * @par 缓存目录结构
  * @code
  * ~/.cache/QCurl/
  * └── <primary_hash>-<variant_hash>.qce
  * @endcode
- * 每个 `.qce` 文件使用有界 v4 二进制 envelope 同时保存元数据与响应体。固定头携带
+ * 每个 `.qce` 文件使用有界 v5 二进制 envelope 同时保存元数据与响应体。固定头携带
  * payload 长度和 SHA-256；字段在分配前执行长度与数量配额检查，并通过 QSaveFile 原子替换。
  * 单条响应体上限为 64 MiB，元数据上限为 1 MiB；超过配额的条目不会写入或读取。
  *
@@ -59,6 +60,8 @@ public:
     /**
      * @brief 设置缓存目录
      * @param path 缓存目录路径
+     * @note 空路径被拒绝并保留当前目录；非空目录创建失败时禁用磁盘缓存，
+     * 不扫描当前工作目录。失败通过警告报告。
      */
     void setCacheDirectory(const QString &path);
 
@@ -69,6 +72,7 @@ public:
     [[nodiscard]] QString cacheDirectory() const;
 
     // QCNetworkCache 接口实现
+    /// 条目不存在、无效或无法刷新 LRU 修改时间时返回未命中，不创建缺失文件。
     [[nodiscard]] QCNetworkCacheLookupResult lookup(const QCNetworkCacheRequestKey &key,
                                                     QCNetworkCacheReadMode mode) override;
     void insert(const QCNetworkCacheRequestKey &key,

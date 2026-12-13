@@ -33,6 +33,9 @@ public:
 
     [[nodiscard]] QFileInfoList entryFiles(const QString &pattern = QStringLiteral("*.qce")) const
     {
+        if (cacheDir.isEmpty()) {
+            return {};
+        }
         auto files = QDir(cacheDir).entryInfoList({pattern},
                                                   QDir::Files,
                                                   QDir::Time | QDir::Reversed);
@@ -41,23 +44,33 @@ public:
         return files;
     }
 
-    [[nodiscard]] bool ensureCacheDirectory() { return QDir().mkpath(cacheDir); }
+    [[nodiscard]] bool ensureCacheDirectory()
+    {
+        return !cacheDir.isEmpty() && QDir().mkpath(cacheDir);
+    }
 
     void discardObsoleteEntries()
     {
+        currentSize = 0;
         for (const QFileInfo &file : entryFiles()) {
-            (void)Internal::readDiskCacheEntry(file.filePath());
+            const auto entry = Internal::readDiskCacheEntry(file.filePath());
+            currentSize += entry ? entry->metadata.size() : accountedEntrySize(file);
         }
     }
 
+    [[nodiscard]] qint64 accountedEntrySize(const QFileInfo &fileInfo) const
+    {
+        const auto entry = Internal::readDiskCacheEntryMetadata(fileInfo.filePath());
+        // 无法删除的损坏文件仍占用容量；元数据不可读时保守计入整个文件。
+        return entry ? entry->metadata.size() : QFileInfo(fileInfo.filePath()).size();
+    }
+
     [[nodiscard]] std::optional<Internal::QCNetworkDiskCacheEntry> readEntry(
-        const QFileInfo &fileInfo, bool invalidateSizeOnCorruption = true) const
+        const QFileInfo &fileInfo) const
     {
         const auto entry = Internal::readDiskCacheEntry(fileInfo.filePath());
         if (!entry.has_value()) {
-            if (invalidateSizeOnCorruption) {
-                currentSize = -1;
-            }
+            currentSize = -1;
         }
         return entry;
     }
@@ -70,22 +83,18 @@ public:
 
         qint64 scannedSize = 0;
         for (const QFileInfo &file : entryFiles()) {
-            const auto entry = readEntry(file, false);
-            if (entry.has_value()) {
-                scannedSize += entry->body.size();
-            }
+            scannedSize += accountedEntrySize(file);
         }
         currentSize = scannedSize;
     }
 
-    [[nodiscard]] bool removeEntryFile(const QFileInfo &fileInfo)
+    [[nodiscard]] bool removeEntryFile(const QFileInfo &fileInfo, qint64 knownSize)
     {
-        const auto entry = Internal::readDiskCacheEntry(fileInfo.filePath());
         if (!Internal::removeDiskCacheFile(fileInfo.filePath())) {
             return false;
         }
-        if (currentSize >= 0 && entry) {
-            currentSize = qMax<qint64>(0, currentSize - entry->body.size());
+        if (currentSize >= 0) {
+            currentSize = qMax<qint64>(0, currentSize - knownSize);
         }
         return true;
     }
@@ -101,7 +110,7 @@ public:
             if (file.filePath() == excludedPath) {
                 continue;
             }
-            (void)removeEntryFile(file);
+            (void)removeEntryFile(file, accountedEntrySize(file));
             if (currentSize <= maxSize - additionalSize) {
                 return true;
             }
@@ -148,10 +157,16 @@ QCNetworkDiskCache::QCNetworkDiskCache(QObject *parent)
     : QCNetworkCache(parent)
     , d_ptr(new QCNetworkDiskCachePrivate)
 {
-    d_ptr->cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
-                      + QStringLiteral("/QCurl");
+    const QString location = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (location.isEmpty()) {
+        qWarning("QCNetworkDiskCache: no writable cache location; cache is disabled");
+        return;
+    }
+    d_ptr->cacheDir = QDir(location).filePath(QStringLiteral("QCurl"));
     if (!d_ptr->ensureCacheDirectory()) {
         qWarning() << "QCNetworkDiskCache: cannot create cache directory" << d_ptr->cacheDir;
+        d_ptr->cacheDir.clear();
+        return;
     }
     d_ptr->discardObsoleteEntries();
 }
@@ -161,10 +176,16 @@ QCNetworkDiskCache::~QCNetworkDiskCache() = default;
 void QCNetworkDiskCache::setCacheDirectory(const QString &path)
 {
     QMutexLocker locker(&d_ptr->mutex);
+    if (path.isEmpty()) {
+        qWarning("QCNetworkDiskCache: empty cache directory is not allowed");
+        return;
+    }
     d_ptr->cacheDir    = path;
     d_ptr->currentSize = -1;
     if (!d_ptr->ensureCacheDirectory()) {
         qWarning() << "QCNetworkDiskCache: cannot create cache directory" << d_ptr->cacheDir;
+        d_ptr->cacheDir.clear();
+        return;
     }
     d_ptr->discardObsoleteEntries();
 }
@@ -195,8 +216,10 @@ QCNetworkCacheLookupResult QCNetworkDiskCache::lookup(const QCNetworkCacheReques
     }
 
     QFile matchedFile(matchedPath);
-    if (matchedFile.open(QIODevice::ReadOnly)) {
-        matchedFile.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
+    if (!matchedFile.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)
+        || !matchedFile.setFileTime(QDateTime::currentDateTimeUtc(),
+                                    QFileDevice::FileModificationTime)) {
+        return {};
     }
 
     QCNetworkCacheLookupResult result;
@@ -230,8 +253,7 @@ void QCNetworkDiskCache::insert(const QCNetworkCacheRequestKey &key,
 
     const QString entryId = Internal::cacheEntryId(key, entry.varyHeaderNames);
     const QString path    = d_ptr->entryPath(entryId);
-    const auto previous   = Internal::readDiskCacheEntry(path);
-    const qint64 oldSize  = previous.has_value() ? previous->body.size() : 0;
+    const qint64 oldSize  = d_ptr->accountedEntrySize(QFileInfo(path));
     if (!d_ptr->evictIfNeeded(data.size() - oldSize, path)) {
         return;
     }
@@ -258,7 +280,7 @@ bool QCNetworkDiskCache::remove(const QCNetworkCacheRequestKey &key)
             || entry->variantDigest != Internal::cacheVariantDigest(key, entry->varyHeaderNames)) {
             continue;
         }
-        if (d_ptr->removeEntryFile(file)) {
+        if (d_ptr->removeEntryFile(file, entry->metadata.size())) {
             removed = true;
         } else {
             failed = true;
@@ -271,7 +293,7 @@ QCNetworkCacheClearResult QCNetworkDiskCache::clear()
 {
     QMutexLocker locker(&d_ptr->mutex);
     const QFileInfo directoryInfo(d_ptr->cacheDir);
-    if (directoryInfo.exists() && !directoryInfo.isDir()) {
+    if (d_ptr->cacheDir.isEmpty() || (directoryInfo.exists() && !directoryInfo.isDir())) {
         return QCNetworkCacheClearResult::failure(
             1,
             qMax<qint64>(0, d_ptr->currentSize),

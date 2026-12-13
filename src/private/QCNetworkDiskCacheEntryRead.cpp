@@ -11,16 +11,16 @@ namespace QCurl::Internal {
 namespace {
 
 using namespace DiskCacheEnvelope;
-constexpr qsizetype kChecksumOffset     = 20;
-constexpr qsizetype kChecksumSize       = 32;
-constexpr qsizetype kChecksumChunkBytes = 64 * 1024;
+constexpr qsizetype kChecksumOffset = 20;
+constexpr qsizetype kChecksumSize   = 32;
 
 class PayloadReader
 {
 public:
-    PayloadReader(QFile &file, quint64 payloadLength)
+    PayloadReader(QFile &file, quint64 payloadLength, QCryptographicHash *checksum)
         : m_file(file)
         , m_remaining(payloadLength)
+        , m_checksum(checksum)
     {}
 
     [[nodiscard]] std::optional<QByteArray> readBytes(quint64 length, quint64 maximumLength)
@@ -86,6 +86,9 @@ private:
             if (count <= 0) {
                 return std::nullopt;
             }
+            if (m_checksum) {
+                m_checksum->addData(QByteArrayView(bytes.constData() + read, count));
+            }
             read += count;
         }
         m_remaining -= length;
@@ -94,6 +97,7 @@ private:
 
     QFile &m_file;
     quint64 m_remaining;
+    QCryptographicHash *m_checksum;
     quint64 m_metadataBytesRead = 0;
 };
 
@@ -101,29 +105,7 @@ private:
 {
     return milliseconds == kNullDateTime
                ? QDateTime()
-               : QDateTime::fromMSecsSinceEpoch(milliseconds, QTimeZone(QByteArrayLiteral("UTC")));
-}
-
-[[nodiscard]] bool verifyChecksum(QFile &file,
-                                  quint64 payloadLength,
-                                  const QByteArray &expectedChecksum)
-{
-    if (!file.seek(kEnvelopeHeaderSize)) {
-        return false;
-    }
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    quint64 remaining = payloadLength;
-    QByteArray chunk(kChecksumChunkBytes, Qt::Uninitialized);
-    while (remaining > 0) {
-        const qint64 requested = qMin<quint64>(remaining, quint64(chunk.size()));
-        const qint64 count     = file.read(chunk.data(), requested);
-        if (count <= 0) {
-            return false;
-        }
-        hash.addData(QByteArrayView(chunk.constData(), count));
-        remaining -= quint64(count);
-    }
-    return hash.result() == expectedChecksum;
+               : QDateTime::fromMSecsSinceEpoch(milliseconds, QTimeZone::UTC);
 }
 
 struct ParsedHeaders
@@ -172,12 +154,14 @@ struct ParsedHeaders
     return parsed;
 }
 
-[[nodiscard]] std::optional<QCNetworkDiskCacheEntry> parsePayload(QFile &file, quint64 payloadLength)
+[[nodiscard]] std::optional<QCNetworkDiskCacheEntry> parsePayload(QFile &file,
+                                                                  quint64 payloadLength,
+                                                                  QCryptographicHash *checksum)
 {
     if (!file.seek(kEnvelopeHeaderSize)) {
         return std::nullopt;
     }
-    PayloadReader reader(file, payloadLength);
+    PayloadReader reader(file, payloadLength, checksum);
     QCNetworkDiskCacheEntry entry;
     const auto parsedHeaders = readIdentityAndHeaders(reader, entry);
     if (!parsedHeaders.has_value()) {
@@ -200,12 +184,14 @@ struct ParsedHeaders
         || quint64(*declaredSize) != *bodyLength) {
         return std::nullopt;
     }
-    const auto body = reader.readBody(*bodyLength);
-    if (!body.has_value() || reader.remaining() != 0) {
-        return std::nullopt;
+    if (checksum) {
+        const auto body = reader.readBody(*bodyLength);
+        if (!body.has_value() || reader.remaining() != 0) {
+            return std::nullopt;
+        }
+        entry.body = *body;
     }
 
-    entry.body = *body;
     entry.metadata.setUrl(QUrl::fromEncoded(parsedHeaders->encodedUrl));
     entry.metadata.setRawHeaders(parsedHeaders->rawHeaders);
     entry.metadata.setExpirationDate(deserializeDateTime(*expirationDate));
@@ -220,9 +206,8 @@ struct ParsedHeaders
     return entry;
 }
 
-} // namespace
-
-std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntry(const QString &filePath)
+[[nodiscard]] std::optional<QCNetworkDiskCacheEntry> readEntryFile(const QString &filePath,
+                                                                   bool includeBody)
 {
     if (!isDiskCacheEntryFile(filePath)) {
         return std::nullopt;
@@ -234,9 +219,11 @@ std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntry(const QString &filePat
 
     const qint64 fileSize   = file.size();
     const QByteArray header = file.read(kEnvelopeHeaderSize);
-    const auto reject       = [&file, &filePath]() -> std::optional<QCNetworkDiskCacheEntry> {
+    const auto reject = [&file, &filePath, includeBody]() -> std::optional<QCNetworkDiskCacheEntry> {
         file.close();
-        (void)removeDiskCacheFile(filePath);
+        if (includeBody) {
+            (void)removeDiskCacheFile(filePath);
+        }
         return std::nullopt;
     };
     if (fileSize < kEnvelopeHeaderSize || quint64(fileSize) > kEnvelopeHeaderSize + kMaxPayloadBytes
@@ -252,13 +239,25 @@ std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntry(const QString &filePat
     const QByteArray checksum   = header.mid(kChecksumOffset, kChecksumSize);
     if (magic != kEnvelopeMagic || version != kEnvelopeVersion || flags != kEnvelopeFlags
         || headerLength != kEnvelopeHeaderSize || payloadLength > kMaxPayloadBytes
-        || payloadLength != quint64(fileSize - kEnvelopeHeaderSize)
-        || !verifyChecksum(file, payloadLength, checksum)) {
+        || payloadLength != quint64(fileSize - kEnvelopeHeaderSize)) {
         return reject();
     }
 
-    const auto entry = parsePayload(file, payloadLength);
-    return entry.has_value() ? entry : reject();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const auto entry = parsePayload(file, payloadLength, includeBody ? &hash : nullptr);
+    return entry && (!includeBody || hash.result() == checksum) ? entry : reject();
+}
+
+} // namespace
+
+std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntry(const QString &filePath)
+{
+    return readEntryFile(filePath, true);
+}
+
+std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntryMetadata(const QString &filePath)
+{
+    return readEntryFile(filePath, false);
 }
 
 } // namespace QCurl::Internal

@@ -216,7 +216,12 @@ private Q_SLOTS:
     void testDiskCacheAtomicReplacementPreservesPreviousEntry();
     void testDiskCacheCleansLegacyAndCorruptEntries();
     void testDiskCacheMixedCorruptionKeepsExactSize();
+    void testDiskCacheCorruptRemovalKeepsAccounting_data();
+    void testDiskCacheCorruptRemovalKeepsAccounting();
     void testDiskCacheLookupRefreshesLruOrder();
+    void testDiskCacheRejectsEmptyDirectory();
+    void testDiskCacheLookupTimestamp_data();
+    void testDiskCacheLookupTimestamp();
     void testDiskCacheEnvelopeRejectsMalformedLengths();
     void testDiskCacheRejectsV4AndSeparatesDecoding();
     void testManagerUsesExplicitDiskCacheInjection();
@@ -1040,6 +1045,51 @@ void TestQCNetworkCache::testDiskCacheMixedCorruptionKeepsExactSize()
     QVERIFY(!QFileInfo::exists(corruptFile.fileName()));
 }
 
+void TestQCNetworkCache::testDiskCacheCorruptRemovalKeepsAccounting_data()
+{
+    QTest::addColumn<int>("operation");
+    QTest::newRow("startup") << 0;
+    QTest::newRow("lookup") << 1;
+    QTest::newRow("clear") << 2;
+}
+
+void TestQCNetworkCache::testDiskCacheCorruptRemovalKeepsAccounting()
+{
+    QFETCH(int, operation);
+    const auto dir = uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag()));
+    const auto key = requestKeyFor(QUrl("https://example.test/corrupt-removal"));
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    cache.insert(key, "body", metadataFor(key.normalizedUrl(), 60));
+    const auto entries = QDir(dir).entryList({QStringLiteral("*.qce")}, QDir::Files);
+    QCOMPARE(entries.size(), 1);
+    QFile file(QDir(dir).filePath(entries.constFirst()));
+    QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+    QVERIFY(file.seek(file.size() - 1));
+    QCOMPARE(file.write("X", 1), qint64(1));
+    file.close();
+    qputenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME", entries.constFirst().toUtf8());
+    const auto reset = qScopeGuard(
+        [] { qunsetenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME"); });
+
+    if (operation == 0) {
+        cache.setCacheDirectory(dir);
+    } else if (operation == 1) {
+        QVERIFY(!cache.lookup(key, QCNetworkCacheReadMode::FreshOnly).hit());
+    } else {
+        const auto result = cache.clear();
+        QCOMPARE(result.status(), QCNetworkCacheClearResult::Status::Failure);
+        QCOMPARE(result.failedCount(), qint64(1));
+        QCOMPARE(result.remainingBytes(), qint64(4));
+    }
+    QVERIFY(QFileInfo::exists(file.fileName()));
+    QCOMPARE(cache.cacheSize(), qint64(4));
+    qunsetenv("QCURL_TEST_DISK_CACHE_REMOVE_FAILURE_BASENAME");
+    QVERIFY(cache.clear().isSuccess());
+    QCOMPARE(cache.cacheSize(), qint64(0));
+    QVERIFY(!QFileInfo::exists(file.fileName()));
+}
+
 void TestQCNetworkCache::testDiskCacheLookupRefreshesLruOrder()
 {
     const QString cacheDir = uniqueCacheDir(m_tempDir, QStringLiteral("disk-lru-lookup"));
@@ -1093,6 +1143,69 @@ void TestQCNetworkCache::testDiskCacheLookupRefreshesLruOrder()
              QCNetworkCacheLookupStatus::Miss);
     QCOMPARE(cache.lookup(requestKeyFor(thirdUrl), QCNetworkCacheReadMode::FreshOnly).body(),
              QByteArrayLiteral("cccc"));
+}
+
+void TestQCNetworkCache::testDiskCacheRejectsEmptyDirectory()
+{
+    QCNetworkDiskCache cache;
+    const QString cacheDir = uniqueCacheDir(m_tempDir, QStringLiteral("non-empty-directory"));
+    cache.setCacheDirectory(cacheDir);
+    const QString previousDirectory = QDir::currentPath();
+    const auto restoreDirectory     = qScopeGuard([previousDirectory] {
+        if (!QDir::setCurrent(previousDirectory)) {
+            qFatal("无法恢复测试工作目录");
+        }
+    });
+    QVERIFY(QDir::setCurrent(m_tempDir.path()));
+    QFile unrelated(QStringLiteral("current-directory.qce"));
+    QVERIFY(unrelated.open(QIODevice::WriteOnly));
+    QCOMPARE(unrelated.write("QCCH-truncated"), qint64(14));
+    unrelated.close();
+
+    cache.setCacheDirectory(QString());
+    QVERIFY(QFileInfo::exists(unrelated.fileName()));
+    QCOMPARE(cache.cacheDirectory(), cacheDir);
+    QCOMPARE(cache.cacheSize(), qint64(0));
+    QVERIFY(cache.clear().isSuccess());
+    QVERIFY(QFileInfo::exists(unrelated.fileName()));
+}
+
+void TestQCNetworkCache::testDiskCacheLookupTimestamp_data()
+{
+    QTest::addColumn<bool>("writable");
+    QTest::newRow("refreshes-existing") << true;
+    QTest::newRow("rejects-unwritable") << false;
+}
+
+void TestQCNetworkCache::testDiskCacheLookupTimestamp()
+{
+    QFETCH(bool, writable);
+    const QString cacheDir = uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag()));
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(cacheDir);
+    const auto key = requestKeyFor(QUrl("https://example.test/timestamp"));
+    cache.insert(key, "body", metadataFor(key.normalizedUrl(), 60));
+    const auto entries = QDir(cacheDir).entryList({QStringLiteral("*.qce")}, QDir::Files);
+    QCOMPARE(entries.size(), 1);
+    const QString path = QDir(cacheDir).filePath(entries.constFirst());
+    const auto oldTime = QDateTime::fromString(QStringLiteral("2000-01-01T00:00:00Z"), Qt::ISODate);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+    QVERIFY(file.setFileTime(oldTime, QFileDevice::FileModificationTime));
+    file.close();
+    const auto permissions        = file.permissions();
+    const auto restorePermissions = qScopeGuard([path, permissions] {
+        if (!QFile::setPermissions(path, permissions)) {
+            qFatal("无法恢复测试文件权限");
+        }
+    });
+    if (!writable) {
+        QVERIFY(file.setPermissions(QFileDevice::ReadOwner));
+    }
+    const auto result = cache.lookup(key, QCNetworkCacheReadMode::FreshOnly);
+    QCOMPARE(result.hit(), writable);
+    QCOMPARE(QFileInfo(path).lastModified() > oldTime, writable);
+    QCOMPARE(cache.cacheSize(), qint64(4));
 }
 
 void TestQCNetworkCache::testDiskCacheEnvelopeRejectsMalformedLengths()

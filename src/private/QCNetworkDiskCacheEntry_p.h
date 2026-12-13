@@ -47,6 +47,10 @@ struct QCNetworkDiskCacheEntry
 
 [[nodiscard]] std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntry(const QString &filePath);
 
+/// 仅读取有界元数据用于计帐/驱逐；不校验或读取正文，不可用于缓存命中。
+[[nodiscard]] std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntryMetadata(
+    const QString &filePath);
+
 /// Removes one cache file while honoring deterministic test failure injection.
 [[nodiscard]] bool removeDiskCacheFile(const QString &filePath);
 
