@@ -7,6 +7,10 @@
 
 class ResolveTestServer;
 
+namespace QCurl {
+class QCCurlHandleManager;
+}
+
 class TestQCCurlMultiDomains final : public QObject
 {
     Q_OBJECT
@@ -23,6 +27,9 @@ private Q_SLOTS:
     void idleDomainsAreBoundedAndAgeWithoutAdmission();
     void requiredResourceFailureDoesNotSend_data();
     void requiredResourceFailureDoesNotSend();
+    void genericTransferClearsPrivate_data();
+    void genericTransferClearsPrivate();
+    void transferHandleCanBeTakenRepeatedly();
     void optionalNativeDiagnostics_data();
     void optionalNativeDiagnostics();
     void retryPinsDomainUntilTerminalState_data();
@@ -36,6 +43,9 @@ private Q_SLOTS:
 private:
     Q_DISABLE_COPY_MOVE(TestQCCurlMultiDomains)
 
+    static void configureGenericTransferHandle(QCurl::QCCurlHandleManager &handle,
+                                               const QByteArray &url,
+                                               QByteArray &body);
     static QCurl::QCNetworkRequest requestFor(const ResolveTestServer &server,
                                               const QString &address);
     static QCurl::QCNetworkAccessManager::ShareHandleConfig sharing(bool cookies, bool ssl);

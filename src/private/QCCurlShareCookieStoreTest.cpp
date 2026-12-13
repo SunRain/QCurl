@@ -5,6 +5,11 @@
 
 namespace QCurl::Internal {
 
+bool QCCurlShareCookieStoreTestAccess::isNonCallable(const QCCurlShareCookieStore &store) noexcept
+{
+    return store.m_state->m_phase == QCCurlShareCookieStore::State::Phase::NonCallable;
+}
+
 ShareCookieSnapshot QCCurlShareCookieStoreTestAccess::snapshot(const QCCurlShareCookieStore &store,
                                                                const QCNetworkAccessManager *manager)
 {

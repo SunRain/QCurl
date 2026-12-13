@@ -8,6 +8,7 @@
 
 #include "QCCurlHandleManager.h"
 #include "QCNetworkReply.h"
+#include "private/QCCurlMultiManagerQuarantine_p.h"
 #include "private/QCCurlPersistentTransferBridge_p.h"
 #include "private/QCNetworkReplyTransferState_p.h"
 
@@ -88,7 +89,9 @@ public:
         CURL *handle, curl_infotype type, char *data, size_t size, void *userdata);
 
 private:
+    friend class QCCurlMultiManager;
     [[nodiscard]] bool bindPrerequisiteCallback(QString *errorMessage);
+    QCCurlMultiQuarantineTransfer m_quarantine;
     std::optional<QCCurlHandleManager> m_handle;
     std::shared_ptr<QCCurlMultiDomain> m_domain;
     quintptr m_token = 0;

@@ -24,6 +24,29 @@ public:
     /// 仅在 owner thread 创建和销毁独立 engine，避免复用已经关闭的线程单例。
     [[nodiscard]] static QCCurlMultiManager *createManager() { return new QCCurlMultiManager; }
     static void destroyManager(QCCurlMultiManager *manager) { delete manager; }
+    [[nodiscard]] static bool domainReaperIsActive(const QCCurlMultiManager *manager)
+    {
+        return manager->m_domainReaper && manager->m_domainReaper->isActive();
+    }
+    [[nodiscard]] static bool hasRuntimeLease(const QCCurlMultiManager *manager)
+    {
+        return manager->m_runtimeLease.isValid();
+    }
+    [[nodiscard]] static std::weak_ptr<QCCurlMultiDomain> baseDomain(
+        const QCCurlMultiManager *manager)
+    {
+        return manager->m_baseDomain;
+    }
+    /// 调用前已封闭 engine；这里只验证隔离提交本身的分配与所有权边界。
+    static void retainPoisonedGraph(QCCurlMultiManager *manager)
+    {
+        manager->retainPoisonedObjectGraph();
+    }
+    static void quarantineUnregisteredTransfer(QCCurlMultiManager *manager,
+                                               QSharedPointer<QCCurlMultiTransferRecord> &&record)
+    {
+        manager->quarantineUnregisteredTransferLocked(std::move(record));
+    }
     /// 检查 domain 创建的可选诊断参数；成功对象仍在 owner thread 正常关闭。
     [[nodiscard]] static bool createAndRetireDomain(QCCurlMultiManager *manager, QString *error)
     {

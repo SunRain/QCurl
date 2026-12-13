@@ -8,6 +8,7 @@
 #include "QCNetworkRequest.h"
 #include "private/QCCurlMultiDomain_p.h"
 #include "private/QCCurlMultiManagerTestAccess_p.h"
+#include "private/QCCurlMultiTransferRecord_p.h"
 #include "private/QCNetworkReplyCallbacks_p.h"
 #include "qcurl_resolve_test_server.h"
 
@@ -63,6 +64,109 @@ void TestQCCurlMultiDomains::optionalNativeDiagnostics()
     QCOMPARE(result, (scenario == 0 || scenario == 3) && fault.isEmpty());
 }
 
+void TestQCCurlMultiDomains::genericTransferClearsPrivate_data()
+{
+    QTest::addColumn<bool>("cancel");
+    QTest::addColumn<bool>("earlyExit");
+    QTest::newRow("completed") << false << false;
+    QTest::newRow("removed") << true << false;
+    QTest::newRow("registered-early-exit") << true << true;
+}
+
+void TestQCCurlMultiDomains::configureGenericTransferHandle(QCCurlHandleManager &handle,
+                                                            const QByteArray &url,
+                                                            QByteArray &body)
+{
+    QCOMPARE(curl_easy_setopt(handle.handle(), CURLOPT_URL, url.constData()), CURLE_OK);
+    QCOMPARE(curl_easy_setopt(
+                 handle.handle(),
+                 CURLOPT_WRITEFUNCTION,
+                 +[](char *bytes, size_t size, size_t count, void *userdata) {
+                     const auto length = size * count;
+                     static_cast<QByteArray *>(userdata)->append(bytes, qsizetype(length));
+                     return length;
+                 }),
+             CURLE_OK);
+    QCOMPARE(curl_easy_setopt(handle.handle(), CURLOPT_WRITEDATA, &body), CURLE_OK);
+}
+
+void TestQCCurlMultiDomains::genericTransferClearsPrivate()
+{
+    QFETCH(bool, cancel);
+    QFETCH(bool, earlyExit);
+    ResolveTestServer server(QByteArrayLiteral("generic"));
+    QVERIFY(server.start(QStringLiteral("127.0.0.1")));
+    server.setHoldResponses(cancel);
+    const QByteArray url = QByteArrayLiteral("http://127.0.0.1:")
+                           + QByteArray::number(server.serverPort()) + '/';
+    QByteArray body;
+    QCCurlHandleManager handle;
+    configureGenericTransferHandle(handle, url, body);
+    QVERIFY(!QTest::currentTestFailed());
+    auto *engine           = QCCurlMultiManager::instance();
+    const int activeBefore = engine->activeRepliesCountForTest();
+    std::optional<QCCurlHandleManager> completed;
+    CURLcode result                         = CURLE_FAILED_INIT;
+    QCCurlMultiManager::TransferToken token = 0;
+    QString error;
+    int completionCount = 0;
+    // 反例失败后仍在借用对象存活时兜底；退出清理的断言在此守卫析构前执行。
+    const auto fallback = qScopeGuard([&] { engine->removeTransfer(token); });
+    [&] {
+        // 先解除 completion 和写入回调的借用，再允许观察变量离开作用域。
+        const auto cleanup = qScopeGuard([&] { engine->removeTransfer(token); });
+        QVERIFY2(engine->addTransfer(
+                     std::move(handle),
+                     [&](QCCurlHandleManager &&returned, CURLcode code, long) {
+                         ++completionCount;
+                         completed.emplace(std::move(returned));
+                         result = code;
+                     },
+                     &token,
+                     &error),
+                 qPrintable(error));
+        QCOMPARE(engine->activeRepliesCountForTest(), activeBefore + 1);
+        QVERIFY(!completed.has_value());
+        if (earlyExit) {
+            return; // 已注册但尚未推进事件，确定性模拟 QTRY 提前返回。
+        }
+        if (cancel) {
+            QTRY_COMPARE_WITH_TIMEOUT(server.requests().size(), 1, 2000);
+            engine->removeTransfer(token);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(completed.has_value(), 2000);
+    }();
+    QCOMPARE(engine->activeRepliesCountForTest(), activeBefore);
+    QVERIFY(completed.has_value());
+    QCOMPARE(completionCount, 1);
+    QCOMPARE(result, cancel ? CURLE_ABORTED_BY_CALLBACK : CURLE_OK);
+    void *privateData = nullptr;
+    QCOMPARE(curl_easy_getinfo(completed->handle(), CURLINFO_PRIVATE, &privateData), CURLE_OK);
+    QCOMPARE(privateData, nullptr);
+    server.releaseResponses();
+    QCoreApplication::processEvents();
+    QCOMPARE(engine->activeRepliesCountForTest(), activeBefore);
+    QCOMPARE(completionCount, 1);
+    QCOMPARE(body, cancel ? QByteArray{} : QByteArrayLiteral("generic"));
+}
+
+void TestQCCurlMultiDomains::transferHandleCanBeTakenRepeatedly()
+{
+    QCCurlHandleManager handle;
+    CURL *original = handle.handle();
+    QVERIFY(original);
+    QCCurlMultiTransferRecord record(std::move(handle));
+    auto first = record.takeHandle();
+    QCOMPARE(first.handle(), original);
+    QCOMPARE(record.handle(), nullptr);
+    auto second = record.takeHandle();
+    auto third  = record.takeHandle();
+    QVERIFY(!second.isValid());
+    QVERIFY(!third.isValid());
+    QCCurlMultiTransferRecord empty(QCCurlHandleManager{nullptr});
+    QVERIFY(!empty.takeHandle().isValid());
+    QVERIFY(!empty.takeHandle().isValid());
+}
 
 QCNetworkRequest TestQCCurlMultiDomains::requestFor(const ResolveTestServer &server,
                                                     const QString &address)

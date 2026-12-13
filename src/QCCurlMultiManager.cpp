@@ -1,6 +1,7 @@
 #include "QCCurlMultiManager.h"
 
 #include "private/QCCurlMultiDomain_p.h"
+#include "private/QCCurlMultiManagerQuarantine_p.h"
 #include "private/QCCurlMultiTransferRecord_p.h"
 #include "private/QCCurlShareCookieStore_p.h"
 
@@ -34,6 +35,7 @@ QCCurlMultiManager *QCCurlMultiManager::instance()
 
 QCCurlMultiManager::QCCurlMultiManager(QObject *parent)
     : QObject(parent)
+    , m_quarantineGraph(std::make_unique<QCCurlMultiQuarantineGraph>())
     , m_runtimeLease(Internal::acquireRuntimeLease())
     , m_shareCookieStore(QSharedPointer<Internal::QCCurlShareCookieStore>::create(thread()))
 {
@@ -54,22 +56,23 @@ QCCurlMultiManager::QCCurlMultiManager(QObject *parent)
         qCritical().noquote() << "QCCurlMultiManager:" << m_initializationError;
         return;
     }
-    m_domainReaper = new QTimer(this);
-    m_domainReaper->setInterval(1000);
-    connect(m_domainReaper, &QTimer::timeout, this, &QCCurlMultiManager::reclaimIdleDomains);
-    m_domainReaper->start();
-
     m_runtimeParticipant = Internal::registerRuntimeShutdownParticipant(this, [this]() {
         shutdown(false);
     });
     if (m_runtimeParticipant == 0) {
         m_initializationError = QStringLiteral("QCurlRuntime 已停止 admission");
         retireDomain(m_baseDomain.get());
-        m_baseDomain.reset();
-        m_runtimeLease.reset();
+        if (!m_isPoisoned.load(std::memory_order_relaxed)) {
+            m_baseDomain.reset();
+            m_runtimeLease.reset();
+        }
         return;
     }
 
+    m_domainReaper = new QTimer(this);
+    m_domainReaper->setInterval(1000);
+    connect(m_domainReaper, &QTimer::timeout, this, &QCCurlMultiManager::reclaimIdleDomains);
+    m_domainReaper->start();
     m_isReady = true;
     qDebug() << "QCCurlMultiManager: Initialization complete";
 }
@@ -96,12 +99,19 @@ void QCCurlMultiManager::shutdown(bool retainPoisonedGraph)
         return;
     }
 
-    qDebug() << "QCCurlMultiManager: Destroying instance";
     m_isReady = false;
-
     if (m_domainReaper) {
         m_domainReaper->stop();
     }
+    // poison 已停用事件；析构只提交预留对象图，不能为日志或域快照再分配。
+    if (m_isPoisoned.load(std::memory_order_relaxed)) {
+        if (retainPoisonedGraph) {
+            retainPoisonedObjectGraph();
+        }
+        unregisterRuntimeParticipant();
+        return;
+    }
+    qDebug() << "QCCurlMultiManager: Destroying instance";
     for (const auto &domain : allDomains()) {
         stopDomainEvents(domain.get());
         if (!m_isPoisoned.load(std::memory_order_relaxed)) {
@@ -116,7 +126,7 @@ void QCCurlMultiManager::shutdown(bool retainPoisonedGraph)
         if (retainPoisonedGraph) {
             retainPoisonedObjectGraph();
         }
-        releaseRuntimeParticipation();
+        unregisterRuntimeParticipant();
         return;
     }
 

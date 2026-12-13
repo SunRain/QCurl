@@ -23,6 +23,8 @@ struct ShareCookieSnapshot
 class Q_DECL_HIDDEN QCCurlShareCookieStoreTestAccess final
 {
 public:
+    /// 只读隔离状态，不触发原生入口或初始化。
+    [[nodiscard]] static bool isNonCallable(const QCCurlShareCookieStore &store) noexcept;
     [[nodiscard]] static ShareCookieSnapshot snapshot(
         const QCCurlShareCookieStore &store, const QCNetworkAccessManager *manager = nullptr);
     [[nodiscard]] static bool hasBinding(const QCCurlShareCookieStore &store, CURL *easy);

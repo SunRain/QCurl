@@ -249,7 +249,12 @@ ShareCallResult QCCurlShareCookieStore::State::shutdownScopes()
 void QCCurlShareCookieStore::State::makeNonCallable() noexcept
 {
     if (m_phase != Phase::NonCallable) {
-        static_cast<void>(failOwnership("multi-poisoned"));
+        // 隔离提交不能拼接诊断字符串；字面量共享静态存储，不申请堆内存。
+        m_ownershipFailure.state     = ShareCallState::NonCallable;
+        m_ownershipFailure.operation = QStringLiteral("multi-poisoned");
+        m_ownershipFailure.message   = QStringLiteral(
+            "share/Cookie ownership 无法证明（multi-poisoned）");
+        m_phase = Phase::NonCallable;
     }
 }
 

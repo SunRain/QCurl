@@ -42,6 +42,7 @@ class QCNetworkConnectionPoolConfig; // 前向声明
 class QCCurlMultiTransferRecord;
 struct QCNetworkReplyTransferState;
 struct QCCurlMultiDomain;
+struct QCCurlMultiQuarantineGraph;
 class QCNetworkRequest;
 class QCCurlMultiManagerTestAccess;
 struct SocketInfo;
@@ -352,6 +353,8 @@ private:
     // 成员变量
     // ==================
 
+    // 必须先于原生资源创建，确保析构期隔离不再申请存储。
+    std::unique_ptr<QCCurlMultiQuarantineGraph> m_quarantineGraph;
     Internal::RuntimeLease m_runtimeLease; ///< 覆盖 multi/share/callback 对象图的 runtime lease。
     quint64 m_runtimeParticipant = 0;      ///< 仅在 owner thread 注册和注销的 teardown token。
     Domain m_baseDomain;                   ///< 无覆盖 Isolated/native transfer 的固定域。

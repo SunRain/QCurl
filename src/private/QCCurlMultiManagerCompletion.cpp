@@ -10,7 +10,6 @@
 #include <QMetaObject>
 #include <QMutexLocker>
 
-#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -47,17 +46,21 @@ namespace {
     return curl_multi_remove_handle(multiHandle, easyHandle);
 }
 
-void logFinishedTransfer(CURL *easy,
-                         quintptr token,
-                         CURLcode result,
-                         long responseCode,
-                         QCNetworkDiagnosticQueryPolicy policy)
+void logFinishedTransfer(const QCCurlMultiTransferRecord &record, CURLcode result, long responseCode)
 {
+    // 读取活动 record 持有的不可变请求配置，不跨线程解引用 observer 获取策略。
+    const auto &state = record.transferState();
+    const auto policy = state
+                                && state->configuration.plan()
+                                           .normalized.request.diagnosticQueryPolicy()
+                                       == QCNetworkDiagnosticQueryPolicy::RedactedUrl
+                            ? QCNetworkDiagnosticQueryPolicy::RedactedUrl
+                            : QCNetworkDiagnosticQueryPolicy::Redacted;
     char *redirectUrl = nullptr;
-    curl_easy_getinfo(easy, CURLINFO_REDIRECT_URL, &redirectUrl);
+    curl_easy_getinfo(record.handle(), CURLINFO_REDIRECT_URL, &redirectUrl);
     qDebug() << "QCCurlMultiManager::checkMultiInfo: Request finished"
-             << "Transfer token:" << token << "CURLcode:" << result << "HTTP code:" << responseCode
-             << "Redirect:"
+             << "Transfer token:" << record.token() << "CURLcode:" << result
+             << "HTTP code:" << responseCode << "Redirect:"
              << (redirectUrl
                      ? QCNetworkLogRedaction::redactUrl(QUrl(QString::fromUtf8(redirectUrl)), policy)
                      : QStringLiteral("none"));
@@ -107,15 +110,7 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::takeFini
     long responseCode                  = 0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &responseCode);
 
-    // 读取活动 record 持有的不可变请求配置，不跨线程解引用 observer 获取策略。
-    const auto &state = record->transferState();
-    const auto policy = state
-                                && state->configuration.plan()
-                                           .normalized.request.diagnosticQueryPolicy()
-                                       == QCNetworkDiagnosticQueryPolicy::RedactedUrl
-                            ? QCNetworkDiagnosticQueryPolicy::RedactedUrl
-                            : QCNetworkDiagnosticQueryPolicy::Redacted;
-    logFinishedTransfer(easy, record->token(), message->data.result, responseCode, policy);
+    logFinishedTransfer(*record, message->data.result, responseCode);
 
     auto transfer = detachTransferRecordLocked(record,
                                                message->data.result,
@@ -133,10 +128,8 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::detachTr
     if (!record) {
         return std::nullopt;
     }
-    auto transferIt = std::find_if(m_activeTransfers.begin(),
-                                   m_activeTransfers.end(),
-                                   [record](const auto &entry) { return entry.data() == record; });
-    if (transferIt == m_activeTransfers.end()) {
+    auto transferIt = m_activeTransfers.find(record->handle());
+    if (transferIt == m_activeTransfers.end() || transferIt.value().data() != record) {
         return std::nullopt;
     }
 

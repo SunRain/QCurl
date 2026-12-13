@@ -41,8 +41,8 @@ QString globalInitDiagnostic(CURLcode code)
 RuntimeRegistry &RuntimeRegistry::instance()
 {
     // registry 故意存活到进程结束，避免跨翻译单元静态析构早于 thread_local manager。
-    static auto *state = new RuntimeRegistry;
-    return *state;
+    static auto *s_state = new RuntimeRegistry;
+    return *s_state;
 }
 
 RuntimeLease RuntimeRegistry::acquireLease()

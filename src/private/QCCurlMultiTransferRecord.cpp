@@ -54,7 +54,12 @@ CURL *QCCurlMultiTransferRecord::handle() const noexcept
 
 QCCurlHandleManager QCCurlMultiTransferRecord::takeHandle() noexcept
 {
-    return std::move(m_handle.value());
+    if (!m_handle) {
+        return QCCurlHandleManager(nullptr);
+    }
+    auto handle = std::move(*m_handle);
+    m_handle.reset();
+    return handle;
 }
 
 void QCCurlMultiTransferRecord::setToken(quintptr token) noexcept
@@ -237,7 +242,7 @@ bool QCCurlMultiTransferRecord::bindCallbacks(QString *errorMessage)
 
 bool QCCurlMultiTransferRecord::unbindCallbacks(QString *errorMessage)
 {
-    if (!handle() || !m_transferState) {
+    if (!handle()) {
         return true;
     }
 
@@ -252,6 +257,12 @@ bool QCCurlMultiTransferRecord::unbindCallbacks(QString *errorMessage)
         }
         return code == CURLE_OK;
     };
+    if (!setOption(QCURL_CURL_OPTION(CURLOPT_PRIVATE), nullptr)) {
+        return false;
+    }
+    if (!m_transferState) {
+        return true;
+    }
     return setOption(QCURL_CURL_OPTION(CURLOPT_VERBOSE), Internal::CurlOptions::kDisabled)
            && setOption(QCURL_CURL_OPTION(CURLOPT_NOPROGRESS), Internal::CurlOptions::kEnabled)
            && setOption(QCURL_CURL_OPTION(CURLOPT_WRITEFUNCTION),
@@ -277,8 +288,7 @@ bool QCCurlMultiTransferRecord::unbindCallbacks(QString *errorMessage)
            && setOption(QCURL_CURL_OPTION(CURLOPT_SEEKDATA), nullptr)
            && setOption(QCURL_CURL_OPTION(CURLOPT_XFERINFODATA), nullptr)
            && setOption(QCURL_CURL_OPTION(CURLOPT_READDATA), nullptr)
-           && setOption(QCURL_CURL_OPTION(CURLOPT_DEBUGDATA), nullptr)
-           && setOption(QCURL_CURL_OPTION(CURLOPT_PRIVATE), nullptr);
+           && setOption(QCURL_CURL_OPTION(CURLOPT_DEBUGDATA), nullptr);
 }
 
 size_t QCCurlMultiTransferRecord::writeCallback(char *ptr, size_t size, size_t nmemb, void *userdata)
