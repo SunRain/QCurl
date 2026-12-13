@@ -20,6 +20,7 @@ namespace QCurl::Internal {
 [[nodiscard]] bool requestHasAuthenticationContext(const QCNetworkRequest &request,
                                                    bool managerUsesCookies);
 
+/// 构造实际请求策略的缓存键；cookie engine 启用时 Cookie 维度始终未知，不能由 raw 头覆盖。
 [[nodiscard]] QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
                                                             HttpMethod method,
                                                             bool managerUsesCookies);

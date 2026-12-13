@@ -16,6 +16,10 @@
 - Request 与 scheduler equality 改为 hidden friend。
 - 最低依赖保持 Qt 6.10.3、libcurl 8.14.1、CMake 3.16、GCC 11 / C++17；Core 不增加 `Qt6::CorePrivate`。
 
+### 行为与边界
+
+- 缓存 key 尊重空 raw header 覆盖，元数据同名头替换去重。
+
 ### 验收与保留边界
 
 - 本轮开发验收覆盖构建、严格行为回归、public-api 快慢路径、要求 HTTP/3 的一致性门禁和独立 installed consumer；本条目不记录未经核实的 PASS。

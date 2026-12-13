@@ -2,11 +2,10 @@
 #include "QCNetworkSslConfig.h"
 #include "private/QCHttpDate_p.h"
 #include "private/QCNetworkCacheIntegration_p.h"
+#include "private/QCNetworkCachePolicyHelpers_p.h"
 #include "private/QCNetworkRequestPolicy_p.h"
 
-#include <QHash>
 #include <QSet>
-#include <QTimeZone>
 
 #include <limits>
 #include <optional>
@@ -17,7 +16,8 @@ namespace {
 [[nodiscard]] bool requestCacheControlContains(const QCNetworkRequest &request,
                                                QByteArrayView wantedDirective)
 {
-    const QByteArray cacheControl = request.rawHeader(QCurl::httpheaders::kCacheControl);
+    const QByteArray cacheControl = request.rawHeader(
+        QCurl::httpheaders::kCacheControl);
     for (const QByteArray &part : cacheControl.split(',')) {
         if (QByteArrayView(part.trimmed()).compare(wantedDirective, Qt::CaseInsensitive) == 0) {
             return true;
@@ -29,7 +29,18 @@ namespace {
 [[nodiscard]] bool requestHasHeader(const QCNetworkRequest &request, QByteArrayView wantedName)
 {
     for (const QByteArray &name : request.rawHeaderList()) {
-        if (QByteArrayView(name).compare(wantedName, Qt::CaseInsensitive) == 0
+        if (QByteArrayView(name.trimmed()).compare(wantedName, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool requestHasNonEmptyHeader(const QCNetworkRequest &request,
+                                            QByteArrayView wantedName)
+{
+    for (const QByteArray &name : request.rawHeaderList()) {
+        if (QByteArrayView(name.trimmed()).compare(wantedName, Qt::CaseInsensitive) == 0
             && !request.rawHeader(name).isEmpty()) {
             return true;
         }
@@ -55,119 +66,6 @@ namespace {
     return value;
 }
 
-[[nodiscard]] bool isCacheSensitiveHeader(QByteArrayView name)
-{
-    return name.compare(QByteArrayView(QCurl::httpheaders::kSetCookie.toLower()),
-                        Qt::CaseInsensitive)
-               == 0
-           || name.compare(QByteArrayView("set-cookie2"), Qt::CaseInsensitive) == 0
-           || name.compare(QByteArrayView(QCurl::httpheaders::kAuthorization.toLower()),
-                           Qt::CaseInsensitive)
-                  == 0
-           || name.compare(QByteArrayView(QCurl::httpheaders::kProxyAuthorization.toLower()),
-                           Qt::CaseInsensitive)
-                  == 0;
-}
-
-class ResponseHeaderIndex
-{
-public:
-    explicit ResponseHeaderIndex(const QList<RawHeaderPair> &headers)
-        : m_headers(headers)
-    {
-        for (qsizetype i = 0; i < headers.size(); ++i) {
-            const QByteArray name = headers.at(i).first.trimmed().toLower();
-            if (!name.isEmpty()) {
-                m_positions[name].append(i);
-            }
-        }
-    }
-
-    [[nodiscard]] const QList<RawHeaderPair> &rawHeaders() const { return m_headers; }
-
-    [[nodiscard]] QList<QByteArray> values(QByteArrayView wantedName) const
-    {
-        QList<QByteArray> result;
-        const auto positions = m_positions.value(wantedName.toByteArray().toLower());
-        for (const qsizetype position : positions) {
-            result.append(m_headers.at(position).second.trimmed());
-        }
-        return result;
-    }
-
-    [[nodiscard]] QByteArray joined(QByteArrayView wantedName) const
-    {
-        return values(wantedName).join(QByteArrayLiteral(","));
-    }
-
-private:
-    const QList<RawHeaderPair> &m_headers;
-    QHash<QByteArray, QList<qsizetype>> m_positions;
-};
-
-[[nodiscard]] bool parseDeltaSeconds(const QByteArray &text, qint64 *result)
-{
-    const QByteArray value = text.trimmed();
-    if (value.isEmpty()) {
-        return false;
-    }
-    for (const char c : value) {
-        if (c < '0' || c > '9') {
-            return false;
-        }
-    }
-    bool ok                 = false;
-    const qulonglong parsed = value.toULongLong(&ok);
-    if (!ok || parsed > static_cast<qulonglong>(std::numeric_limits<qint64>::max())) {
-        return false;
-    }
-    *result = static_cast<qint64>(parsed);
-    return true;
-}
-
-[[nodiscard]] qint64 saturatedAdd(qint64 left, qint64 right)
-{
-    if (right > 0 && left > std::numeric_limits<qint64>::max() - right) {
-        return std::numeric_limits<qint64>::max();
-    }
-    return left + right;
-}
-
-[[nodiscard]] QDateTime saturatedDateAddSecs(const QDateTime &base, qint64 seconds)
-{
-    if (!base.isValid() || seconds <= 0) {
-        return base;
-    }
-    const QDateTime maxDate(QDate(9999, 12, 31),
-                            QTime(23, 59, 59),
-                            QTimeZone(QByteArrayLiteral("UTC")));
-    const qint64 available = base.secsTo(maxDate);
-    return available <= 0 || seconds >= available ? maxDate : base.addSecs(seconds);
-}
-
-[[nodiscard]] QStringList responseCacheControlDirectives(const ResponseHeaderIndex &headers)
-{
-    return QString::fromLatin1(
-               headers.joined(QByteArrayView(QCurl::httpheaders::kCacheControl.toLower())))
-        .split(QLatin1Char(','), Qt::SkipEmptyParts);
-}
-
-[[nodiscard]] std::optional<qint64> responseMaxAge(const ResponseHeaderIndex &headers)
-{
-    constexpr QLatin1StringView prefix{"max-age="};
-    for (const QString &directive : responseCacheControlDirectives(headers)) {
-        const QString trimmed = directive.trimmed();
-        if (!trimmed.startsWith(prefix, Qt::CaseInsensitive)) {
-            continue;
-        }
-        qint64 value = 0;
-        return parseDeltaSeconds(trimmed.mid(prefix.size()).toLatin1(), &value)
-                   ? std::optional<qint64>(value)
-                   : std::nullopt;
-    }
-    return std::nullopt;
-}
-
 [[nodiscard]] bool responseRequiresRevalidation(const ResponseHeaderIndex &headers)
 {
     for (const QString &directive : responseCacheControlDirectives(headers)) {
@@ -175,9 +73,7 @@ private:
             return true;
         }
     }
-    return headers.joined(QByteArrayView(QCurl::httpheaders::kPragma.toLower()))
-        .toLower()
-        .contains(QByteArrayLiteral("no-cache"));
+    return headers.joined(QByteArrayView("pragma")).toLower().contains(QByteArrayLiteral("no-cache"));
 }
 
 [[nodiscard]] qint64 correctedInitialAgeSeconds(const ResponseHeaderIndex &headers,
@@ -215,7 +111,11 @@ private:
     if (responseRequiresRevalidation(headers)) {
         return responseTime;
     }
-    if (const auto maxAge = responseMaxAge(headers); maxAge.has_value()) {
+    std::optional<qint64> maxAge;
+    if (!parseMaxAge(responseCacheControlDirectives(headers), maxAge)) {
+        return responseTime;
+    }
+    if (maxAge.has_value()) {
         return correctedInitialAge >= maxAge.value()
                    ? responseTime
                    : saturatedDateAddSecs(responseTime, maxAge.value() - correctedInitialAge);
@@ -265,22 +165,6 @@ private:
     return metadata;
 }
 
-[[nodiscard]] QByteArray configuredAcceptEncoding(const QCNetworkRequest &request)
-{
-    if (!request.autoDecompressionEnabled()) {
-        return {};
-    }
-
-    QStringList encodings;
-    for (const QString &encoding : request.acceptedEncodings()) {
-        const QString trimmed = encoding.trimmed();
-        if (!trimmed.isEmpty()) {
-            encodings.append(trimmed);
-        }
-    }
-    return encodings.join(QLatin1Char(',')).toUtf8();
-}
-
 } // namespace
 
 bool requestRequiresCacheRevalidation(const QCNetworkRequest &request)
@@ -305,8 +189,8 @@ bool requestHasAuthenticationContext(const QCNetworkRequest &request, bool manag
     const QCNetworkSslConfig ssl = request.sslConfig();
     return managerUsesCookies || request.httpAuth().has_value()
            || !request.url().userInfo().isEmpty()
-           || requestHasHeader(request, QByteArrayView(QCurl::httpheaders::kAuthorization.toLower()))
-           || requestHasHeader(request, QByteArrayView(QCurl::httpheaders::kCookie.toLower()))
+           || requestHasNonEmptyHeader(request, QByteArrayView("authorization"))
+           || requestHasNonEmptyHeader(request, QByteArrayView("cookie"))
            || !ssl.clientCertPath().isEmpty() || !ssl.clientKeyPath().isEmpty();
 }
 
@@ -324,21 +208,22 @@ QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
     }
     // 编译器的 raw 字段覆盖判定包含显式空值。
     if (policy.policy && policy.policy->headers.referer) {
-        key.setRequestHeader(QCurl::httpheaders::kReferer, *policy.policy->headers.referer);
+        key.setRequestHeader(QCurl::httpheaders::kReferer,
+                             *policy.policy->headers.referer);
     } else if (policy.policy && policy.policy->redirect.autoReferer
-               && !key.requestHeaders().contains(QCurl::httpheaders::kReferer.toLower())) {
+               && !requestHasHeader(request, QByteArrayView("referer"))) {
         key.markRequestHeaderUnavailable(QCurl::httpheaders::kReferer);
     }
-    if (!requestHasHeader(request, QByteArrayView(QCurl::httpheaders::kAcceptEncoding.toLower()))) {
-        const QByteArray acceptEncoding = configuredAcceptEncoding(request);
-        if (!acceptEncoding.isEmpty()) {
-            key.setRequestHeader(QCurl::httpheaders::kAcceptEncoding, acceptEncoding);
-        } else if (request.autoDecompressionEnabled()) {
+    if (policy.policy && policy.policy->headers.acceptEncoding.has_value()) {
+        const auto &acceptEncoding = *policy.policy->headers.acceptEncoding;
+        if (acceptEncoding.isEmpty()) {
             key.markRequestHeaderUnavailable(QCurl::httpheaders::kAcceptEncoding);
+        } else {
+            key.setRequestHeader(QCurl::httpheaders::kAcceptEncoding, acceptEncoding);
         }
     }
-    if (managerUsesCookies
-        && !requestHasHeader(request, QByteArrayView(QCurl::httpheaders::kCookie.toLower()))) {
+    // cookie engine 仍会发送 jar 中的值，显式 raw Cookie（包括空值）不能代表完整出站值。
+    if (managerUsesCookies) {
         key.markRequestHeaderUnavailable(QCurl::httpheaders::kCookie);
     }
     key.setCachePartitionKey(request.cachePartitionKey());
@@ -384,22 +269,19 @@ bool responseHeadersAreCacheable(const QList<RawHeaderPair> &rawResponseHeaders)
 
 bool cacheMetadataHasValidator(const QCNetworkCacheMetadata &metadata)
 {
-    return !metadataHeader(metadata, QByteArrayView(QCurl::httpheaders::kETag.toLower())).isEmpty()
-           || !metadataHeader(metadata, QByteArrayView(QCurl::httpheaders::kLastModified.toLower()))
-                   .isEmpty();
+    return !metadataHeader(metadata, QByteArrayView("etag")).isEmpty()
+           || !metadataHeader(metadata, QByteArrayView("last-modified")).isEmpty();
 }
 
 QCNetworkRequest requestWithCacheValidators(const QCNetworkRequest &request,
                                             const QCNetworkCacheMetadata &metadata)
 {
     QCNetworkRequest conditioned = request;
-    const QByteArray etag = metadataHeader(metadata,
-                                           QByteArrayView(QCurl::httpheaders::kETag.toLower()));
+    const QByteArray etag        = metadataHeader(metadata, QByteArrayView("etag"));
     if (!etag.isEmpty()) {
         conditioned.setRawHeader(QCurl::httpheaders::kIfNoneMatch, etag);
     }
-    const QByteArray lastModified
-        = metadataHeader(metadata, QByteArrayView(QCurl::httpheaders::kLastModified.toLower()));
+    const QByteArray lastModified = metadataHeader(metadata, QByteArrayView("last-modified"));
     if (!lastModified.isEmpty()) {
         conditioned.setRawHeader(QCurl::httpheaders::kIfModifiedSince, lastModified);
     }

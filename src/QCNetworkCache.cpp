@@ -1,16 +1,13 @@
 #include "QCNetworkCache.h"
 
-#include "QCNetworkHttpHeaders.h"
 #include "QCNetworkTypes.h"
 #include "private/QCHttpDate_p.h"
+#include "private/QCNetworkCachePolicyHelpers_p.h"
 
-#include <QHash>
 #include <QSharedData>
 #include <QStringList>
-#include <QTimeZone>
 
 #include <algorithm>
-#include <limits>
 #include <utility>
 
 namespace QCurl {
@@ -23,57 +20,7 @@ QCNetworkCache::~QCNetworkCache() = default;
 
 namespace {
 
-constexpr QLatin1StringView kMaxAgeDirectivePrefix{"max-age="};
-
-class RawHeaderIndex
-{
-public:
-    explicit RawHeaderIndex(const QList<RawHeaderPair> &headers)
-    {
-        for (qsizetype i = 0; i < headers.size(); ++i) {
-            const QByteArray name = headers.at(i).first.trimmed().toLower();
-            if (!name.isEmpty()) {
-                m_positions[name].append(i);
-            }
-        }
-    }
-
-    [[nodiscard]] QList<QByteArray> values(const QList<RawHeaderPair> &headers,
-                                           QByteArrayView wantedName) const
-    {
-        QList<QByteArray> result;
-        const auto positions = m_positions.value(wantedName.toByteArray().toLower());
-        for (const qsizetype position : positions) {
-            result.append(headers.at(position).second.trimmed());
-        }
-        return result;
-    }
-
-    [[nodiscard]] bool contains(QByteArrayView wantedName) const
-    {
-        return m_positions.contains(wantedName.toByteArray().toLower());
-    }
-
-private:
-    QHash<QByteArray, QList<qsizetype>> m_positions;
-};
-
-[[nodiscard]] QByteArray joinedListField(const QList<RawHeaderPair> &headers,
-                                         const RawHeaderIndex &index,
-                                         QByteArrayView name)
-{
-    return index.values(headers, name).join(QByteArrayLiteral(","));
-}
-
-[[nodiscard]] QStringList cacheControlDirectives(const QList<RawHeaderPair> &headers,
-                                                 const RawHeaderIndex &index)
-{
-    return QString::fromLatin1(
-               joinedListField(headers,
-                               index,
-                               QByteArrayView(QCurl::httpheaders::kCacheControl.toLower())))
-        .split(QLatin1Char(','), Qt::SkipEmptyParts);
-}
+using Internal::ResponseHeaderIndex;
 
 [[nodiscard]] bool containsDirective(const QStringList &directives, QLatin1StringView name)
 {
@@ -82,71 +29,10 @@ private:
     });
 }
 
-[[nodiscard]] bool isSensitiveResponseHeader(QByteArrayView name)
-{
-    return name.compare(QByteArrayView(QCurl::httpheaders::kSetCookie.toLower()),
-                        Qt::CaseInsensitive)
-               == 0
-           || name.compare(QByteArrayView("set-cookie2"), Qt::CaseInsensitive) == 0
-           || name.compare(QByteArrayView(QCurl::httpheaders::kAuthorization.toLower()),
-                           Qt::CaseInsensitive)
-                  == 0
-           || name.compare(QByteArrayView(QCurl::httpheaders::kProxyAuthorization.toLower()),
-                           Qt::CaseInsensitive)
-                  == 0;
-}
-
-[[nodiscard]] bool parseDeltaSeconds(const QByteArray &text, qint64 *result)
-{
-    const QByteArray value = text.trimmed();
-    if (value.isEmpty()) {
-        return false;
-    }
-    for (const char c : value) {
-        if (c < '0' || c > '9') {
-            return false;
-        }
-    }
-    bool ok                 = false;
-    const qulonglong parsed = value.toULongLong(&ok);
-    if (!ok || parsed > static_cast<qulonglong>(std::numeric_limits<qint64>::max())) {
-        return false;
-    }
-    *result = static_cast<qint64>(parsed);
-    return true;
-}
-
-[[nodiscard]] qint64 saturatedAdd(qint64 left, qint64 right)
-{
-    if (right > 0 && left > std::numeric_limits<qint64>::max() - right) {
-        return std::numeric_limits<qint64>::max();
-    }
-    if (right < 0 && left < std::numeric_limits<qint64>::min() - right) {
-        return std::numeric_limits<qint64>::min();
-    }
-    return left + right;
-}
-
-[[nodiscard]] QDateTime saturatedDateAddSecs(const QDateTime &base, qint64 seconds)
-{
-    if (!base.isValid() || seconds <= 0) {
-        return base;
-    }
-    const QDateTime maxDate(QDate(9999, 12, 31),
-                            QTime(23, 59, 59),
-                            QTimeZone(QByteArrayLiteral("UTC")));
-    const qint64 available = base.secsTo(maxDate);
-    if (available <= 0 || seconds >= available) {
-        return maxDate;
-    }
-    return base.addSecs(seconds);
-}
-
-[[nodiscard]] bool hasValidSingleValueFields(const QList<RawHeaderPair> &headers,
-                                             const RawHeaderIndex &index)
+[[nodiscard]] bool hasValidSingleValueFields(const ResponseHeaderIndex &index)
 {
     const auto validateDate = [&](QByteArrayView name) {
-        const auto values = index.values(headers, name);
+        const auto values = index.values(name);
         if (values.isEmpty()) {
             return true;
         }
@@ -156,7 +42,7 @@ private:
         return Internal::parseHttpDate(values.constFirst()).isValid();
     };
     const auto validateAge = [&]() {
-        const auto values = index.values(headers, QByteArrayView("age"));
+        const auto values = index.values(QByteArrayView("age"));
         if (values.isEmpty()) {
             return true;
         }
@@ -164,7 +50,7 @@ private:
             return false;
         }
         qint64 ignored = 0;
-        return parseDeltaSeconds(values.constFirst(), &ignored);
+        return Internal::parseDeltaSeconds(values.constFirst(), &ignored);
     };
     return validateDate(QByteArrayView("date")) && validateDate(QByteArrayView("expires"))
            && validateAge();
@@ -173,7 +59,7 @@ private:
 [[nodiscard]] bool hasUnsafeResponseHeaders(const QList<RawHeaderPair> &headers)
 {
     return std::any_of(headers.cbegin(), headers.cend(), [](const RawHeaderPair &header) {
-        return isSensitiveResponseHeader(QByteArrayView(header.first));
+        return Internal::isCacheSensitiveHeader(QByteArrayView(header.first.trimmed()));
     });
 }
 
@@ -196,6 +82,31 @@ public:
     int statusCode                    = 200;
     QList<QByteArray> varyHeaderNames;
     bool rawHeadersCacheSafe = true;
+
+    void replaceHeader(const QByteArray &name, const QByteArray &value)
+    {
+        const QByteArray trimmedName = name.trimmed();
+        if (trimmedName.isEmpty()) {
+            return;
+        }
+        const QByteArray normalizedValue = value.trimmed();
+        headers.insert(trimmedName.toLower(), normalizedValue);
+        bool replaced = false;
+        for (auto it = rawHeaders.begin(); it != rawHeaders.end();) {
+            if (it->first.compare(trimmedName, Qt::CaseInsensitive) != 0) {
+                ++it;
+            } else if (replaced) {
+                it = rawHeaders.erase(it);
+            } else {
+                *it      = qMakePair(trimmedName, normalizedValue);
+                replaced = true;
+                ++it;
+            }
+        }
+        if (!replaced) {
+            rawHeaders.append(qMakePair(trimmedName, normalizedValue));
+        }
+    }
 };
 
 QCNetworkCacheMetadata::QCNetworkCacheMetadata()
@@ -234,20 +145,14 @@ void QCNetworkCacheMetadata::setHeaders(const QMap<QByteArray, QByteArray> &head
     d->headers.clear();
     d->rawHeaders.clear();
     for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
-        setHeader(it.key(), it.value());
+        d->replaceHeader(it.key(), it.value());
     }
     d->rawHeadersCacheSafe = QCNetworkCache::isCacheable(d->rawHeaders);
 }
 
 void QCNetworkCacheMetadata::setHeader(const QByteArray &name, const QByteArray &value)
 {
-    const QByteArray normalizedName = name.trimmed().toLower();
-    if (normalizedName.isEmpty()) {
-        return;
-    }
-    const QByteArray normalizedValue = value.trimmed();
-    d->headers.insert(normalizedName, normalizedValue);
-    d->rawHeaders.append(qMakePair(name.trimmed(), normalizedValue));
+    d->replaceHeader(name, value);
     d->rawHeadersCacheSafe = QCNetworkCache::isCacheable(d->rawHeaders);
 }
 
@@ -339,7 +244,7 @@ qint64 QCNetworkCacheMetadata::currentAgeSeconds() const noexcept
                                                    d->responseTime.secsTo(
                                                        QDateTime::currentDateTimeUtc()))
                                     : 0;
-    return saturatedAdd(d->correctedInitialAgeSeconds, residentTime);
+    return Internal::saturatedAdd(d->correctedInitialAgeSeconds, residentTime);
 }
 
 qint64 QCNetworkCacheMetadata::size() const
@@ -389,30 +294,20 @@ bool QCNetworkCacheMetadata::isValid() const
 QDateTime QCNetworkCache::parseExpirationDate(const QList<RawHeaderPair> &headers)
 {
     const QDateTime now = QDateTime::currentDateTimeUtc();
-    const RawHeaderIndex index(headers);
-    const QStringList directives = cacheControlDirectives(headers, index);
+    const ResponseHeaderIndex index(headers);
+    const QStringList directives = Internal::responseCacheControlDirectives(index);
     if (containsDirective(directives, QLatin1StringView("no-cache"))) {
         return now;
     }
-    bool maxAgeSeen = false;
-    qint64 maxAge   = 0;
-    for (const QString &directive : directives) {
-        const QString trimmed = directive.trimmed();
-        if (trimmed.startsWith(kMaxAgeDirectivePrefix, Qt::CaseInsensitive)) {
-            qint64 value = 0;
-            if (!parseDeltaSeconds(trimmed.mid(kMaxAgeDirectivePrefix.size()).toLatin1(), &value)
-                || (maxAgeSeen && value != maxAge)) {
-                return now;
-            }
-            maxAgeSeen = true;
-            maxAge     = value;
-        }
+    std::optional<qint64> maxAge;
+    if (!Internal::parseMaxAge(directives, maxAge)) {
+        return now;
     }
-    if (maxAgeSeen) {
-        return saturatedDateAddSecs(now, maxAge);
+    if (maxAge.has_value()) {
+        return Internal::saturatedDateAddSecs(now, *maxAge);
     }
 
-    const auto expiresValues = index.values(headers, QByteArrayView("expires"));
+    const auto expiresValues = index.values(QByteArrayView("expires"));
     if (expiresValues.size() == 1) {
         const QDateTime expiresDate = Internal::parseHttpDate(expiresValues.constFirst());
         if (expiresDate.isValid()) {
@@ -422,9 +317,7 @@ QDateTime QCNetworkCache::parseExpirationDate(const QList<RawHeaderPair> &header
         return now;
     }
 
-    if (joinedListField(headers, index, QByteArrayView(QCurl::httpheaders::kPragma.toLower()))
-            .toLower()
-            .contains("no-cache")) {
+    if (index.joined("pragma").toLower().contains("no-cache")) {
         return now;
     }
 
@@ -434,29 +327,16 @@ QDateTime QCNetworkCache::parseExpirationDate(const QList<RawHeaderPair> &header
 
 bool QCNetworkCache::isCacheable(const QList<RawHeaderPair> &headers)
 {
-    const RawHeaderIndex index(headers);
-    if (hasUnsafeResponseHeaders(headers) || !hasValidSingleValueFields(headers, index)) {
+    const ResponseHeaderIndex index(headers);
+    if (hasUnsafeResponseHeaders(headers) || !hasValidSingleValueFields(index)) {
         return false;
     }
 
-    bool maxAgeSeen              = false;
-    qint64 maxAge                = 0;
-    const QStringList directives = cacheControlDirectives(headers, index);
-    for (const QString &directive : directives) {
-        const QString trimmed = directive.trimmed();
-        if (trimmed.compare(QLatin1StringView("no-store"), Qt::CaseInsensitive) == 0) {
-            return false;
-        }
-        if (!trimmed.startsWith(kMaxAgeDirectivePrefix, Qt::CaseInsensitive)) {
-            continue;
-        }
-        qint64 value = 0;
-        if (!parseDeltaSeconds(trimmed.mid(kMaxAgeDirectivePrefix.size()).toLatin1(), &value)
-            || (maxAgeSeen && value != maxAge)) {
-            return false;
-        }
-        maxAgeSeen = true;
-        maxAge     = value;
+    const QStringList directives = Internal::responseCacheControlDirectives(index);
+    std::optional<qint64> maxAge;
+    if (containsDirective(directives, QLatin1StringView("no-store"))
+        || !Internal::parseMaxAge(directives, maxAge)) {
+        return false;
     }
 
     const QList<QByteArray> varyNames = varyHeaderNames(headers);
@@ -466,8 +346,8 @@ bool QCNetworkCache::isCacheable(const QList<RawHeaderPair> &headers)
 QList<QByteArray> QCNetworkCache::varyHeaderNames(const QList<RawHeaderPair> &headers)
 {
     QList<QByteArray> names;
-    const RawHeaderIndex index(headers);
-    const QByteArray vary = joinedListField(headers, index, QByteArrayView("vary"));
+    const ResponseHeaderIndex index(headers);
+    const QByteArray vary = index.joined("vary");
     for (const QByteArray &part : vary.split(',')) {
         const QByteArray normalized = part.trimmed().toLower();
         if (!normalized.isEmpty() && !names.contains(normalized)) {

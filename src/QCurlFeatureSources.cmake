@@ -90,6 +90,7 @@ set(QCURL_FEATURE_SOURCES
     private/QCNetworkDiskCacheEntry.cpp
     private/QCNetworkDiskCacheEntryRead.cpp
     private/QCNetworkCacheIntegration.cpp
+    private/QCNetworkCachePolicyHelpers.cpp
     private/QCNetworkReplyCache.cpp
     private/QCNetworkReplyCacheResponse.cpp
     private/QCNetworkReplyCacheStore.cpp

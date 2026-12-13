@@ -106,6 +106,11 @@ public:
 
     int requestCount() const { return m_requests.size(); }
 
+    QList<QByteArray> lastCookieLines() const
+    {
+        return m_requests.isEmpty() ? QList<QByteArray>() : m_requests.constLast().cookieLines;
+    }
+
     void setHeadMismatchNoStore(bool noStore) { m_headMismatchNoStore = noStore; }
 
 private:
@@ -114,6 +119,7 @@ private:
         QByteArray method;
         QByteArray path;
         QMap<QByteArray, QByteArray> headers;
+        QList<QByteArray> cookieLines;
     };
 
     static QByteArray routeOf(QByteArray target)
@@ -158,6 +164,13 @@ private:
             const QByteArray name  = line.left(separator).trimmed().toLower();
             const QByteArray value = line.mid(separator + 1).trimmed();
             request.headers.insert(name, value);
+            if (name == QByteArrayLiteral("cookie")) {
+                QByteArray rawLine = lines.at(i);
+                if (rawLine.endsWith('\r')) {
+                    rawLine.chop(1);
+                }
+                request.cookieLines.append(rawLine);
+            }
             if (name == QByteArrayLiteral("content-length")) {
                 bool ok             = false;
                 const qint64 parsed = value.toLongLong(&ok);
@@ -195,6 +208,16 @@ private:
     static QByteArray httpDateSecsAgo(qint64 seconds)
     {
         return QDateTime::currentDateTimeUtc().addSecs(-seconds).toString(Qt::RFC2822Date).toLatin1();
+    }
+
+    static QByteArray cookieBody(const Request &request)
+    {
+        QList<QByteArray> values;
+        for (const QByteArray &line : request.cookieLines) {
+            values.append(line.mid(line.indexOf(':') + 1).trimmed());
+        }
+        // 保留全部 Cookie 行，不能让后发 raw 头掩盖 cookie engine 已发送的值。
+        return QByteArrayLiteral("cookie:") + values.join('\n');
     }
 
     void sendResponse(QTcpSocket *socket, const Request &request)
@@ -255,7 +278,7 @@ private:
             body = QByteArrayLiteral("encoding:") + request.headers.value("accept-encoding");
             vary = QByteArrayLiteral("Accept-Encoding");
         } else if (route == QByteArrayLiteral("/vary-cookie")) {
-            body = QByteArrayLiteral("cookie:") + request.headers.value("cookie");
+            body = cookieBody(request);
             vary = QByteArrayLiteral("Cookie");
         } else if (route == QByteArrayLiteral("/auth")) {
             body = QByteArrayLiteral("auth:") + request.headers.value("authorization");
@@ -508,7 +531,10 @@ private Q_SLOTS:
     void testDuplicateDateAgePreventsStorage();               // 冲突单值字段拒绝存储
     void testVaryUsesConfiguredReferer();                     // Vary 使用实际 CURLOPT_REFERER
     void testVaryUsesConfiguredAcceptEncoding();              // Vary 使用 CURLOPT_ACCEPT_ENCODING
+    void testEmptyRawHeaderOverridesConfiguredVary_data();
+    void testEmptyRawHeaderOverridesConfiguredVary();
     void testUnknownAutoAcceptEncodingVaryIsNotStored();      // 无法重现的 Vary 维度 fail closed
+    void testCookieEngineVaryIsNotStored_data();
     void testCookieEngineVaryIsNotStored();                   // cookie engine 维度 fail closed
     void testAutoRefererVaryIsNotStored();                    // redirect 自动 Referer fail closed
     void testRevalidationPreservesOrderedRawHeaders();        // 304 合并保留重复项与顺序
@@ -1932,6 +1958,52 @@ void TestQCNetworkCacheIntegration::testVaryUsesConfiguredAcceptEncoding()
     secondReply->deleteLater();
 }
 
+void TestQCNetworkCacheIntegration::testEmptyRawHeaderOverridesConfiguredVary_data()
+{
+    QTest::addColumn<QByteArray>("name");
+    QTest::addColumn<QString>("route");
+    QTest::addColumn<QByteArray>("prefix");
+    QTest::addColumn<QByteArray>("replacement");
+    QTest::newRow("accept-encoding")
+        << QByteArray("Accept-Encoding") << QStringLiteral("/vary-encoding")
+        << QByteArray("encoding:") << QByteArray("gzip");
+    QTest::newRow("cookie") << QByteArray("Cookie") << QStringLiteral("/vary-cookie")
+                            << QByteArray("cookie:") << QByteArray("session=explicit");
+}
+
+void TestQCNetworkCacheIntegration::testEmptyRawHeaderOverridesConfiguredVary()
+{
+    QFETCH(QByteArray, name);
+    QFETCH(QString, route);
+    QFETCH(QByteArray, prefix);
+    QFETCH(QByteArray, replacement);
+    CacheContractServer server;
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    const QUrl url = server.url(route);
+    QCNetworkRequest request(url);
+    request.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    request.setCachePartitionKey("raw-empty-header");
+    request.setAutoDecompressionEnabled(true);
+    request.setAcceptedEncodings({QStringLiteral("gzip")});
+    request.setRawHeader(name, QByteArray());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        auto *reply = m_manager->get(request);
+        QVERIFY(waitForFinished(reply));
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(reply->readAll().value(), prefix);
+        QCOMPARE(server.requestCount(), 1);
+        reply->deleteLater();
+    }
+    request.setRawHeader(name, replacement);
+    auto *variant = m_manager->get(request);
+    QVERIFY(waitForFinished(variant));
+    QCOMPARE(variant->error(), NetworkError::NoError);
+    QCOMPARE(variant->readAll().value(), prefix + replacement);
+    QCOMPARE(server.requestCount(), 2);
+    variant->deleteLater();
+}
+
 void TestQCNetworkCacheIntegration::testUnknownAutoAcceptEncodingVaryIsNotStored()
 {
     CacheContractServer server;
@@ -1956,8 +2028,28 @@ void TestQCNetworkCacheIntegration::testUnknownAutoAcceptEncodingVaryIsNotStored
     cacheReply->deleteLater();
 }
 
+void TestQCNetworkCacheIntegration::testCookieEngineVaryIsNotStored_data()
+{
+    QTest::addColumn<bool>("hasRawCookie");
+    QTest::addColumn<QByteArray>("rawCookie");
+    QTest::addColumn<QList<QByteArray>>("expectedLines");
+    QTest::addColumn<QByteArray>("expectedBody");
+    const QList<QByteArray> engineLines{"Cookie: session=engine-value"};
+    const QByteArray engineBody("cookie:session=engine-value");
+    QTest::newRow("jar-only") << false << QByteArray() << engineLines << engineBody;
+    QTest::newRow("empty-raw-with-jar") << true << QByteArray() << engineLines << engineBody;
+    QTest::newRow("nonempty-raw-with-jar")
+        << true << QByteArray("session=explicit")
+        << QList<QByteArray>{"Cookie: session=engine-value", "Cookie: session=explicit"}
+        << QByteArray("cookie:session=engine-value\nsession=explicit");
+}
+
 void TestQCNetworkCacheIntegration::testCookieEngineVaryIsNotStored()
 {
+    QFETCH(bool, hasRawCookie);
+    QFETCH(QByteArray, rawCookie);
+    QFETCH(QList<QByteArray>, expectedLines);
+    QFETCH(QByteArray, expectedBody);
     CacheContractServer server;
     QVERIFY(server.start());
     m_manager->setCache(m_cache);
@@ -1972,18 +2064,28 @@ void TestQCNetworkCacheIntegration::testCookieEngineVaryIsNotStored()
 
     QCNetworkRequest networkRequest(url);
     networkRequest.setCachePartitionKey(QByteArrayLiteral("cookie-session"));
-    auto *networkReply = m_manager->get(networkRequest);
-    QVERIFY(waitForFinished(networkReply));
-    QCOMPARE(networkReply->readAll().value(), QByteArrayLiteral("cookie:session=engine-value"));
-    QCOMPARE(server.requestCount(), 1);
-    networkReply->deleteLater();
+    networkRequest.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    if (hasRawCookie) {
+        networkRequest.setRawHeader("Cookie", rawCookie);
+    }
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        auto *networkReply = m_manager->get(networkRequest);
+        QVERIFY(waitForFinished(networkReply));
+        QCOMPARE(networkReply->error(), NetworkError::NoError);
+        QCOMPARE(server.requestCount(), attempt + 1);
+        qInfo() << "完整出站 Cookie 行：" << server.lastCookieLines();
+        QCOMPARE(server.lastCookieLines(), expectedLines);
+        QCOMPARE(networkReply->readAll().value(), expectedBody);
+        networkReply->deleteLater();
+        QCOMPARE(m_cache->cacheSize(), qint64(0));
+    }
 
     QCNetworkRequest cacheOnly(networkRequest);
     cacheOnly.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
     auto *cacheReply = m_manager->get(cacheOnly);
     QVERIFY(waitForFinished(cacheReply));
     QCOMPARE(cacheReply->error(), NetworkError::InvalidRequest);
-    QCOMPARE(server.requestCount(), 1);
+    QCOMPARE(server.requestCount(), 2);
     cacheReply->deleteLater();
 }
 

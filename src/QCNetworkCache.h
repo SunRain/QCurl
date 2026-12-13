@@ -45,7 +45,9 @@ public:
     void setUrl(const QUrl &url);
 
     [[nodiscard]] QMap<QByteArray, QByteArray> headers() const;
+    /// 批量替换全部响应头；忽略字段名大小写，同名项只保留最后一个值。
     void setHeaders(const QMap<QByteArray, QByteArray> &headers);
+    /// 替换并去重同名原始响应头；其它字段的重复项及相对顺序不变。
     void setHeader(const QByteArray &name, const QByteArray &value);
 
     /// 返回用于重建缓存响应的有序原始响应头,保留重复项与字段名大小写。

@@ -85,6 +85,12 @@ Logger、Cache 和相关 middleware 的构造/析构定义移到库内，QObject
 
 `QCNetworkReply` 的 protected `event(QEvent *)` 在库内转发，独立 PIMPL 不依赖 `Qt6::CorePrivate`。消费者不需要包含私有实现头，也不应通过 QObject 私有数据布局访问 reply 状态。
 
+## 9. Retry-After、Cookie 与响应边界
+
+### 其余可见修复
+
+- 缓存身份尊重空 raw header 的覆盖意图；重复设置同名缓存元数据头会替换去重。
+
 ## 11. 验收与发布边界
 
 本轮开发整改要求构建、相关严格行为回归、public-api 快慢路径、一致性门禁及独立 installed consumer；实际结果由主验收提供。本迁移文档不把目标变化写成测试通过或已发布。

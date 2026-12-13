@@ -172,6 +172,12 @@ private Q_SLOTS:
 
     void testStructuredRequestKeyNormalizesIdentity();
     void testRequestCachePartitionKeyUsesValueSemantics();
+    void testCacheRequestKeyUsesEffectiveHeaders_data();
+    void testCacheRequestKeyUsesEffectiveHeaders();
+    void testMetadataHeaderReplacement_data();
+    void testMetadataHeaderReplacement();
+    void testDuplicateMaxAgeParsing_data();
+    void testDuplicateMaxAgeParsing();
 
     // ========== 内存缓存测试 ==========
     void testMemoryCacheInsertAndRetrieve();
@@ -225,6 +231,7 @@ private Q_SLOTS:
     void testRawCacheControlCombinesMixedCaseLines();
     void testRawVaryCombinesMixedCaseLines();
     void testRawSetCookieIsNeverCacheableOrFresh();
+    void testRawSetCookieIsNeverCacheableOrFresh_data();
     void testStandardHttpDateWithGmtZoneIsCacheable();
     void testConflictingOrInvalidDateAgeIsNotCacheable();
     void testAgeInt64MaxUsesSaturatedFreshnessArithmetic();
@@ -247,6 +254,115 @@ void TestQCNetworkCache::initTestCase()
 }
 
 void TestQCNetworkCache::cleanupTestCase() {}
+
+void TestQCNetworkCache::testCacheRequestKeyUsesEffectiveHeaders_data()
+{
+    QTest::addColumn<QByteArray>("name");
+    QTest::addColumn<QByteArray>("value");
+    QTest::addColumn<bool>("usesCookies");
+    QTest::addColumn<bool>("authenticated");
+    QTest::addColumn<bool>("available");
+    QTest::newRow("empty-encoding")
+        << QByteArray("Accept-Encoding") << QByteArray() << false << false << true;
+    QTest::newRow("raw-encoding") << QByteArray("aCcEpT-eNcOdInG") << QByteArray("br") << false
+                                  << false << true;
+    QTest::newRow("empty-cookie-engine")
+        << QByteArray("Cookie") << QByteArray() << true << true << false;
+    QTest::newRow("nonempty-cookie-engine")
+        << QByteArray("Cookie") << QByteArray("session=value") << true << true << false;
+    QTest::newRow("empty-cookie") << QByteArray("Cookie") << QByteArray() << false << false << true;
+    QTest::newRow("cookie") << QByteArray("Cookie") << QByteArray("session=value") << false << true
+                            << true;
+    QTest::newRow("empty-authorization")
+        << QByteArray("Authorization") << QByteArray() << false << false << true;
+}
+
+void TestQCNetworkCache::testCacheRequestKeyUsesEffectiveHeaders()
+{
+    QFETCH(QByteArray, name);
+    QFETCH(QByteArray, value);
+    QFETCH(bool, usesCookies);
+    QFETCH(bool, authenticated);
+    QFETCH(bool, available);
+    QCNetworkRequest request(QUrl("https://example.test/effective-headers"));
+    request.setAutoDecompressionEnabled(true);
+    request.setAcceptedEncodings({QStringLiteral("gzip")});
+    request.setRawHeader(name, value);
+    const auto key = Internal::buildCacheRequestKey(request, HttpMethod::Get, usesCookies);
+    QCOMPARE(key.isRequestHeaderAvailable(name), available);
+    QCOMPARE(key.requestHeader(name), available ? value : QByteArray());
+    QCOMPARE(key.hasAuthenticationContext(), authenticated);
+    if (name.compare("Accept-Encoding", Qt::CaseInsensitive) == 0) {
+        QVERIFY(!key.responseBodyDecodingEnabled());
+    }
+}
+
+void TestQCNetworkCache::testMetadataHeaderReplacement_data()
+{
+    QTest::addColumn<bool>("batch");
+    QTest::newRow("single-replaces-duplicates") << false;
+    QTest::newRow("batch-normalizes-duplicates") << true;
+}
+
+void TestQCNetworkCache::testMetadataHeaderReplacement()
+{
+    QFETCH(bool, batch);
+    QCNetworkCacheMetadata metadata;
+    metadata.setRawHeaders({{"Cache-Control", "max-age=10"},
+                            {"cAcHe-CoNtRoL", "no-store"},
+                            {"X-Keep", "one"},
+                            {"X-Keep", "two"}});
+    QVERIFY(!metadata.isValid());
+    if (batch) {
+        metadata.setHeaders({{"Cache-Control", "no-store"}, {"cache-control", "max-age=60"}});
+    } else {
+        metadata.setHeader(" CACHE-CONTROL ", " max-age=60 ");
+    }
+    QVERIFY(metadata.isValid());
+    QCOMPARE(metadata.headers().value("cache-control"), QByteArray("max-age=60"));
+    const auto raw = metadata.rawHeaders();
+    QCOMPARE(std::count_if(raw.cbegin(),
+                           raw.cend(),
+                           [](const RawHeaderPair &header) {
+                               return header.first.compare("Cache-Control", Qt::CaseInsensitive)
+                                      == 0;
+                           }),
+             1);
+    QCOMPARE(raw.size(), batch ? 1 : 3);
+}
+
+void TestQCNetworkCache::testDuplicateMaxAgeParsing_data()
+{
+    QTest::addColumn<QByteArray>("secondValue");
+    QTest::addColumn<bool>("valid");
+    QTest::newRow("identical") << QByteArray("MAX-AGE=60") << true;
+    QTest::newRow("conflicting") << QByteArray("max-age=120") << false;
+    QTest::newRow("invalid") << QByteArray("max-age=-1") << false;
+    QTest::newRow("overflow") << QByteArray("max-age=9223372036854775808") << false;
+}
+
+void TestQCNetworkCache::testDuplicateMaxAgeParsing()
+{
+    QFETCH(QByteArray, secondValue);
+    QFETCH(bool, valid);
+    const QList<RawHeaderPair> headers{{"Cache-Control", "max-age=60"},
+                                       {"cache-control", secondValue},
+                                       {"Expires", "Fri, 31 Dec 9999 23:59:59 GMT"}};
+    const auto received = QDateTime::currentDateTimeUtc();
+    const auto metadata = Internal::buildCacheMetadata(requestKeyFor(
+                                                           QUrl("https://example.test/max-age")),
+                                                       200,
+                                                       headers,
+                                                       0,
+                                                       received);
+    QCOMPARE(QCNetworkCache::isCacheable(headers), valid);
+    QCOMPARE(received.secsTo(metadata.expirationDate()), valid ? 60 : 0);
+    const auto before     = QDateTime::currentDateTimeUtc();
+    const auto expiration = QCNetworkCache::parseExpirationDate(headers);
+    const auto after      = QDateTime::currentDateTimeUtc();
+    QVERIFY(expiration >= before.addSecs(valid ? 60 : 0));
+    QVERIFY(expiration <= after.addSecs(valid ? 60 : 0));
+}
 
 void TestQCNetworkCache::testStructuredRequestKeyNormalizesIdentity()
 {
@@ -1298,12 +1414,23 @@ void TestQCNetworkCache::testRawVaryCombinesMixedCaseLines()
     QVERIFY(!QCNetworkCache::isCacheable(headers));
 }
 
+void TestQCNetworkCache::testRawSetCookieIsNeverCacheableOrFresh_data()
+{
+    QTest::addColumn<QByteArray>("name");
+    QTest::newRow("set-cookie") << QByteArray("Set-Cookie");
+    QTest::newRow("padded-set-cookie") << QByteArray(" Set-Cookie ");
+    QTest::newRow("padded-authorization") << QByteArray("\tAuthorization ");
+    QTest::newRow("padded-proxy-authorization") << QByteArray(" Proxy-Authorization\t");
+    QTest::newRow("padded-set-cookie2") << QByteArray(" Set-Cookie2 ");
+}
+
 void TestQCNetworkCache::testRawSetCookieIsNeverCacheableOrFresh()
 {
+    QFETCH(QByteArray, name);
     const QList<RawHeaderPair> headers{
         qMakePair(QByteArrayLiteral("Cache-Control"), QByteArrayLiteral("public, max-age=3600")),
-        qMakePair(QByteArrayLiteral("Set-Cookie"), QByteArrayLiteral("a=1; HttpOnly")),
-        qMakePair(QByteArrayLiteral("set-cookie"), QByteArrayLiteral("b=2; Secure")),
+        qMakePair(name, QByteArrayLiteral("a=1; HttpOnly")),
+        qMakePair(name.toLower(), QByteArrayLiteral("b=2; Secure")),
     };
     QVERIFY(!QCNetworkCache::isCacheable(headers));
 

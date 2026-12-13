@@ -6,7 +6,6 @@
 #ifndef QCNETWORKCACHEPOLICY_H
 #define QCNETWORKCACHEPOLICY_H
 
-
 namespace QCurl {
 
 /**
@@ -57,6 +56,5 @@ enum class QCNetworkCachePolicy {
 };
 
 } // namespace QCurl
-
 
 #endif // QCNETWORKCACHEPOLICY_H

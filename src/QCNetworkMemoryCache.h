@@ -17,7 +17,7 @@ class QCNetworkMemoryCachePrivate;
 /**
  * @brief 内存缓存实现
  *
- * 使用 QCache 实现 LRU（最近最少使用）淘汰策略。
+ * 按 LRU（最近最少使用）策略淘汰缓存条目；成功命中会更新条目的最近访问顺序。
  * 线程安全，支持多线程并发访问。
  *
  * @par 使用示例
