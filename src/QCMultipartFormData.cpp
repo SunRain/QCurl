@@ -15,10 +15,18 @@
 #include <QMimeType>
 #include <QRandomGenerator>
 #include <QSharedData>
+#include <QStringView>
+
+#include <utility>
 
 namespace QCurl {
 
 namespace {
+
+constexpr char kDisposition[]     = "Content-Disposition: form-data; name=\"";
+constexpr char kFileName[]        = "; filename=\"";
+constexpr char kContentType[]     = "Content-Type: ";
+constexpr char kDefaultMimeType[] = "application/octet-stream";
 
 /// 表示一个 multipart part，文本字段和内存文件字段共用同一结构。
 struct QCMultipartField
@@ -55,39 +63,93 @@ QString guessMimeType(const QString &fileName)
     return QStringLiteral("application/octet-stream");
 }
 
-QByteArray encodeTextField(const QString &boundary, const QCMultipartField &field)
+qint64 utf8CharacterSize(QStringView value, qsizetype &index)
 {
-    QByteArray result;
-
-    result.append("--" + boundary.toUtf8() + "\r\n");
-    result.append("Content-Disposition: form-data; name=\""
-                  + Internal::encodeMultipartHeaderQuotedString(field.name) + "\"\r\n");
-    result.append("\r\n");
-    result.append(field.value.toUtf8());
-    result.append("\r\n");
-
-    return result;
+    const auto character = value[index];
+    const auto code      = character.unicode();
+    if (code < 0x80) {
+        return 1;
+    }
+    if (code < 0x800) {
+        return 2;
+    }
+    if (character.isHighSurrogate() && index + 1 < value.size()
+        && value[index + 1].isLowSurrogate()) {
+        ++index;
+        return 4;
+    }
+    // QString::toUtf8() 不保留未配对的代理项。
+    return character.isSurrogate() ? 0 : 3;
 }
 
-QByteArray encodeFileField(const QString &boundary, const QCMultipartField &field)
+qint64 utf8Size(QStringView value, bool quoted = false)
 {
-    QByteArray result;
+    qint64 size = 0;
+    for (qsizetype index = 0; index < value.size(); ++index) {
+        if (quoted && (value[index] == QLatin1Char('"') || value[index] == QLatin1Char('\\'))) {
+            ++size;
+        }
+        size += utf8CharacterSize(value, index);
+    }
+    return size;
+}
 
-    result.append("--" + boundary.toUtf8() + "\r\n");
-    result.append("Content-Disposition: form-data; name=\""
-                  + Internal::encodeMultipartHeaderQuotedString(field.name) + "\"");
-    result.append("; filename=\"" + Internal::encodeMultipartHeaderQuotedString(field.fileName)
-                  + "\"\r\n");
-    result.append(
-        "Content-Type: "
-        + Internal::sanitizeMultipartHeaderValue(field.mimeType,
-                                                 QByteArrayLiteral("application/octet-stream"))
-        + "\r\n");
-    result.append("\r\n");
-    result.append(field.fileData);
-    result.append("\r\n");
+bool isHeaderWhitespace(QChar character)
+{
+    const auto code = character.unicode();
+    return code == ' ' || (code >= '\t' && code <= '\r');
+}
 
-    return result;
+qint64 mimeTypeSize(QStringView value)
+{
+    qint64 size              = 0;
+    qint64 pendingWhitespace = 0;
+    for (qsizetype index = 0; index < value.size(); ++index) {
+        const auto character = value[index];
+        if (character == QLatin1Char('\r') || character == QLatin1Char('\n')) {
+            break;
+        }
+        if (isHeaderWhitespace(character)) {
+            pendingWhitespace += size > 0 ? 1 : 0;
+            continue;
+        }
+        const auto bytes = utf8CharacterSize(value, index);
+        if (bytes > 0) {
+            size += pendingWhitespace + bytes;
+            pendingWhitespace = 0;
+        }
+    }
+    // 字节串 trimmed() 只裁剪 ASCII 空白，不能用 QString 的 Unicode 空白规则替代。
+    return size == 0 ? sizeof(kDefaultMimeType) - 1 : size;
+}
+
+qint64 fieldSize(qint64 boundarySize, const QCMultipartField &field)
+{
+    qint64 size = 2 + boundarySize + 2 + sizeof(kDisposition) - 1 + utf8Size(field.name, true) + 1;
+    if (field.isFile) {
+        size += sizeof(kFileName) - 1 + utf8Size(field.fileName, true) + 3;
+        size += sizeof(kContentType) - 1 + mimeTypeSize(field.mimeType) + 2;
+        size += field.fileData.size();
+    } else {
+        size += 2 + utf8Size(field.value);
+    }
+    return size + 4; // 头部终止空行和 payload 后的 CRLF。
+}
+
+void appendField(QByteArray &result, const QByteArray &boundary, const QCMultipartField &field)
+{
+    result.append("--").append(boundary).append("\r\n");
+    result.append(kDisposition).append(Internal::encodeMultipartHeaderQuotedString(field.name));
+    result.append('"');
+    if (field.isFile) {
+        result.append(kFileName).append(Internal::encodeMultipartHeaderQuotedString(field.fileName));
+        result.append("\"\r\n").append(kContentType);
+        result.append(Internal::sanitizeMultipartHeaderValue(field.mimeType, kDefaultMimeType));
+        result.append("\r\n\r\n").append(field.fileData);
+    } else {
+        result.append("\r\n\r\n").append(field.value.toUtf8());
+    }
+    result.append("\r\n");
 }
 
 } // namespace
@@ -186,16 +248,12 @@ void QCMultipartFormData::addFileField(const QString &fieldName,
 QByteArray QCMultipartFormData::toByteArray() const
 {
     QByteArray result;
-
+    result.reserve(size());
+    const QByteArray boundary = d->boundary.toUtf8();
     for (const QCMultipartField &field : d->fields) {
-        if (field.isFile) {
-            result.append(encodeFileField(d->boundary, field));
-        } else {
-            result.append(encodeTextField(d->boundary, field));
-        }
+        appendField(result, boundary, field);
     }
-
-    result.append("--" + d->boundary.toUtf8() + "--\r\n");
+    result.append("--").append(boundary).append("--\r\n");
 
     return result;
 }
@@ -252,7 +310,12 @@ bool QCMultipartFormData::setBoundary(const QString &boundary)
 
 qint64 QCMultipartFormData::size() const
 {
-    return toByteArray().size();
+    const qint64 boundarySize = d->boundary.size();
+    qint64 size               = boundarySize + 6;
+    for (const auto &field : d->fields) {
+        size += fieldSize(boundarySize, field);
+    }
+    return size;
 }
 
 int QCMultipartFormData::fieldCount() const

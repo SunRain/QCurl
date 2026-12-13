@@ -250,6 +250,24 @@ private:
     qint64 m_pos            = 0;
 };
 
+class LargeOffsetDevice final : public QBuffer
+{
+    Q_OBJECT
+
+public:
+    explicit LargeOffsetDevice(qint64 position)
+        : m_position(position)
+    {}
+
+    qint64 pos() const override { return m_position; }
+    qint64 size() const override { return std::numeric_limits<qint64>::max(); }
+
+private:
+    Q_DISABLE_COPY_MOVE(LargeOffsetDevice)
+
+    qint64 m_position;
+};
+
 static bool waitForFinished(QCNetworkReply *reply, int timeoutMs = 20000)
 {
     if (!reply) {
@@ -318,6 +336,10 @@ private Q_SLOTS:
     void testMultipartBodyRejectsUnreadableDevice();
     void testMultipartBodyRejectsNegativeSize();
     void testMultipartBodyRejectsEncodedSizeOverflow();
+    void testMultipartBodySourceEndBoundary_data();
+    void testMultipartBodySourceEndBoundary();
+    void testMultipartBodySeekState_data();
+    void testMultipartBodySeekState();
     void testMultipartBodyRejectsWrongAffinitySource();
     void testMultipartBodyFailsIfSourceDestroyedBeforeTake();
     void testMultipartBodyTakeDeviceRejectsWrongCurrentThread();
@@ -443,6 +465,103 @@ void TestQCNetworkMultipartUpload::testMultipartBodyRejectsEncodedSizeOverflow()
 
     QVERIFY(!body.has_value());
     QVERIFY(error.contains(QStringLiteral("总长度超出 qint64")));
+}
+
+void TestQCNetworkMultipartUpload::testMultipartBodySourceEndBoundary_data()
+{
+    QTest::addColumn<qint64>("position");
+    QTest::addColumn<qint64>("length");
+    QTest::addColumn<bool>("inferred");
+    QTest::addColumn<bool>("accepted");
+    constexpr qint64 kMaximum = std::numeric_limits<qint64>::max();
+    QTest::newRow("exact-end") << kMaximum - 4 << qint64(4) << false << true;
+    QTest::newRow("overflow") << kMaximum - 4 << qint64(5) << false << false;
+    QTest::newRow("empty-at-end") << kMaximum << qint64(0) << false << true;
+    QTest::newRow("overflow-at-end") << kMaximum << qint64(1) << false << false;
+    QTest::newRow("inferred-at-end") << kMaximum - 4 << qint64(4) << true << true;
+}
+
+void TestQCNetworkMultipartUpload::testMultipartBodySourceEndBoundary()
+{
+    QFETCH(qint64, position);
+    QFETCH(qint64, length);
+    QFETCH(bool, inferred);
+    QFETCH(bool, accepted);
+    LargeOffsetDevice source(position);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QString error;
+    const auto body = QCNetworkMultipartBody::fromSingleFileDevice(&source,
+                                                                   QStringLiteral("file"),
+                                                                   QStringLiteral("tail.bin"),
+                                                                   QStringLiteral("text/plain"),
+                                                                   inferred ? std::nullopt
+                                                                            : std::optional<qint64>(
+                                                                                  length),
+                                                                   &error);
+    QCOMPARE(body.has_value(), accepted);
+    QCOMPARE(source.pos(), position);
+    if (accepted) {
+        QVERIFY(error.isEmpty());
+        QVERIFY(body->sizeBytes().value() > length);
+    } else {
+        QVERIFY(!error.isEmpty());
+    }
+}
+
+void TestQCNetworkMultipartUpload::testMultipartBodySeekState_data()
+{
+    QTest::addColumn<QByteArray>("scenario");
+    for (const auto *scenario :
+         {"closed", "negative", "past-end", "source-destroyed", "prefix", "payload", "suffix", "end"}) {
+        QTest::newRow(scenario) << QByteArray(scenario);
+    }
+}
+
+void TestQCNetworkMultipartUpload::testMultipartBodySeekState()
+{
+    QFETCH(QByteArray, scenario);
+    const QByteArray payload("abcdef");
+    auto source = std::make_unique<QBuffer>();
+    source->setData(payload);
+    QVERIFY(source->open(QIODevice::ReadOnly));
+    QCMultipartFormData form;
+    QVERIFY(form.setBoundary(QStringLiteral("seek-boundary")));
+    form.addFileField("file", "payload.bin", payload, "text/plain");
+    const QByteArray expected = form.toByteArray();
+    Internal::QCSingleFileMultipartBodyDevice body(form.boundary(),
+                                                   QStringLiteral("file"),
+                                                   source.get(),
+                                                   QStringLiteral("payload.bin"),
+                                                   QStringLiteral("text/plain"),
+                                                   payload.size(),
+                                                   0,
+                                                   source->thread());
+    QCOMPARE(body.size(), qint64(expected.size()));
+    QVERIFY(body.seek(3));
+    const auto payloadStart = expected.indexOf(payload);
+    const qint64 target     = scenario == "negative"   ? -1
+                              : scenario == "past-end" ? body.size() + 1
+                              : scenario == "payload"  ? payloadStart + 2
+                              : scenario == "suffix"   ? payloadStart + payload.size() + 2
+                              : scenario == "end"      ? body.size()
+                                                       : 7;
+    if (scenario == "closed") {
+        body.close();
+    } else if (scenario == "source-destroyed") {
+        source.reset();
+    }
+    const auto oldPosition = body.pos();
+    const bool accepted    = scenario == "prefix" || scenario == "payload" || scenario == "suffix"
+                             || scenario == "end";
+    QCOMPARE(body.seek(target), accepted);
+    QCOMPARE(body.pos(), accepted ? target : oldPosition);
+    QByteArray buffer(16, Qt::Uninitialized);
+    const auto read = body.readData(buffer.data(), buffer.size());
+    if (scenario == "source-destroyed") {
+        QCOMPARE(read, qint64(-1));
+    } else {
+        QCOMPARE(buffer.first(read), expected.mid(accepted ? target : 3, buffer.size()));
+    }
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodyRejectsWrongAffinitySource()

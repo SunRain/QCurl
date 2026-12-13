@@ -82,6 +82,7 @@ set(QCURL_FEATURE_SOURCES
     QCNetworkRetryPolicy.cpp
     private/QCNetworkRequestScheduler.cpp
     QCMultipartFormData.cpp         # Core / Stable: Multipart 表单数据
+    private/QCMultipartHeaderEncoding.cpp
     QCNetworkCache.cpp              # Core / Stable: 缓存基类
     QCNetworkCacheResults.cpp
     QCNetworkCacheRequestKey.cpp    # Core / Stable: 结构化缓存请求键

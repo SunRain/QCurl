@@ -47,6 +47,31 @@ std::optional<qint64> checkedEncodedSize(qint64 prefixSize, qint64 sourceSize, q
     return prefixAndSourceSize + suffixSize;
 }
 
+qint64 readSourceChunk(QIODevice &source, qint64 position, char *data, qint64 length, QString &error)
+{
+    if (source.pos() != position && !source.seek(position)) {
+        error = QStringLiteral("multipart source seek failed");
+        return -1;
+    }
+    const qint64 read = source.read(data, length);
+    if (read < 0) {
+        error = source.errorString();
+        if (error.isEmpty()) {
+            error = QStringLiteral("multipart source read failed");
+        }
+    } else if (read == 0) {
+        error = QStringLiteral("multipart source ended before declared size");
+    }
+    return read;
+}
+
+qint64 copySegment(const QByteArray &segment, qint64 offset, char *data, qint64 maxLength)
+{
+    const qint64 length = qMin(maxLength, segment.size() - offset);
+    std::memcpy(data, segment.constData() + offset, static_cast<size_t>(length));
+    return length;
+}
+
 } // namespace
 
 std::optional<qint64> QCSingleFileMultipartBodyDevice::encodedSize(const QString &boundary,
@@ -128,11 +153,10 @@ qint64 QCSingleFileMultipartBodyDevice::readData(char *data, qint64 maxlen)
 
     while (written < maxlen && m_virtualPos < totalSize) {
         if (m_virtualPos < m_prefix.size()) {
-            const qint64 remaining = m_prefix.size() - m_virtualPos;
-            const qint64 chunk     = qMin(maxlen - written, remaining);
-            std::memcpy(data + written,
-                        m_prefix.constData() + static_cast<int>(m_virtualPos),
-                        static_cast<size_t>(chunk));
+            const qint64 chunk = copySegment(m_prefix,
+                                             m_virtualPos,
+                                             data + written,
+                                             maxlen - written);
             written += chunk;
             m_virtualPos += chunk;
             continue;
@@ -141,24 +165,14 @@ qint64 QCSingleFileMultipartBodyDevice::readData(char *data, qint64 maxlen)
         const qint64 bodyStart = m_prefix.size();
         const qint64 bodyEnd   = bodyStart + m_sourceSizeBytes;
         if (m_virtualPos < bodyEnd) {
-            const qint64 sourceOffset = m_virtualPos - bodyStart;
-            if (m_sourceDevice->pos() != m_sourceBasePos + sourceOffset
-                && !m_sourceDevice->seek(m_sourceBasePos + sourceOffset)) {
-                setErrorString(QStringLiteral("multipart source seek failed"));
-                return written > 0 ? written : -1;
-            }
-
-            const qint64 remaining = bodyEnd - m_virtualPos;
-            const qint64 chunk     = qMin(maxlen - written, remaining);
-            const qint64 n         = m_sourceDevice->read(data + written, chunk);
-            if (n < 0) {
-                const QString detail = m_sourceDevice->errorString();
-                setErrorString(detail.isEmpty() ? QStringLiteral("multipart source read failed")
-                                                : detail);
-                return written > 0 ? written : -1;
-            }
-            if (n == 0) {
-                setErrorString(QStringLiteral("multipart source ended before declared size"));
+            QString error;
+            const qint64 n = readSourceChunk(*m_sourceDevice,
+                                             m_sourceBasePos + (m_virtualPos - bodyStart),
+                                             data + written,
+                                             qMin(maxlen - written, bodyEnd - m_virtualPos),
+                                             error);
+            if (n <= 0) {
+                setErrorString(error);
                 return written > 0 ? written : -1;
             }
 
@@ -167,12 +181,10 @@ qint64 QCSingleFileMultipartBodyDevice::readData(char *data, qint64 maxlen)
             continue;
         }
 
-        const qint64 suffixOffset = m_virtualPos - bodyEnd;
-        const qint64 remaining    = m_suffix.size() - suffixOffset;
-        const qint64 chunk        = qMin(maxlen - written, remaining);
-        std::memcpy(data + written,
-                    m_suffix.constData() + static_cast<int>(suffixOffset),
-                    static_cast<size_t>(chunk));
+        const qint64 chunk = copySegment(m_suffix,
+                                         m_virtualPos - bodyEnd,
+                                         data + written,
+                                         maxlen - written);
         written += chunk;
         m_virtualPos += chunk;
     }
@@ -196,8 +208,11 @@ bool QCSingleFileMultipartBodyDevice::seek(qint64 pos)
         return false;
     }
 
+    if (!QIODevice::seek(pos)) {
+        return false;
+    }
     m_virtualPos = pos;
-    return QIODevice::seek(pos);
+    return true;
 }
 
 } // namespace QCurl::Internal

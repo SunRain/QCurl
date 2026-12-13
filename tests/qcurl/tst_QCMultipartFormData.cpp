@@ -21,6 +21,14 @@
 #include <atomic>
 #include <future>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 using namespace QCurl;
 
 class TestQCMultipartFormData : public QObject
@@ -63,7 +71,11 @@ private Q_SLOTS:
     void boundaryGrammar_data();
     void boundaryGrammar();
     void fileReadFailureIsTransactional();
+    void testSize_data();
     void testSize();
+#ifdef Q_OS_UNIX
+    void sizeDoesNotReadFilePayload();
+#endif
 
     // ========== 边界情况测试 ==========
     void testEmptyFormData();
@@ -517,22 +529,85 @@ void TestQCMultipartFormData::testCustomBoundary()
     QCOMPARE(form.boundary(), fixedBoundary);
 }
 
+void TestQCMultipartFormData::testSize_data()
+{
+    QTest::addColumn<QString>("boundary");
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<QString>("mime");
+    QTest::addColumn<bool>("withFields");
+    QTest::newRow("empty-form") << QStringLiteral("b") << QString() << QString() << false;
+    QTest::newRow("empty-fields") << QStringLiteral("b") << QString() << QString() << true;
+    QTest::newRow("escaped-headers") << QStringLiteral("fixed") << QStringLiteral("a\"\\\r\nb")
+                                     << QStringLiteral(" \ttext/plain\v\f\r\nInjected: no") << true;
+    QTest::newRow("mime-fallback") << QStringLiteral("fixed") << QStringLiteral("value")
+                                   << QStringLiteral(" \t\v\f\r\n") << true;
+    QTest::newRow("utf8") << QString(70, QLatin1Char('x')) << QStringLiteral("aé中文🎉")
+                          << QStringLiteral("application/中文") << true;
+    QTest::newRow("unicode-spaces") << QStringLiteral("fixed") << QStringLiteral("name")
+                                    << QStringLiteral("\u00a0text/plain\u2003") << true;
+    const QString unpaired = QString(QChar(0xd800)) + QLatin1Char('x') + QChar(0xdc00);
+    QTest::newRow("unpaired-surrogates") << QStringLiteral("fixed") << unpaired << unpaired << true;
+    const QString invalidOnly(QChar(0xd800));
+    QTest::newRow("invalid-mime-fallback")
+        << QStringLiteral("fixed") << invalidOnly << invalidOnly << true;
+    QTest::newRow("invalid-mime-spaces")
+        << QStringLiteral("fixed") << invalidOnly
+        << invalidOnly + QStringLiteral(" text/plain ") + invalidOnly << true;
+    const QString binaryText = QString::fromUtf8("a\0b", 3);
+    QTest::newRow("nul") << QStringLiteral("fixed") << binaryText << binaryText << true;
+}
+
 void TestQCMultipartFormData::testSize()
 {
+    QFETCH(QString, boundary);
+    QFETCH(QString, text);
+    QFETCH(QString, mime);
+    QFETCH(bool, withFields);
     QCMultipartFormData form;
-    form.addTextField("name", "value");
-
-    qint64 size = form.size();
-    QVERIFY(size > 0);
-
-    QByteArray encoded = form.toByteArray();
-    QCOMPARE(size, encoded.size());
-
-    // 添加更多字段，大小应该增加
-    form.addTextField("email", "test@example.com");
-    qint64 newSize = form.size();
-    QVERIFY(newSize > size);
+    QVERIFY(form.setBoundary(boundary));
+    if (withFields) {
+        form.addTextField(text, text);
+        form.addFileField(text, text, QByteArray("a\0b", 3), mime);
+        form.addFileField(QString(), QString(), QByteArray(), QString());
+    }
+    QCOMPARE(form.size(), qint64(form.toByteArray().size()));
+    form.clear();
+    QCOMPARE(form.size(), qint64(boundary.size() + 6));
+    QCOMPARE(form.toByteArray(), "--" + boundary.toUtf8() + "--\r\n");
 }
+
+#ifdef Q_OS_UNIX
+void TestQCMultipartFormData::sizeDoesNotReadFilePayload()
+{
+    constexpr qsizetype kPayloadSize = 1024 * 1024;
+    void *mapping
+        = mmap(nullptr, kPayloadSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    QVERIFY(mapping != MAP_FAILED);
+    const auto releaseMapping = qScopeGuard([mapping] { munmap(mapping, kPayloadSize); });
+    const auto payload = QByteArray::fromRawData(static_cast<const char *>(mapping), kPayloadSize);
+    QCMultipartFormData form;
+    form.addFileField("file", "payload.bin", payload, "application/octet-stream");
+    const auto expected = form.toByteArray().size();
+
+    // 子进程只保护借用的 payload；size() 不应读取或复制它，父进程保留正常测试生命周期。
+    const auto child = fork();
+    QVERIFY(child >= 0);
+    if (child == 0) {
+        std::signal(SIGSEGV, SIG_DFL);
+        std::signal(SIGBUS, SIG_DFL);
+        const rlimit noCore{0, 0};
+        if (setrlimit(RLIMIT_CORE, &noCore) != 0
+            || mprotect(mapping, kPayloadSize, PROT_NONE) != 0) {
+            _exit(2);
+        }
+        _exit(form.size() == expected ? 0 : 3);
+    }
+    int status = 0;
+    QCOMPARE(waitpid(child, &status, 0), child);
+    QVERIFY2(WIFEXITED(status), "size() 读取了无需访问的文件 payload");
+    QCOMPARE(WEXITSTATUS(status), 0);
+}
+#endif
 
 // ============================================================================
 // 边界情况测试

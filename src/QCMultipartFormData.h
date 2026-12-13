@@ -28,14 +28,22 @@ class QCMultipartFormDataData;
  * 该值类型采用隐式共享。序列化在调用内构造结果，支持不同值副本并发编码。
  *
  * @par 使用示例：
+ * 在 manager 所属线程调用；文件添加失败时返回空指针，不发起请求。
  * @code
- * QCMultipartFormData formData;
- * formData.addTextField("username", "alice");
- * formData.addTextField("email", "alice@example.com");
- * formData.addFileField("avatar", "/path/to/avatar.jpg", "image/jpeg");
+ * QCNetworkReply *uploadAvatar(QCNetworkAccessManager &manager)
+ * {
+ *     QCMultipartFormData formData;
+ *     formData.addTextField(QStringLiteral("username"), QStringLiteral("alice"));
+ *     if (!formData.addFileField(QStringLiteral("avatar"),
+ *                                QStringLiteral("/path/to/avatar.jpg"),
+ *                                QStringLiteral("image/jpeg"))) {
+ *         return nullptr;
+ *     }
  *
- * QCNetworkRequest request(QUrl("https://api.example.com/upload"));
- * auto *reply = manager->post(request, formData.toByteArray(), formData.contentType());
+ *     QCNetworkRequest request{QUrl{QStringLiteral("https://api.example.com/upload")}};
+ *     request.setRawHeader(QByteArrayLiteral("Content-Type"), formData.contentType().toUtf8());
+ *     return manager.post(request, formData.toByteArray());
+ * }
  * @endcode
  *
  */
@@ -132,10 +140,7 @@ public:
      *
      * @par 示例：
      * @code
-     * QString contentType = formData.contentType();
-     * // 返回: "multipart/form-data; boundary=----QCurlBoundary1234567890"
-     *
-     * request.setHeader("Content-Type", contentType.toUtf8());
+     * request.setRawHeader(QByteArrayLiteral("Content-Type"), formData.contentType().toUtf8());
      * @endcode
      */
     [[nodiscard]] QString contentType() const;

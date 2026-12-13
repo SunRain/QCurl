@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QThread>
 
+#include <limits>
 #include <memory>
 
 namespace QCurl {
@@ -62,6 +63,11 @@ std::optional<qint64> resolveSingleFileSize(QIODevice *device,
             setError(error, QStringLiteral("QCNetworkMultipartBody: sizeBytes 不能为负数"));
             return std::nullopt;
         }
+        if (sizeBytes.value() > std::numeric_limits<qint64>::max() - sourceBasePos) {
+            setError(error,
+                     QStringLiteral("QCNetworkMultipartBody: 源位置与长度之和超出 qint64 范围"));
+            return std::nullopt;
+        }
         return sizeBytes;
     }
 
@@ -110,11 +116,11 @@ QCNetworkMultipartBody &QCNetworkMultipartBody::operator=(QCNetworkMultipartBody
 
 QCNetworkMultipartBody QCNetworkMultipartBody::fromFormData(const QCMultipartFormData &formData)
 {
-    auto *data        = new QCNetworkMultipartBodyPrivate;
+    auto data         = std::make_unique<QCNetworkMultipartBodyPrivate>();
     data->data        = formData.toByteArray();
     data->contentType = formData.contentType().toUtf8();
     data->sizeBytes   = data->data.size();
-    return QCNetworkMultipartBody(data);
+    return QCNetworkMultipartBody(data.release());
 }
 
 std::optional<QCNetworkMultipartBody> QCNetworkMultipartBody::fromSingleFileDevice(
