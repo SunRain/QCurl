@@ -18,12 +18,16 @@
 #include <QDebug>
 #include <QEventLoop>
 #include <QFuture>
+#include <QFutureWatcher>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QMetaProperty>
 #include <QSet>
 #include <QString>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
@@ -114,6 +118,65 @@ static bool diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy 
     return complete;
 }
 
+static void serveRedirect(QTcpSocket *socket, QList<QByteArray> &targets)
+{
+    QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &targets]() {
+        if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) {
+            return;
+        }
+        const auto target = socket->readAll().split(' ').value(1);
+        targets.append(target);
+        const auto response = target == QByteArrayLiteral("/start?step=first")
+                                  ? QByteArrayLiteral(
+                                        "HTTP/1.1 302 Found\r\nLocation: /end?step=last#finish\r\n")
+                                  : QByteArrayLiteral("HTTP/1.1 200 OK\r\n");
+        socket->write(response
+                      + QByteArrayLiteral("Content-Length: 0\r\nConnection: close\r\n\r\n"));
+        socket->disconnectFromHost();
+    });
+}
+
+// 只有实际走过两次回环请求，才能验证 Core 与 Other Extras 之间的最终地址传递。
+static bool httpProbeRedirectContract()
+{
+    QList<QByteArray> targets;
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) {
+        qWarning() << "HTTP 探测回环监听失败" << server.errorString();
+        return false;
+    }
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &targets]() {
+        while (auto *socket = server.nextPendingConnection()) {
+            serveRedirect(socket, targets);
+        }
+    });
+
+    const QString base = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    QUrl start(base + QStringLiteral("/start?step=first#begin"));
+    start.setUserName(QStringLiteral("probe-user"));
+    QEventLoop loop;
+    QFutureWatcher<QCurl::DiagResult> watcher;
+    QObject::connect(&watcher,
+                     &QFutureWatcher<QCurl::DiagResult>::finished,
+                     &loop,
+                     &QEventLoop::quit);
+    watcher.setFuture(QCurl::QCNetworkDiagnostics::probeHTTP(start, {}));
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    if (!watcher.isFinished()) {
+        loop.exec();
+    }
+    if (!watcher.isFinished() || watcher.future().resultCount() != 1) {
+        watcher.cancel();
+        return false;
+    }
+    const auto result  = watcher.result();
+    const auto details = result.details();
+    return result.success() && details.value(QStringLiteral("statusCode")).toInt() == 200
+           && targets == QList<QByteArray>{"/start?step=first", "/end?step=last"}
+           && details.value(QStringLiteral("url")).toString() == base + QStringLiteral("/start")
+           && details.value(QStringLiteral("finalURL")).toString() == base + QStringLiteral("/end");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -132,6 +195,10 @@ int main(int argc, char **argv)
     if (!diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy::Redacted)
         || !diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy::Full)) {
         return 11;
+    }
+    if (!httpProbeRedirectContract()) {
+        qWarning() << "HTTP 探测的重定向或地址脱敏不符合预期";
+        return 13;
     }
 
     QCurl::DiagResult result;

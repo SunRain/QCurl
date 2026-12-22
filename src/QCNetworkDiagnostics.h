@@ -206,6 +206,8 @@ public:
      * @brief HTTP 探测
      *
      * 测试 HTTP/HTTPS 请求的连通性与响应状态。
+     * 传输结果中 `url` 是起始地址，`finalURL` 是实际最终地址，无法取得时省略。
+     * 两者都移除用户信息、查询和片段。
      *
      * @param url 要探测的 URL
      * @param options 诊断配置，包含超时

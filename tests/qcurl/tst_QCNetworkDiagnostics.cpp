@@ -12,6 +12,9 @@
 #include <QFutureWatcher>
 #include <QHostInfo>
 #include <QJsonDocument>
+#include <QSslCertificate>
+#include <QSslError>
+#include <QSslSocket>
 #include <QUrl>
 #include <QtTest/QtTest>
 
@@ -118,6 +121,9 @@ class tst_QCNetworkDiagnostics : public QObject
 {
     Q_OBJECT
 
+public:
+    tst_QCNetworkDiagnostics() = default;
+
 private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
@@ -163,6 +169,8 @@ private Q_SLOTS:
     void testDiagnose_FailedConnection();
 
 private:
+    Q_DISABLE_COPY_MOVE(tst_QCNetworkDiagnostics)
+
     /**
      * @brief 检查是否有网络连接
      */
@@ -546,19 +554,31 @@ void tst_QCNetworkDiagnostics::testCheckSSL_ExpiredCertificate()
         QSKIP("无网络连接");
     }
 
-    // expired.badssl.com 是一个专门用于测试过期证书的网站
-    auto result = awaitDiagnostics(
-        QCNetworkDiagnostics::checkSSL("expired.badssl.com", diagnosticsOptions(10000, 443)));
-
-    // 期望连接失败或证书无效
-    if (!result.success()) {
-        qDebug() << "过期证书测试:" << result.errorString();
-        QVERIFY(result.summary().contains("SSL 握手失败"));
-    } else {
-        // 如果连接成功，检查剩余天数是否为负
-        int daysValid = result.details()["daysValid"].toInt();
-        qDebug() << "证书剩余有效期:" << daysValid << "天";
+    // 站点可能换证或被代理替换。独立握手核对叶证书，不能用中间证书过期代替。
+    const QString host = QStringLiteral("expired.badssl.com");
+    QDateTime expiry;
+    QSslSocket reference;
+    connect(&reference, &QSslSocket::sslErrors, &reference, [&](const QList<QSslError> &errors) {
+        const auto leaf = reference.peerCertificate();
+        for (const auto &error : errors) {
+            if (error.error() == QSslError::CertificateExpired && error.certificate() == leaf) {
+                expiry = leaf.expiryDate();
+            }
+        }
+    });
+    reference.connectToHostEncrypted(host, 443);
+    if (reference.waitForEncrypted(10000) || !expiry.isValid()
+        || expiry >= QDateTime::currentDateTimeUtc()) {
+        QSKIP("未取证：独立握手未确认对端叶证书已经过期");
     }
+
+    const auto result = awaitDiagnostics(
+        QCNetworkDiagnostics::checkSSL(host, diagnosticsOptions(10000, 443)));
+    QVERIFY2(!result.success(), qPrintable(diagMessage(result)));
+    // 诊断明细存放 Qt 本地化错误消息，按同一后端生成的具体原因匹配。
+    const auto errors = result.details().value(QStringLiteral("sslErrors")).toStringList();
+    QVERIFY2(errors.contains(QSslError(QSslError::CertificateExpired).errorString()),
+             qPrintable(diagMessage(result)));
 }
 
 void tst_QCNetworkDiagnostics::testCheckSSL_SelfSignedCertificate()
@@ -894,22 +914,28 @@ void tst_QCNetworkDiagnostics::testDiagnose_HTTPSSite()
 
 void tst_QCNetworkDiagnostics::testDiagnose_FailedDNS()
 {
-    auto result = awaitDiagnostics(QCNetworkDiagnostics::diagnose(
-        QUrl("http://this-domain-absolutely-does-not-exist-12345.com"),
-        QCNetworkDiagnosticsOptions{}));
-
-    // 注意：某些 DNS 服务器可能提供搜索建议
-    QVERIFY(result.details().contains("dns"));
-
-    if (!result.success()) {
-        // 无效域名在部分网络环境下可能被“劫持解析”，导致 DNS/连接成功但 HTTP 探测失败。
-        // 这里不强行绑定失败阶段，只要求诊断返回失败并给出明确失败摘要。
-        QVERIFY(result.summary().startsWith("诊断失败:"));
-        qDebug() << "综合诊断：无效域名场景返回失败（阶段可能为 DNS/连接/HTTP）";
-    } else {
-        qWarning() << "DNS 服务器为无效域名提供了结果";
-        qDebug() << "诊断摘要:" << result.summary();
+    if (!isExternalNetworkAllowed()) {
+        QSKIP("未显式允许外网（设置 QCURL_ALLOW_EXTERNAL_NETWORK=1）");
     }
+    if (!hasNetworkAccess()) {
+        QSKIP("未取证：正常域名也无法解析");
+    }
+    const QUrl url(QStringLiteral("http://qcurl-dns-failure.invalid/"));
+    const auto lookup = QHostInfo::fromName(url.host());
+    if (lookup.error() != QHostInfo::HostNotFound || !lookup.addresses().isEmpty()) {
+        QSKIP("未取证：独立 DNS 查询未确认目标域名不存在");
+    }
+
+    const auto result = awaitDiagnostics(QCNetworkDiagnostics::diagnose(url, {}));
+    QVERIFY2(!result.success(), qPrintable(diagMessage(result)));
+    const auto details = result.details();
+    QCOMPARE(details.value(QStringLiteral("failedStep")).toString(), QStringLiteral("dns"));
+    const auto dns = details.value(QStringLiteral("dns")).toMap();
+    QCOMPARE(dns.value(QStringLiteral("hostname")).toString(), url.host());
+    QCOMPARE(dns.value(QStringLiteral("success")), QVariant(false));
+    QVERIFY(!dns.value(QStringLiteral("errorString")).toString().isEmpty());
+    QVERIFY(!details.contains(QStringLiteral("connection")));
+    QVERIFY(!details.contains(QStringLiteral("http")));
 }
 
 void tst_QCNetworkDiagnostics::testDiagnose_FailedConnection()

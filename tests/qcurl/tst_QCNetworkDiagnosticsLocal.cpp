@@ -6,8 +6,11 @@
  * 的可复核合同，不使用公网探测。
  */
 
+#include "QCNetworkAccessManager.h"
 #include "QCNetworkCancelToken.h"
 #include "QCNetworkDiagnostics.h"
+#include "QCNetworkReply.h"
+#include "QCNetworkRequest.h"
 #include "private/QCNetworkDiagnosticsOperation_p.h"
 #include "private/QCNetworkMockProvider_p.h"
 #include "private/QCNetworkPing_p.h"
@@ -16,6 +19,8 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFuture>
@@ -29,7 +34,9 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSharedPointer>
+#include <QSslCertificate>
 #include <QSslConfiguration>
+#include <QSslError>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -147,6 +154,8 @@ QByteArray buildHttpResponse(int statusCode, const QByteArray &reason, const QBy
 
 class LocalHttpServer final : public QObject
 {
+    Q_OBJECT
+
 public:
     explicit LocalHttpServer(int responseDelayMs = 0, QObject *parent = nullptr)
         : QObject(parent)
@@ -174,8 +183,25 @@ public:
     int requestCount() const { return m_requestCount; }
     QByteArray lastPath() const { return m_lastPath; }
     QByteArray lastTarget() const { return m_lastTarget; }
+    QTcpSocket *lastRequestSocket() const { return m_lastRequestSocket.data(); }
 
 private:
+    Q_DISABLE_COPY_MOVE(LocalHttpServer)
+
+    QByteArray responseForPath(const QByteArray &path) const
+    {
+        if (path == QByteArrayLiteral("/start")) {
+            QUrl location = url(QStringLiteral("/end?step=last#last-fragment"));
+            location.setUserName(QStringLiteral("last-user"));
+            return QByteArrayLiteral("HTTP/1.1 302 Found\r\nLocation: ") + location.toEncoded()
+                   + QByteArrayLiteral("\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+        if (path == QByteArrayLiteral("/missing")) {
+            return buildHttpResponse(404, "Not Found", "missing");
+        }
+        return buildHttpResponse(200, "OK", "ok");
+    }
+
     void setupSocket(QTcpSocket *socket)
     {
         auto requestBuffer = QSharedPointer<QByteArray>::create();
@@ -204,24 +230,25 @@ private:
                                                                           : QByteArrayLiteral("/");
                              const int queryPos       = rawPath.indexOf('?');
                              m_lastTarget             = rawPath;
-                             m_lastPath = queryPos >= 0 ? rawPath.left(queryPos) : rawPath;
+                             m_lastPath          = queryPos >= 0 ? rawPath.left(queryPos) : rawPath;
+                             m_lastRequestSocket = socket;
                              ++m_requestCount;
 
-                             const QByteArray path = m_lastPath;
-                             QTimer::singleShot(m_responseDelayMs, socket, [socket, path]() {
-                                 const bool notFound = path == QByteArrayLiteral("/missing");
-                                 const QByteArray response
-                                     = notFound ? buildHttpResponse(404, "Not Found", "missing")
-                                                : buildHttpResponse(200, "OK", "ok");
-                                 socket->write(response);
-                                 socket->flush();
-                                 socket->disconnectFromHost();
-                             });
+                             const auto response = responseForPath(m_lastPath);
+                             QTimer::singleShot(m_responseDelayMs,
+                                                Qt::PreciseTimer,
+                                                socket,
+                                                [socket, response]() {
+                                                    socket->write(response);
+                                                    socket->flush();
+                                                    socket->disconnectFromHost();
+                                                });
                          });
         QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
     }
 
     QTcpServer m_server;
+    QPointer<QTcpSocket> m_lastRequestSocket;
     int m_requestCount = 0;
     QByteArray m_lastPath;
     QByteArray m_lastTarget;
@@ -239,6 +266,9 @@ QString tlsFixturePath(const QString &fileName)
 class tst_QCNetworkDiagnosticsLocal : public QObject
 {
     Q_OBJECT
+
+public:
+    tst_QCNetworkDiagnosticsLocal() = default;
 
 private Q_SLOTS:
     void initTestCase();
@@ -263,9 +293,11 @@ private Q_SLOTS:
     void stopHandlerReentrancyCompletes_data();
     void stopHandlerReentrancyCompletes();
     void testProbeHTTPLocalSuccess();
+    void testProbeHTTPRedirect();
     void testProbeHTTPLocalNotFound();
     void testDiagnoseLocalHTTP();
     void testDiagnoseSslWarningRedactsUrl();
+    void testCheckSSLLocalFixture_data();
     void testCheckSSLLocalFixture();
     void negotiatedTlsVersionIsReported_data();
     void negotiatedTlsVersionIsReported();
@@ -275,6 +307,7 @@ private Q_SLOTS:
     void testTimeoutCompletesOnce();
     void testCancellationAndOwnerDestroyCompleteOnce();
     void testFutureCancellationStopsOperation();
+    void testFutureCancellationDisconnectsActiveRequest();
     void testConcurrentDiagnosticsCompleteOnce();
     void testProcessFailureCompletesOnce();
     void pingLoopback_data();
@@ -284,6 +317,8 @@ private Q_SLOTS:
     void testStaticAsyncSourceContract();
 
 private:
+    Q_DISABLE_COPY_MOVE(tst_QCNetworkDiagnosticsLocal)
+
     QString m_certPath;
     QString m_keyPath;
 };
@@ -698,6 +733,36 @@ void tst_QCNetworkDiagnosticsLocal::testProbeHTTPLocalSuccess()
     QCOMPARE(server.lastPath(), QByteArrayLiteral("/health"));
 }
 
+void tst_QCNetworkDiagnosticsLocal::testProbeHTTPRedirect()
+{
+    LocalHttpServer server;
+    QVERIFY2(server.start(), qPrintable(server.errorString()));
+    QUrl start = server.url(QStringLiteral("/start?step=first#first-fragment"));
+    start.setUserName(QStringLiteral("first-user"));
+
+    const auto result = awaitDiagnostics(
+        QCNetworkDiagnostics::probeHTTP(start, diagnosticsOptions(3000)));
+    QVERIFY2(result.success(), qPrintable(diagMessage(result)));
+    QCOMPARE(server.requestCount(), 2);
+    QCOMPARE(server.lastTarget(), QByteArrayLiteral("/end?step=last"));
+    QCOMPARE(result.details().value(QStringLiteral("statusCode")).toInt(), 200);
+    QCOMPARE(result.details().value(QStringLiteral("url")).toString(),
+             server.url(QStringLiteral("/start")).toString());
+    QCOMPARE(result.details().value(QStringLiteral("finalURL")).toString(),
+             server.url(QStringLiteral("/end")).toString());
+
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(start);
+    request.setFollowLocation(true);
+    auto *reply = manager.get(request);
+    QVERIFY(reply);
+    QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 3000);
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(server.requestCount(), 4);
+    QCOMPARE(server.lastTarget(), QByteArrayLiteral("/end?step=last"));
+    QCOMPARE(reply->url(), start);
+}
+
 void tst_QCNetworkDiagnosticsLocal::testProbeHTTPLocalNotFound()
 {
     LocalHttpServer server;
@@ -711,6 +776,8 @@ void tst_QCNetworkDiagnosticsLocal::testProbeHTTPLocalNotFound()
     QVERIFY2(result.summary().contains(QStringLiteral("HTTP 探测失败")),
              qPrintable(diagMessage(result)));
     QCOMPARE(result.details().value(QStringLiteral("statusCode")).toInt(), 404);
+    QCOMPARE(result.details().value(QStringLiteral("finalURL")).toString(),
+             server.url(QStringLiteral("/missing")).toString());
     QCOMPARE(server.requestCount(), 1);
     QCOMPARE(server.lastPath(), QByteArrayLiteral("/missing"));
 }
@@ -793,6 +860,8 @@ void tst_QCNetworkDiagnosticsLocal::testDiagnoseSslWarningRedactsUrl()
     QCOMPARE(result.details().value("overallHealth").toString(), QStringLiteral("warning"));
     QVERIFY(!result.details().value("ssl").toMap().value("success").toBool());
     const auto http = result.details().value("http").toMap();
+    // 模拟响应没有原生传输地址，不能把起始地址当成最终地址。
+    QVERIFY(!http.contains(QStringLiteral("finalURL")));
     for (const auto &secret : {"probe-user", "probe-password", "probe-query", "probe-fragment"}) {
         QVERIFY(!result.summary().contains(QLatin1String(secret)));
         QVERIFY(!http.value("url").toString().contains(QLatin1String(secret)));
@@ -800,30 +869,67 @@ void tst_QCNetworkDiagnosticsLocal::testDiagnoseSslWarningRedactsUrl()
     QCOMPARE(captured, url);
 }
 
+void tst_QCNetworkDiagnosticsLocal::testCheckSSLLocalFixture_data()
+{
+    QTest::addColumn<QString>("certificateName");
+    QTest::addColumn<QSslError>("expectedError");
+    QTest::newRow("trusted-valid")
+        << QStringLiteral("diagnostics-valid.crt") << QSslError(QSslError::NoError);
+    QTest::newRow("expired-leaf") << QStringLiteral("diagnostics-expired.crt")
+                                  << QSslError(QSslError::CertificateExpired);
+    QTest::newRow("untrusted-self-signed") << QStringLiteral("diagnostics-selfsigned.crt")
+                                           << QSslError(QSslError::SelfSignedCertificate);
+}
+
 void tst_QCNetworkDiagnosticsLocal::testCheckSSLLocalFixture()
 {
-    LocalTlsServer server(m_certPath, m_keyPath);
+    QFETCH(QString, certificateName);
+    QFETCH(QSslError, expectedError);
+    const auto authorities = QSslCertificate::fromPath(
+        tlsFixturePath(QStringLiteral("diagnostics-ca.crt")));
+    const auto certificates = QSslCertificate::fromPath(tlsFixturePath(certificateName));
+    QCOMPARE(authorities.size(), 1);
+    QCOMPARE(certificates.size(), 1);
+    const auto &certificate = certificates.first();
+    const auto now          = QDateTime::currentDateTimeUtc();
+    QVERIFY(authorities.first().effectiveDate() < now && authorities.first().expiryDate() > now);
+    QVERIFY(certificate.effectiveDate() < now);
+    QCOMPARE(certificate.expiryDate() < now, expectedError.error() == QSslError::CertificateExpired);
+    QCOMPARE(certificate.issuerInfo(QSslCertificate::CommonName),
+             expectedError.error() == QSslError::SelfSignedCertificate
+                 ? certificate.subjectInfo(QSslCertificate::CommonName)
+                 : authorities.first().subjectInfo(QSslCertificate::CommonName));
+    QVERIFY(certificate.subjectAlternativeNames()
+                .values(QSsl::DnsEntry)
+                .contains(QStringLiteral("localhost")));
+
+    const auto previous = QSslConfiguration::defaultConfiguration();
+    const auto restore  = qScopeGuard(
+        [previous] { QSslConfiguration::setDefaultConfiguration(previous); });
+    auto configuration = previous;
+    // 只信任夹具 CA，隔离系统信任库；不关闭被测客户端的证书校验。
+    configuration.setCaCertificates(authorities);
+    configuration.setPeerVerifyMode(QSslSocket::VerifyPeer);
+    QSslConfiguration::setDefaultConfiguration(configuration);
+    LocalTlsServer server(tlsFixturePath(certificateName), m_keyPath);
     QVERIFY2(server.start(), qPrintable(server.errorString()));
 
     const auto result = awaitDiagnostics(
         QCNetworkDiagnostics::checkSSL(QStringLiteral("localhost"),
                                        diagnosticsOptions(4000, server.port())));
-
-    QVERIFY2(server.connectionCount() > 0, "本地 TLS fixture 未收到任何连接");
+    QCOMPARE(server.connectionCount(), 1);
     QVERIFY(!result.details().value(QStringLiteral("timedOut")).toBool());
-
-    if (result.success()) {
-        QVERIFY2(result.details().value(QStringLiteral("verified")).toBool(),
-                 qPrintable(diagMessage(result)));
+    const auto errors = result.details().value(QStringLiteral("sslErrors")).toStringList();
+    if (expectedError.error() == QSslError::NoError) {
+        QVERIFY2(result.success(), qPrintable(diagMessage(result)));
+        QVERIFY(result.details().value(QStringLiteral("verified")).toBool());
         QVERIFY(!result.details().value(QStringLiteral("issuer")).toString().isEmpty());
         QVERIFY(!result.details().value(QStringLiteral("subject")).toString().isEmpty());
-        return;
+        QVERIFY(errors.isEmpty());
+    } else {
+        QVERIFY2(!result.success(), qPrintable(diagMessage(result)));
+        QCOMPARE(errors, QStringList{expectedError.errorString()});
     }
-
-    QVERIFY2(result.summary().contains(QStringLiteral("SSL 握手失败")),
-             qPrintable(diagMessage(result)));
-    QVERIFY(result.details().contains(QStringLiteral("sslErrors"))
-            || !result.errorString().isEmpty());
 }
 
 void tst_QCNetworkDiagnosticsLocal::negotiatedTlsVersionIsReported_data()
@@ -982,6 +1088,38 @@ void tst_QCNetworkDiagnosticsLocal::testFutureCancellationStopsOperation()
     QVERIFY(future.isCanceled());
     QVERIFY(future.isFinished());
     QCOMPARE(future.resultCount(), 0);
+}
+
+void tst_QCNetworkDiagnosticsLocal::testFutureCancellationDisconnectsActiveRequest()
+{
+    constexpr int kResponseDelayMs = 600;
+    LocalHttpServer server(kResponseDelayMs);
+    QVERIFY2(server.start(), qPrintable(server.errorString()));
+    QElapsedTimer elapsed;
+    elapsed.start();
+    auto future = QCNetworkDiagnostics::probeHTTP(server.url(QStringLiteral("/in-flight")),
+                                                  diagnosticsOptions(3000));
+    QTRY_COMPARE_WITH_TIMEOUT(server.requestCount(), 1, kResponseDelayMs);
+    auto *socket = server.lastRequestSocket();
+    QVERIFY(socket);
+    QCOMPARE(socket->state(), QAbstractSocket::ConnectedState);
+    QSignalSpy disconnected(socket, &QTcpSocket::disconnected);
+    QSignalSpy written(socket, &QTcpSocket::bytesWritten);
+    future.cancel();
+
+    QTRY_COMPARE_WITH_TIMEOUT(disconnected.size(), 1, kResponseDelayMs);
+    QCOMPARE(written.size(), 0);
+    QVERIFY(elapsed.elapsed() < kResponseDelayMs);
+    QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 1000);
+    QVERIFY(future.isCanceled());
+    QCOMPARE(future.resultCount(), 0);
+
+    // 回包定时器随连接销毁；越过原定时刻只验证终态保持不变。
+    QTest::qWait(kResponseDelayMs + 1);
+    QVERIFY(future.isCanceled());
+    QVERIFY(future.isFinished());
+    QCOMPARE(future.resultCount(), 0);
+    QCOMPARE(server.requestCount(), 1);
 }
 
 void tst_QCNetworkDiagnosticsLocal::testConcurrentDiagnosticsCompleteOnce()

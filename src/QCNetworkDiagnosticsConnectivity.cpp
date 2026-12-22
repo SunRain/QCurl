@@ -6,6 +6,7 @@
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkCancelToken.h"
 #include "QCNetworkDiagnostics.h"
+#include "QCNetworkDiagnosticsHttp_p.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
 #include "private/QCNetworkDiagnosticKeys_p.h"
@@ -29,6 +30,7 @@ namespace QCurl {
 namespace {
 
 using Internal::DiagnosticsOperation;
+using Internal::redactDiagnosticUrl;
 
 constexpr int kDefaultHttpPort  = 80;
 constexpr int kDefaultHttpsPort = 443;
@@ -36,15 +38,6 @@ constexpr int kDefaultHttpsPort = 443;
 bool canDispatch()
 {
     return QAbstractEventDispatcher::instance(QThread::currentThread()) != nullptr;
-}
-
-QString redactDiagnosticUrl(const QUrl &url)
-{
-    QUrl redacted(url);
-    redacted.setUserInfo(QString());
-    redacted.setQuery(QString());
-    redacted.setFragment(QString());
-    return redacted.toString(QUrl::FullyEncoded);
 }
 
 QString sslProtocolName(const QSslSocket *socket)
@@ -104,7 +97,10 @@ DiagResult httpProbeResult(QCNetworkReply *reply, const QString &redactedUrl, qi
     DiagResult result;
     result.setDetail(QStringLiteral("url"), redactedUrl);
     result.setDetail(QStringLiteral("totalTime"), elapsedMs);
-    result.setDetail(QStringLiteral("finalURL"), redactDiagnosticUrl(reply->url()));
+    const auto finalUrl = reply->property(Internal::kHttpProbeFinalUrl).toString();
+    if (!finalUrl.isEmpty()) {
+        result.setDetail(QStringLiteral("finalURL"), finalUrl);
+    }
     result.setDetail(QStringLiteral("networkError"), static_cast<int>(reply->error()));
     if (reply->httpStatusCode() > 0) {
         result.setDetail(QStringLiteral("statusCode"), reply->httpStatusCode());
@@ -372,6 +368,9 @@ QFuture<DiagResult> QCNetworkDiagnostics::probeHTTP(const QUrl &url,
     request.setConnectTimeout(options.timeout());
 
     QPointer<QCNetworkReply> reply = manager->get(request);
+    if (reply && !reply->isFinished()) {
+        reply->setProperty(Internal::kHttpProbeFinalUrl, QString{});
+    }
     if (!reply) {
         state->fail(QStringLiteral("HTTP 探测失败: %1").arg(redactedUrl),
                     QStringLiteral("QCurl reply 创建失败"));

@@ -40,6 +40,24 @@
 
 `tst_QCNetworkDiagnosticsLocal` 的正向查询要求 localhost 可解析为回环地址。系统反向查询受本机 hosts/PTR 配置影响，验证超时内恰好一次完成及结果结构。成功结果须包含非数字名称，失败结果须包含诊断。名称与错误分类由 `reverseDnsLookupResult()` 的受控数据验证，CI 和 suite preflight 没有设置反向名称映射。
 
+## TLS 证书：本地回归与公网 smoke
+
+`tst_QCNetworkDiagnosticsLocal::testCheckSSLLocalFixture()` 是确定性产品回归：使用本地
+TLS 服务和固定证书，覆盖可信有效证书、过期叶证书和未信任自签名证书。客户端只信任
+夹具 CA，保持 `VerifyPeer`，失败必须报告对应的 `CertificateExpired` 或
+`SelfSignedCertificate`，不能以任意握手失败、超时或空错误列表代替。测试结束后恢复
+原有信任配置；该目标不依赖公网，选中后不允许跳过。
+
+证书位于 `tests/qcurl/testdata/http2/diagnostics-*.crt`，复用仓内公开的测试密钥
+`localhost.key`，仅用于测试。CA、有效叶证书和自签名证书的固定有效期为
+2000-01-01 至 2100-01-01，过期叶证书为 2000-01-01 至 2001-01-01；叶证书均包含
+`localhost` SAN，避免把主机名错误或 CA 过期误认成目标错误。
+
+`tst_QCNetworkDiagnostics` 中的 badssl 检查仍属 `external_network` smoke，必须显式
+设置 `QCURL_ALLOW_EXTERNAL_NETWORK=1`。公网换证、TLS 代理、出口阻断或超时导致的
+`QSKIP` 只表示当前没有外部证据，不代表产品通过或失败，也不能替代上述本地回归。
+本地回归通过不等于公网 smoke 已完成；二者分别报告。
+
 ## Public API 安装面门禁
 
 Public API gate 覆盖：

@@ -4,6 +4,7 @@
  */
 
 #include "QCCurlMultiManager.h"
+#include "QCNetworkDiagnosticsHttp_p.h"
 #include "QCNetworkLogger.h"
 #include "QCNetworkReply_p.h"
 #include "private/QCNetworkReplyBodySource_p.h"
@@ -23,6 +24,19 @@
 namespace QCurl {
 
 namespace {
+
+[[nodiscard]] QString httpProbeFinalUrl(CURL *handle)
+{
+    char *effectiveUrl = nullptr;
+    if (!handle || curl_easy_getinfo(handle, CURLINFO_EFFECTIVE_URL, &effectiveUrl) != CURLE_OK
+        || !effectiveUrl || !*effectiveUrl) {
+        return {};
+    }
+
+    // 地址由 easy handle 借出，跨库只交付去掉敏感字段的自有值。
+    const auto url = QUrl::fromEncoded(QByteArray(effectiveUrl), QUrl::StrictMode);
+    return url.isValid() && !url.isRelative() ? Internal::redactDiagnosticUrl(url) : QString{};
+}
 
 [[nodiscard]] QPointer<QCNetworkReply> callbackObserver(QCNetworkReplyPrivate *reply)
 {
@@ -348,6 +362,14 @@ void QCNetworkReplyPrivate::finishAttempt(const Internal::ReplyAttemptErrorInfo 
         lifecycle.recordError(info.error, info.message, info.receiveIdleTimeout);
     }
 
+    // 只发布最终尝试。动态属性通知可能同步取消或销毁 reply。
+    if (q->property(Internal::kHttpProbeFinalUrl).isValid()) {
+        const QPointer<QCNetworkReply> observer(q);
+        q->setProperty(Internal::kHttpProbeFinalUrl, httpProbeFinalUrl(curlManager.handle()));
+        if (!observer || lifecycle.isTerminal()) {
+            return;
+        }
+    }
     Q_UNUSED(
         setState(info.error == NetworkError::NoError ? ReplyState::Finished : ReplyState::Error));
 }
