@@ -16,8 +16,10 @@
 #include "qcnetwork_mock_test_support.h"
 #include "qcnetwork_retry_policy_test_helper.h"
 
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QtTest/QtTest>
@@ -25,6 +27,23 @@
 #include <chrono>
 
 using namespace QCurl;
+
+namespace {
+
+class CancelOnRetry final : public QCNetworkMiddleware
+{
+public:
+    void onReplyCreated(QCNetworkReply *reply) override
+    {
+        QObject::connect(reply,
+                         &QCNetworkReply::retryAttempt,
+                         reply,
+                         &QCNetworkReply::cancel,
+                         Qt::DirectConnection);
+    }
+};
+
+} // namespace
 
 class TestQCNetworkUnifiedPolicyMiddlewareOffline : public QObject
 {
@@ -38,11 +57,17 @@ private Q_SLOTS:
     void testExplicitNoRetryNotOverridden();
     void testRedactingLoggingNoLeak();
     void testReplyUsesLoggerSnapshotAfterManagerReplacement();
+    void testObservabilityFieldsAndRetryCount_data();
     void testObservabilityFieldsAndRetryCount();
     void testDiagnosticQueryPolicyAcrossExtras_data();
     void testDiagnosticQueryPolicyAcrossExtras();
 
 private:
+    void verifyCancelledRetryWindow(QCNetworkReply *reply, const QSignalSpy &finished);
+    static void verifyObservation(const QCNetworkDefaultLogger &logger,
+                                  const QCNetworkReply &reply,
+                                  const QByteArray &secret);
+
     QCNetworkAccessManager *m_manager = nullptr;
     QCNetworkMockHandler m_mock;
 };
@@ -270,73 +295,122 @@ void TestQCNetworkUnifiedPolicyMiddlewareOffline::testReplyUsesLoggerSnapshotAft
     reply->deleteLater();
 }
 
+void TestQCNetworkUnifiedPolicyMiddlewareOffline::testObservabilityFieldsAndRetryCount_data()
+{
+    QTest::addColumn<bool>("retry");
+    QTest::addColumn<bool>("cancelFirst");
+    QTest::addColumn<bool>("cancelLast");
+    QTest::newRow("no-retry") << false << false << false;
+    QTest::newRow("retry-success") << true << false << false;
+    QTest::newRow("cancel-before-observer") << true << true << false;
+    QTest::newRow("cancel-after-observer") << true << false << true;
+}
+
 void TestQCNetworkUnifiedPolicyMiddlewareOffline::testObservabilityFieldsAndRetryCount()
 {
+    QFETCH(bool, retry);
+    QFETCH(bool, cancelFirst);
+    QFETCH(bool, cancelLast);
+    const bool cancelled = cancelFirst || cancelLast;
+    m_mock.setCaptureEnabled(true);
     QCNetworkDefaultLogger *defaultLogger = nullptr;
     const auto logger                     = QCNetworkLoggerHandle::createWithBorrow(&defaultLogger);
     defaultLogger->enableConsoleOutput(false);
     defaultLogger->setMinLogLevel(NetworkLogLevel::Debug);
     m_manager->setLogger(logger);
 
-    QCObservabilityMiddleware obsMw;
-    m_manager->addMiddleware(&obsMw);
+    CancelOnRetry cancel;
+    QCObservabilityMiddleware observer;
+    if (cancelFirst) {
+        m_manager->addMiddleware(&cancel);
+    }
+    m_manager->addMiddleware(&observer);
+    if (cancelLast) {
+        m_manager->addMiddleware(&cancel);
+    }
+    const auto clear = qScopeGuard([this] { m_manager->clearMiddlewares(); });
 
     const QByteArray secret("OBS_SECRET_TOKEN");
     const QUrl url(QStringLiteral("http://example.com/offline/policy/observability?token=%1")
                        .arg(QString::fromLatin1(secret)));
 
-    m_mock.enqueueResponse(HttpMethod::Get, url, QByteArray("fail"), 503);
+    if (retry) {
+        QMap<QByteArray, QByteArray> headers;
+        if (cancelled) {
+            headers.insert(QByteArrayLiteral("Retry-After"), QByteArrayLiteral("3"));
+        }
+        m_mock.enqueueResponse(HttpMethod::Get, url, QByteArray("fail"), 503, headers);
+    }
     m_mock.enqueueResponse(HttpMethod::Get, url, QByteArray("ok"), 200);
-
-    const QCNetworkRetryPolicy policy
-        = TestSupport::makeRetryPolicyOrFail(1,
-                                             std::chrono::milliseconds(1),
-                                             1.0,
-                                             std::chrono::milliseconds(10));
-
     QCNetworkRequest request(url);
-    request.setRetryPolicy(policy);
+    request.setRetryPolicy(TestSupport::makeRetryPolicyOrFail(1, std::chrono::milliseconds(1)));
 
-    auto *reply = m_manager->get(request);
+    QPointer<QCNetworkReply> reply = m_manager->get(request);
+    QVERIFY(reply);
     QSignalSpy finishedSpy(reply, &QCNetworkReply::finished);
     QVERIFY(finishedSpy.wait(2000));
 
-    bool found = false;
-    for (const auto &entry : defaultLogger->entries()) {
+    QCOMPARE(reply->error(), cancelled ? NetworkError::OperationCancelled : NetworkError::NoError);
+    QCOMPARE(reply->retryAttemptCount(), retry ? 1 : 0);
+    if (cancelled) {
+        verifyCancelledRetryWindow(reply, finishedSpy);
+        QVERIFY(reply);
+    } else {
+        QCOMPARE(reply->httpStatusCode(), 200);
+        QCOMPARE(m_mock.capturedRequests().size(), retry ? 2 : 1);
+    }
+    verifyObservation(*defaultLogger, *reply, secret);
+    reply->deleteLater();
+}
+
+void TestQCNetworkUnifiedPolicyMiddlewareOffline::verifyCancelledRetryWindow(
+    QCNetworkReply *reply, const QSignalSpy &finished)
+{
+    const QPointer<QCNetworkReply> safeReply(reply);
+    QCOMPARE(reply->cumulativeRetryDelay(), std::chrono::milliseconds(3000));
+    QCOMPARE(m_mock.capturedRequests().size(), 1);
+    QCOMPARE(finished.count(), 1);
+
+    // 必须跨过退避窗口；立即为真的终态断言不能证明取消后没有延迟重发。
+    constexpr int kObservationWindowMs = 3300;
+    QElapsedTimer timer;
+    timer.start();
+    QTest::qWait(kObservationWindowMs);
+    QVERIFY(timer.elapsed() >= kObservationWindowMs);
+    QVERIFY(safeReply);
+    QCOMPARE(safeReply->state(), ReplyState::Cancelled);
+    QCOMPARE(safeReply->error(), NetworkError::OperationCancelled);
+    QCOMPARE(safeReply->retryAttemptCount(), 1);
+    QCOMPARE(safeReply->cumulativeRetryDelay(), std::chrono::milliseconds(3000));
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(m_mock.capturedRequests().size(), 1);
+    qInfo() << "R-05: observedWindowMs=" << timer.elapsed()
+            << "plannedDelayMs=" << safeReply->cumulativeRetryDelay().count()
+            << "requests=" << m_mock.capturedRequests().size()
+            << "replyAttempts=" << safeReply->retryAttemptCount();
+}
+
+void TestQCNetworkUnifiedPolicyMiddlewareOffline::verifyObservation(
+    const QCNetworkDefaultLogger &logger, const QCNetworkReply &reply, const QByteArray &secret)
+{
+    QJsonObject obj;
+    for (const auto &entry : logger.entries()) {
         if (entry.category() != QStringLiteral("Observability")) {
             continue;
         }
-        const QByteArray jsonBytes = entry.message().toUtf8();
-        const auto doc             = QJsonDocument::fromJson(jsonBytes);
-        QVERIFY(doc.isObject());
-        const QJsonObject obj = doc.object();
-
-        QVERIFY(obj.contains(QStringLiteral("url")));
-        QVERIFY(obj.contains(QStringLiteral("method")));
-        QVERIFY(obj.contains(QStringLiteral("httpStatusCode")));
-        QVERIFY(obj.contains(QStringLiteral("durationMs")));
-        QVERIFY(obj.contains(QStringLiteral("attemptCount")));
-        QVERIFY(obj.contains(QStringLiteral("bytesReceived")));
-        QVERIFY(obj.contains(QStringLiteral("bytesTotal")));
-        QVERIFY(obj.contains(QStringLiteral("error")));
-
-        const QString redactedUrl = obj.value(QStringLiteral("url")).toString();
-        QVERIFY2(!redactedUrl.contains(QString::fromLatin1(secret)),
-                 "观测事件中泄漏了敏感 token 明文");
-
-        QCOMPARE(obj.value(QStringLiteral("method")).toString(), QStringLiteral("GET"));
-        QCOMPARE(obj.value(QStringLiteral("httpStatusCode")).toInt(), 200);
-        QCOMPARE(obj.value(QStringLiteral("attemptCount")).toInt(), 1);
-        QVERIFY(obj.value(QStringLiteral("durationMs")).toDouble() >= 0.0);
-
-        found = true;
-        break;
+        QVERIFY(obj.isEmpty());
+        obj = QJsonDocument::fromJson(entry.message().toUtf8()).object();
+        QVERIFY(!obj.isEmpty());
     }
-    QVERIFY(found);
-
-    m_manager->clearMiddlewares();
-    m_manager->setLogger({});
-    reply->deleteLater();
+    QVERIFY(obj.value(QStringLiteral("url")).isString());
+    QVERIFY(!obj.value(QStringLiteral("url")).toString().contains(QString::fromLatin1(secret)));
+    QCOMPARE(obj.value(QStringLiteral("method")).toString(), QStringLiteral("GET"));
+    QCOMPARE(obj.value(QStringLiteral("httpStatusCode")).toInt(-1), reply.httpStatusCode());
+    QCOMPARE(obj.value(QStringLiteral("attemptCount")).toInt(-1), reply.retryAttemptCount());
+    QCOMPARE(obj.value(QStringLiteral("error")).toInt(-1), static_cast<int>(reply.error()));
+    QVERIFY(obj.value(QStringLiteral("durationMs")).toDouble(-1) >= 0.0);
+    QVERIFY(obj.contains(QStringLiteral("bytesReceived")));
+    QVERIFY(obj.contains(QStringLiteral("bytesTotal")));
 }
 
 QTEST_MAIN(TestQCNetworkUnifiedPolicyMiddlewareOffline)

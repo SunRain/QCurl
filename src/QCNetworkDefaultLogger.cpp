@@ -14,6 +14,8 @@
 #include <QThread>
 #include <QWaitCondition>
 
+#include <memory>
+
 namespace QCurl {
 
 namespace {
@@ -24,6 +26,8 @@ constexpr qint64 kDefaultLogFileSizeBytes = 10 * kMiB;
 constexpr int kDefaultBackupCount         = 5;
 constexpr int kMaxInMemoryLogEntries      = 10000;
 
+using LogCallback = std::function<void(const NetworkLogEntry &)>;
+
 struct LoggerOutputSnapshot
 {
     bool consoleEnabled = true;
@@ -31,7 +35,7 @@ struct LoggerOutputSnapshot
     qint64 maxFileSize = kDefaultLogFileSizeBytes;
     int backupCount    = kDefaultBackupCount;
     QString format;
-    std::function<void(const NetworkLogEntry &)> callback;
+    std::shared_ptr<const LogCallback> callback;
 };
 
 /// 不可变日志记录把状态快照与后续外部副作用隔离。
@@ -183,7 +187,9 @@ QCNetworkLogResult writeRecord(const LoggerRecord &record)
     const QCNetworkLogResult consoleResult = writeRecordToConsole(record, formatted);
     const QCNetworkLogResult fileResult    = writeRecordToFile(record, formatted);
     if (record.output.callback) {
-        record.output.callback(record.entry);
+        // 复制也可能重入日志器；在锁外为每条记录保留独立的可变捕获。
+        const auto callback = *record.output.callback;
+        callback(record.entry);
     }
     if (!consoleResult.isSuccess()) {
         return consoleResult;
@@ -214,7 +220,7 @@ public:
     qint64 maxFileSize = kDefaultLogFileSizeBytes;
     int backupCount    = kDefaultBackupCount;
     QString logFormat  = QStringLiteral("%{time} [%{level}] %{category}: %{message}");
-    std::function<void(const NetworkLogEntry &)> customCallback;
+    std::shared_ptr<const LogCallback> customCallback;
     QList<NetworkLogEntry> entries; ///< 有界内存日志，超过上限时淘汰最早条目。
     quint64 nextSequence = 0;
     mutable QMutex stateMutex; ///< 保护配置、回调、序号和内存日志。
@@ -339,8 +345,13 @@ void QCNetworkDefaultLogger::disableFileOutput()
 void QCNetworkDefaultLogger::setCustomCallback(std::function<void(const NetworkLogEntry &)> callback)
 {
     Q_D(QCNetworkDefaultLogger);
-    QMutexLocker locker(&d->stateMutex);
-    d->customCallback = std::move(callback);
+    auto replacement = callback ? std::make_shared<const LogCallback>(std::move(callback))
+                                : nullptr;
+    {
+        QMutexLocker locker(&d->stateMutex);
+        // 旧目标的析构可能回调 entries()，必须在解锁后释放。
+        d->customCallback.swap(replacement);
+    }
 }
 
 void QCNetworkDefaultLogger::setLogFormat(const QString &format)

@@ -3,7 +3,6 @@
 
 #include "QCNetworkMiddlewareExtras.h"
 
-#include "QCNetworkAccessManager.h"
 #include "QCNetworkLogger.h"
 #include "QCNetworkReply.h"
 #include "private/QCNetworkLogRedaction_p.h"
@@ -40,8 +39,6 @@ QCNetworkLoggerHandle loggerFromReply(QCNetworkReply *reply)
 {
     return reply ? reply->loggerSnapshot() : QCNetworkLoggerHandle();
 }
-
-constexpr const char kObservabilityRetryCountProperty[] = "_qcurl_observe_retry_count";
 
 } // namespace
 
@@ -119,21 +116,7 @@ void QCRedactingLoggingMiddleware::onResponseReceived(QCNetworkReply *reply)
 
 void QCObservabilityMiddleware::onReplyCreated(QCNetworkReply *reply)
 {
-    if (!reply) {
-        return;
-    }
-
-    if (reply->property(kObservabilityRetryCountProperty).isValid()) {
-        return;
-    }
-
-    reply->setProperty(kObservabilityRetryCountProperty, 0);
-    QObject::connect(reply,
-                     &QCNetworkReply::retryAttempt,
-                     reply,
-                     [reply](int attemptCount, NetworkError) {
-                         reply->setProperty(kObservabilityRetryCountProperty, attemptCount);
-                     });
+    Q_UNUSED(reply);
 }
 
 void QCObservabilityMiddleware::onResponseReceived(QCNetworkReply *reply)
@@ -151,14 +134,12 @@ void QCObservabilityMiddleware::onResponseReceived(QCNetworkReply *reply)
                                                             reply->diagnosticQueryPolicy());
     const QString method = httpMethodToString(reply->method());
 
-    const int retryCount = reply->property(kObservabilityRetryCountProperty).toInt();
-
     QJsonObject obj;
     obj.insert(QStringLiteral("url"), url);
     obj.insert(QStringLiteral("method"), method);
     obj.insert(QStringLiteral("httpStatusCode"), reply->httpStatusCode());
     obj.insert(QStringLiteral("durationMs"), static_cast<double>(reply->durationMs()));
-    obj.insert(QStringLiteral("attemptCount"), retryCount);
+    obj.insert(QStringLiteral("attemptCount"), reply->retryAttemptCount());
     obj.insert(QStringLiteral("bytesReceived"), static_cast<double>(reply->bytesReceived()));
     obj.insert(QStringLiteral("bytesTotal"), static_cast<double>(reply->bytesTotal()));
     obj.insert(QStringLiteral("error"), static_cast<int>(reply->error()));

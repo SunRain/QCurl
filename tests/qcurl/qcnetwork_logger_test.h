@@ -31,6 +31,8 @@ private Q_SLOTS:
     void testDefaultLoggerReportsRotationRenameFailure();
     void testDefaultLoggerReportsWriteFailure();
     void testDefaultLoggerCallbackAndClear();
+    void testDefaultLoggerCallbackCopyReentrant();
+    void testDefaultLoggerCallbackDestructionReentrant();
     void testDefaultLoggerCustomCallbackReentrant();
     void testDefaultLoggerFileOutputFailureDoesNotStopWriter();
     void testDefaultLoggerQtMessageHandlerReentrant();

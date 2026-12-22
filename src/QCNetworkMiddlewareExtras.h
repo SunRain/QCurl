@@ -43,9 +43,9 @@ public:
     /// 构造观测埋点中间件。
     QCObservabilityMiddleware();
     ~QCObservabilityMiddleware() override;
-    /// 在 reply 创建后绑定观测埋点。
+    /// 创建时无需订阅重试信号；保留供派生中间件扩展的钩子。
     void onReplyCreated(QCNetworkReply *reply) override;
-    /// 在响应完成后输出关键观测指标。
+    /// 在响应完成后输出观测指标。attemptCount 为已接受的重试次数，不含首次请求。
     void onResponseReceived(QCNetworkReply *reply) override;
     /// 返回中间件标识名。
     QString name() const override;

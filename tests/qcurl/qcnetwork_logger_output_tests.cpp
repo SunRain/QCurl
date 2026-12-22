@@ -288,6 +288,66 @@ void TestQCNetworkLogger::testDefaultLoggerCallbackAndClear()
     QVERIFY(logger.entries().isEmpty());
 }
 
+void TestQCNetworkLogger::testDefaultLoggerCallbackCopyReentrant()
+{
+    if (!isReentrancyProbeChild("callback-copy")) {
+        verifyReentrancyProbeCompletes("callback-copy", "testDefaultLoggerCallbackCopyReentrant");
+        return;
+    }
+
+    struct CopyProbe
+    {
+        QCNetworkDefaultLogger &logger;
+        qsizetype &observed;
+
+        CopyProbe(QCNetworkDefaultLogger &target, qsizetype &count)
+            : logger(target)
+            , observed(count)
+        {}
+
+        CopyProbe(const CopyProbe &other)
+            : CopyProbe(other.logger, other.observed)
+        {
+            observed = logger.entries().size();
+        }
+
+        void operator()(const NetworkLogEntry &) const {}
+    };
+
+    qsizetype observed = -1;
+    QCNetworkDefaultLogger logger;
+    logger.enableConsoleOutput(false);
+    logger.setCustomCallback(CopyProbe{logger, observed});
+    QVERIFY(logger.log(NetworkLogLevel::Info, QStringLiteral("test"), QStringLiteral("copy"))
+                .isSuccess());
+    QCOMPARE(observed, 1);
+}
+
+void TestQCNetworkLogger::testDefaultLoggerCallbackDestructionReentrant()
+{
+    if (!isReentrancyProbeChild("callback-destruction")) {
+        verifyReentrancyProbeCompletes("callback-destruction",
+                                       "testDefaultLoggerCallbackDestructionReentrant");
+        return;
+    }
+
+    struct DestructionProbe
+    {
+        QCNetworkDefaultLogger &logger;
+        qsizetype &observed;
+        ~DestructionProbe() { observed = logger.entries().size(); }
+        void operator()(const NetworkLogEntry &) const {}
+    };
+
+    qsizetype observed = -1;
+    QCNetworkDefaultLogger logger;
+    logger.enableConsoleOutput(false);
+    logger.setCustomCallback(DestructionProbe{logger, observed});
+    observed = -1;
+    logger.setCustomCallback({});
+    QCOMPARE(observed, 0);
+}
+
 void TestQCNetworkLogger::testDefaultLoggerCustomCallbackReentrant()
 {
     if (!isReentrancyProbeChild("custom-callback")) {
@@ -299,20 +359,21 @@ void TestQCNetworkLogger::testDefaultLoggerCustomCallbackReentrant()
     QCNetworkDefaultLogger logger;
     logger.enableConsoleOutput(false);
 
-    int callbackCount = 0;
-    logger.setCustomCallback([&logger, &callbackCount](const NetworkLogEntry &) {
-        ++callbackCount;
-        if (callbackCount == 1) {
+    QList<int> counts;
+    logger.setCustomCallback([&logger, &counts, count = 0](const NetworkLogEntry &entry) mutable {
+        counts.append(++count);
+        if (entry.message() == QStringLiteral("outer")) {
             static_cast<void>(logger.log(NetworkLogLevel::Info,
                                          QStringLiteral("Callback"),
                                          QStringLiteral("inner")));
+            logger.setCustomCallback({});
         }
     });
 
     static_cast<void>(
         logger.log(NetworkLogLevel::Info, QStringLiteral("Callback"), QStringLiteral("outer")));
 
-    QCOMPARE(callbackCount, 2);
+    QCOMPARE(counts, QList<int>({1, 1}));
     const QList<NetworkLogEntry> stored = logger.entries();
     QCOMPARE(stored.size(), 2);
     QCOMPARE(stored.at(0).message(), QStringLiteral("outer"));
