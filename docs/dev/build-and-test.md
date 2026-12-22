@@ -65,16 +65,18 @@ ctest --test-dir build --output-on-failure
 
 ### 外部大文件 smoke
 
-`tst_LargeFileDownload` 默认关闭，没有内置下载 URL 或预期长度。启用前选择可达的 HTTPS 文件，
-并从发布方确认该文件的精确字节数；`latest` 等可变路径需要在每次执行前重新确认对应大小。
-`QCURL_LARGE_FILE_URL` 必须是有效 HTTPS URL，`QCURL_LARGE_FILE_EXPECTED_BYTES` 必须是
-`qint64` 范围内的十进制正整数。显式启用后的配置缺失或无效直接失败，不以跳过代替配置检查。
+`tst_LargeFileDownload` 默认关闭。启用后，若未设置 `QCURL_LARGE_FILE_URL`，默认下载
+`https://mirrors.ustc.edu.cn/alpine/latest-stable/releases/x86/netboot/modloop-lts`；调用方也可通过该变量
+指定其他有效 HTTPS URL。显式空值、空白或无效 URL 会直接失败，不回退到默认地址。
+`QCURL_LARGE_FILE_EXPECTED_BYTES` 仍为必填项，必须是 `qint64` 范围内的十进制正整数，并对应本次
+配置的文件。由于 `latest-stable` 是可变路径，每次执行前都要从当前发布元数据或镜像目录索引重新
+确认精确字节数；不能用本次 HEAD 长度或实际下载量代替期望值。
 
-下面的命令要求调用方预先设置两个变量，并将它们显式传给测试进程：
+下面的命令保留当前环境中已导出的 URL 覆盖；若未设置，则使用内置默认地址。切换自定义 URL 时，
+必须同步设置对应文件的精确预期长度：
 
 ```bash
 LC_ALL=C QCURL_RUN_EXTERNAL_HEAVY=1 \
-  QCURL_LARGE_FILE_URL="${QCURL_LARGE_FILE_URL:?请设置有效 HTTPS 下载 URL}" \
   QCURL_LARGE_FILE_EXPECTED_BYTES="${QCURL_LARGE_FILE_EXPECTED_BYTES:?请设置该文件的精确字节数}" \
   python3 scripts/ctest_strict.py --build-dir build --label-regex '' --max-skips 0 -- \
     -R '^tst_LargeFileDownload$' --output-on-failure
@@ -83,8 +85,9 @@ LC_ALL=C QCURL_RUN_EXTERNAL_HEAVY=1 \
 HEAD 与 GET 均发送 `User-Agent: QCurl/<当前版本>`，这是测试请求配置，不改变库的默认行为。
 HEAD preflight 仍使用 15 秒请求超时和 20 秒等待上限，远端不可用时可 QSKIP；上面的严格命令会将
 skip 判为失败，因此跳过不构成下载通过证据。GET 保留 120 秒请求超时、150 秒等待上限及完整长度
-校验，不自动重试、换镜像或使用 HEAD 长度替代外部给定的期望值；结果记录已接收字节数与耗时。
-测试沿用禁用证书校验的传输 smoke 配置，其成功不证明外部 TLS 证书验证。
+校验，不自动重试、改用其他地址或使用 HEAD 长度替代外部给定的期望值；结果记录已接收字节数与耗时。
+测试沿用禁用证书校验的传输 smoke 配置，其成功不证明外部 TLS 证书验证。默认镜像的验收仅证明该
+地址的完整大文件传输，不追溯改写原 Alpine CDN 路径的失败结果；自定义地址的结果单独记录。
 
 <a id="public-api"></a>
 ## 3. Public API 与安装消费检查

@@ -40,6 +40,12 @@ bool isTruthyEnvValue(const QByteArray &value)
 
 QUrl largeFileUrlFromEnv()
 {
+    // 仅未设置变量时使用默认地址，显式空值仍由配置校验拒绝。
+    if (!qEnvironmentVariableIsSet("QCURL_LARGE_FILE_URL")) {
+        return QUrl(QStringLiteral("https://mirrors.ustc.edu.cn/alpine/latest-stable/releases/x86/"
+                                   "netboot/modloop-lts"),
+                    QUrl::StrictMode);
+    }
     return QUrl(QString::fromUtf8(qgetenv("QCURL_LARGE_FILE_URL").trimmed()), QUrl::StrictMode);
 }
 
@@ -120,7 +126,8 @@ void TestLargeFileDownload::testHttpsLargeFileDownload()
     const QUrl url = largeFileUrlFromEnv();
     QVERIFY2(url.isValid() && !url.isEmpty() && url.scheme() == QStringLiteral("https")
                  && !url.host().isEmpty(),
-             "启用外部 heavy smoke 时必须通过 QCURL_LARGE_FILE_URL 提供有效 HTTPS URL");
+             "外部 heavy smoke 使用的 URL 必须是有效 HTTPS URL；"
+             "QCURL_LARGE_FILE_URL 可覆盖默认地址");
     const qint64 expectedBytes = expectedBytesFromEnv();
     QVERIFY2(expectedBytes > 0,
              "QCURL_LARGE_FILE_EXPECTED_BYTES 必须是该文件的十进制正整数字节数，且不能超出 qint64");
