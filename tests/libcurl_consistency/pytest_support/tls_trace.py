@@ -119,5 +119,3 @@ def client_tls_stages(client: dict) -> dict:
             _tls_line(stages[name], text, index)
     _unreached(stages, client.get("complete") is True)
     return stages
-
-
