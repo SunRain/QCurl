@@ -1,6 +1,6 @@
 # Http3Demo
 
-Http3Demo demonstrates QCurl HTTP/3 capability on the 2.3.0 release.
+Http3Demo demonstrates QCurl HTTP/3 requests and protocol negotiation.
 HTTP/3 is a Core capability when the runtime libcurl and target server support it.
 
 ## Build
@@ -34,9 +34,14 @@ cmake --build build --target Http3Demo
 
 ## Notes
 
+默认地址会访问外网。设置 `QCURL_HTTP3_TEST_URL` 可让五个入口及 `benchmark_http3` 使用指定的本地地址。
+例如 `QCURL_HTTP3_TEST_URL=http://127.0.0.1:8935/get ./build/examples/Http3Demo/Http3Demo 4`。
+选项 1、2 允许降级，选项 3 只接受 HTTP/3，选项 5 由 libcurl 协商。选项 4 每个版本请求三次，
+只统计最终协议匹配的成功响应。请求失败时退出码为 1，比较模式会先跑完剩余请求。
+
 Performance output is local evidence for the current environment only. Do not copy one-off timing numbers into public release claims.
 
 ## Related docs
 
 - [HTTP 版本配置](../../docs/user/configuration.md#http-version)
-- [当前发布合同](../../docs/dev/release/2.3.0-release-contract.md)
+- [当前发布合同](../../docs/dev/release/2.4.0-release-contract.md)

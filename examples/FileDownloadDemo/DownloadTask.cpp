@@ -1,101 +1,91 @@
 #include "DownloadTask.h"
 
-#include <QDebug>
+#include "QCNetworkReply.h"
+#include "QCNetworkRequest.h"
+
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFileInfo>
+
+#include <chrono>
+#include <utility>
+
+using namespace QCurl;
 
 DownloadTask::DownloadTask(const QUrl &url, const QString &savePath, QObject *parent)
     : QObject(parent)
     , m_url(url)
     , m_savePath(savePath)
-    , m_state(State::Idle)
-    , m_manager(new QCurl::QCNetworkAccessManager(this))
-    , m_reply(nullptr)
-    , m_file(nullptr)
-    , m_bytesReceived(0)
-    , m_bytesTotal(0)
-    , m_rangeStart(0)
-    , m_lastBytesReceived(0)
-    , m_downloadSpeed(0.0)
-{
-    m_speedTimer.start();
-}
-
-DownloadTask::~DownloadTask()
-{
-    cleanup();
-}
+    , m_manager(this)
+{}
 
 double DownloadTask::progress() const
 {
-    if (m_bytesTotal <= 0) {
-        return 0.0;
-    }
-    return (static_cast<double>(m_bytesReceived) / m_bytesTotal) * 100.0;
+    return m_bytesTotal > 0 ? 100.0 * m_bytesReceived / m_bytesTotal : 0.0;
 }
 
 void DownloadTask::start()
 {
     if (m_state == State::Downloading) {
-        qWarning() << "Task already downloading:" << m_url;
         return;
     }
-
-    // 检查已存在的文件大小（用于断点续传）
-    qint64 existingSize = getExistingFileSize();
-    if (existingSize > 0) {
-        qDebug() << "Resuming download from" << existingSize << "bytes";
-        m_rangeStart    = existingSize;
-        m_bytesReceived = existingSize;
-    } else {
-        m_rangeStart    = 0;
-        m_bytesReceived = 0;
+    const QFileInfo target(m_savePath);
+    if (!target.absoluteDir().mkpath(QStringLiteral("."))) {
+        fail(QStringLiteral("无法创建目录：%1").arg(target.absolutePath()));
+        return;
     }
+    m_errorString.clear();
+    m_bytesReceived     = target.size();
+    m_bytesTotal        = 0;
+    m_lastBytesReceived = m_bytesReceived;
+    m_downloadSpeed     = 0;
+    m_speedTimer.start();
 
-    startDownloadInternal(m_rangeStart);
+    QCNetworkRequest request(m_url);
+    request.setTimeout(std::chrono::seconds(30));
+    auto *job = new QCNetworkResumableDownloadJob(&m_manager, request, m_savePath, false, this);
+    m_job     = job;
+    connect(job, &QCNetworkTransferJob::progress, this, &DownloadTask::onDownloadProgress);
+    connect(job, &QCNetworkTransferJob::finished, this, [this, job] { onFinished(job); });
+    job->start();
+    if (m_job == job) {
+        setState(State::Downloading);
+    }
 }
 
 void DownloadTask::pause()
 {
-    if (m_state != State::Downloading) {
-        return;
+    if (m_state == State::Downloading) {
+        stop(State::Paused);
     }
-
-    if (m_reply) {
-        m_reply->cancel();
-        m_reply->deleteLater();
-        m_reply = nullptr;
-    }
-
-    if (m_file) {
-        m_file->close();
-        delete m_file;
-        m_file = nullptr;
-    }
-
-    setState(State::Paused);
 }
 
 void DownloadTask::resume()
 {
-    if (m_state != State::Paused) {
-        return;
+    if (m_state == State::Paused) {
+        start();
     }
-
-    start(); // 断点续传
 }
 
 void DownloadTask::cancel()
 {
-    if (m_reply) {
-        m_reply->cancel();
-        m_reply->deleteLater();
-        m_reply = nullptr;
+    if (m_state == State::Downloading || m_state == State::Paused || m_state == State::Idle) {
+        stop(State::Cancelled);
     }
+}
 
-    cleanup();
-    setState(State::Cancelled);
+void DownloadTask::stop(State state)
+{
+    // 先撤下当前尝试。cancel() 可同步进入 onFinished，文件关闭后才允许恢复。
+    if (auto *job = std::exchange(m_job, nullptr)) {
+        if (auto *reply = job->reply()) {
+            reply->cancel();
+        } else {
+            // 尚未执行排队的启动回调，直接销毁以撤销它。
+            delete job;
+        }
+    }
+    m_bytesReceived = QFileInfo(m_savePath).size();
+    setState(state);
 }
 
 void DownloadTask::setState(State newState)
@@ -106,143 +96,43 @@ void DownloadTask::setState(State newState)
     }
 }
 
-void DownloadTask::cleanup()
+void DownloadTask::onDownloadProgress(qint64 received, qint64 total)
 {
-    if (m_file) {
-        if (m_file->isOpen()) {
-            m_file->close();
-        }
-        delete m_file;
-        m_file = nullptr;
-    }
-}
-
-qint64 DownloadTask::getExistingFileSize()
-{
-    QFileInfo fileInfo(m_savePath);
-    if (fileInfo.exists() && fileInfo.isFile()) {
-        return fileInfo.size();
-    }
-    return 0;
-}
-
-void DownloadTask::startDownloadInternal(qint64 rangeStart)
-{
-    // 确保目标目录存在
-    QFileInfo fileInfo(m_savePath);
-    QDir dir = fileInfo.absoluteDir();
-    if (!dir.exists()) {
-        dir.mkpath(".");
-    }
-
-    // 创建请求
-    QCurl::QCNetworkRequest request(m_url);
-
-    // 设置超时
-    request.setTimeout(std::chrono::seconds(30));
-
-    // 如果是断点续传，设置 Range 头
-    if (rangeStart > 0) {
-        QString rangeHeader = QStringLiteral("bytes=%1-").arg(rangeStart);
-        request.setRawHeader("Range", rangeHeader.toUtf8());
-    }
-
-    // 发起请求
-    m_reply = m_manager->get(request);
-
-    // 连接信号
-    connect(m_reply,
-            &QCurl::QCNetworkReply::downloadProgress,
-            this,
-            &DownloadTask::onDownloadProgress);
-    connect(m_reply, &QCurl::QCNetworkReply::finished, this, &DownloadTask::onFinished);
-    connect(m_reply, &QCurl::QCNetworkReply::errorOccurred, this, &DownloadTask::onError);
-
-    // 打开文件（追加模式用于断点续传）
-    m_file                   = new QFile(m_savePath);
-    QIODevice::OpenMode mode = QIODevice::WriteOnly;
-    if (rangeStart > 0) {
-        mode |= QIODevice::Append;
-    } else {
-        mode |= QIODevice::Truncate; // 全新下载，清空文件
-    }
-
-    if (!m_file->open(mode)) {
-        m_errorString = QStringLiteral("无法打开文件: %1").arg(m_file->errorString());
-        Q_EMIT error(m_errorString);
-        setState(State::Failed);
-        delete m_file;
-        m_file = nullptr;
+    if (!m_job || !m_job->reply()) {
         return;
     }
-
-    // 执行请求
-    m_reply->execute();
-
-    setState(State::Downloading);
-    m_speedTimer.restart();
-    m_lastBytesReceived = m_bytesReceived;
-}
-
-void DownloadTask::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal)
-{
-    // 处理断点续传的情况
-    if (m_rangeStart > 0) {
-        m_bytesReceived = m_rangeStart + bytesReceived;
-        m_bytesTotal    = m_rangeStart + bytesTotal;
-    } else {
-        m_bytesReceived = bytesReceived;
-        m_bytesTotal    = bytesTotal;
-    }
-
-    // 写入数据到文件
-    if (m_file && m_file->isOpen() && m_reply) {
-        auto dataOpt = m_reply->readAll();
-        if (dataOpt.has_value()) {
-            QByteArray data = dataOpt.value();
-            if (!data.isEmpty()) {
-                m_file->write(data);
-                m_file->flush();
-            }
-        }
-    }
-
-    // 更新下载速度
+    const auto offset = m_job->reply()->httpStatusCode() == 206 ? m_job->existingSize() : 0;
+    m_bytesReceived   = offset + received;
+    m_bytesTotal      = total > 0 ? offset + total : 0;
     updateDownloadSpeed();
-
     Q_EMIT progressChanged(m_bytesReceived, m_bytesTotal, progress());
 }
 
-void DownloadTask::onFinished()
+void DownloadTask::onFinished(QCNetworkResumableDownloadJob *job)
 {
-    cleanup();
-
-    if (m_state == State::Downloading) {
-        setState(State::Completed);
-        Q_EMIT finished();
+    if (auto *reply = job->reply()) {
+        reply->deleteLater();
     }
-
-    if (m_reply) {
-        m_reply->deleteLater();
-        m_reply = nullptr;
+    job->deleteLater();
+    if (m_job != job) {
+        return;
     }
+    m_job           = nullptr;
+    m_bytesReceived = QFileInfo(m_savePath).size();
+    if (job->error() != NetworkError::NoError) {
+        fail(job->errorString());
+        return;
+    }
+    m_bytesTotal = m_bytesReceived;
+    setState(State::Completed);
+    Q_EMIT finished();
 }
 
-void DownloadTask::onError(QCurl::NetworkError errorCode)
+void DownloadTask::fail(const QString &message)
 {
-    m_errorString = QStringLiteral("下载错误: %1 (%2)")
-                        .arg(m_reply->errorString())
-                        .arg(static_cast<int>(errorCode));
-
-    cleanup();
+    m_errorString = message;
     setState(State::Failed);
-
-    Q_EMIT error(m_errorString);
-
-    if (m_reply) {
-        m_reply->deleteLater();
-        m_reply = nullptr;
-    }
+    Q_EMIT error(message);
 }
 
 void DownloadTask::updateDownloadSpeed()

@@ -2,9 +2,9 @@
 #include "QCNetworkDownloadToDeviceJob.h"
 #include "QCNetworkError.h"
 #include "QCNetworkMultipartBody.h"
-#include "QCNetworkResumableDownloadJob.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
+#include "QCNetworkResumableDownloadJob.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -19,6 +19,8 @@ using namespace QCurl;
 
 class FileTransferDemo : public QObject
 {
+    Q_OBJECT
+
 public:
     explicit FileTransferDemo(QObject *parent = nullptr)
         : QObject(parent)
@@ -27,6 +29,7 @@ public:
         m_resumableFilePath = QDir::temp().filePath("qcurl_resumable_download.bin");
     }
 
+    /// 依次演示流式下载、上传和中断后续传，任一阶段失败均以非零退出。
     void start()
     {
         qDebug() << "========================================";
@@ -91,13 +94,13 @@ private:
         qDebug() << "[2/3] 从文件流式上传:" << url.toString();
 
         QString bodyError;
-        auto body = QCNetworkMultipartBody::fromSingleFileDevice(
-            file,
-            QStringLiteral("file"),
-            QFileInfo(*file).fileName(),
-            QStringLiteral("application/octet-stream"),
-            file->size(),
-            &bodyError);
+        auto body = QCNetworkMultipartBody::fromSingleFileDevice(file,
+                                                                 QStringLiteral("file"),
+                                                                 QFileInfo(*file).fileName(),
+                                                                 QStringLiteral(
+                                                                     "application/octet-stream"),
+                                                                 file->size(),
+                                                                 &bodyError);
         if (!body.has_value()) {
             qWarning() << "无法创建 multipart body:" << bodyError;
             file->deleteLater();
@@ -114,8 +117,18 @@ private:
             return finishDemo(1);
         }
         auto *reply = m_manager.post(request, bodyDevice, body->sizeBytes());
+        if (!reply) {
+            qWarning() << "无法创建上传请求";
+            bodyDevice->deleteLater();
+            file->deleteLater();
+            return finishDemo(1);
+        }
         bodyDevice->setParent(reply);
+        observeUpload(reply, file);
+    }
 
+    void observeUpload(QCNetworkReply *reply, QFile *file)
+    {
         connect(reply, &QCNetworkReply::uploadProgress, this, [](qint64 sent, qint64 total) {
             if (total > 0) {
                 qDebug() << "  -> 上传进度" << sent << "/" << total;
@@ -142,71 +155,110 @@ private:
         });
     }
 
+    // httpbin 的 /range 上限为 100 KiB，分块延时使本机也能观察到未完成的前缀。
+    static constexpr int kTotalBytes = 96 * 1024;
+
     void runResumableDownload()
     {
-        QFile::remove(m_resumableFilePath);
-        m_cancelledOnce = false;
+        if (QFileInfo::exists(m_resumableFilePath)) {
+            qWarning() << "演示需要空的临时目录，已有文件：" << m_resumableFilePath;
+            return finishDemo(1);
+        }
         qDebug() << "[3/3] 断点续传演示:" << m_resumableFilePath;
-        startResumableAttempt(false);
+        startResumableAttempt(0);
     }
 
-    void startResumableAttempt(bool resume)
+    void startResumableAttempt(qint64 offset)
     {
-        const int totalBytes = 131072;
-        QUrl url(baseUrl() + QStringLiteral("/range/%1").arg(totalBytes));
+        const QUrl url(baseUrl()
+                       + QStringLiteral("/range/%1?duration=1&chunk_size=4096").arg(kTotalBytes));
         auto *job = new QCNetworkResumableDownloadJob(&m_manager,
                                                       url,
                                                       m_resumableFilePath,
                                                       false,
                                                       this);
-
-        if (!resume) {
-            connect(job,
-                    &QCNetworkTransferJob::progress,
-                    this,
-                    [this, job, totalBytes](qint64 received, qint64 total) {
-                        Q_UNUSED(total);
-                        if (!m_cancelledOnce && received >= totalBytes / 3) {
-                            m_cancelledOnce = true;
-                            qDebug() << "  -> 模拟网络中断，主动取消";
-                            if (auto *reply = job->reply()) {
-                                reply->cancel();
-                            }
-                        }
-                    });
+        if (offset == 0) {
+            connect(job, &QCNetworkTransferJob::progress, this, [this, job](qint64 received, qint64) {
+                auto *reply = job->reply();
+                if (!m_cancelledOnce && received >= kTotalBytes / 3 && received < kTotalBytes
+                    && reply && reply->httpStatusCode() == 200) {
+                    m_cancelledOnce = true;
+                    qDebug() << "模拟网络中断，主动取消";
+                    reply->cancel();
+                }
+            });
         }
-
-        connect(job, &QCNetworkTransferJob::finished, this, [this, resume, totalBytes, job]() {
-            auto *reply = job->reply();
-            QFileInfo info(m_resumableFilePath);
-            if (!reply) {
-                qWarning() << "  ✗ 断点续传启动失败:" << job->errorString();
-                job->deleteLater();
-                finishDemo(1);
-                return;
-            }
-
-            if (!resume && reply->error() != NetworkError::NoError) {
-                qDebug() << "  -> 首次下载被取消，已写入" << info.size() << "字节";
+        connect(job, &QCNetworkTransferJob::finished, this, [this, job, offset] {
+            if (auto *reply = job->reply()) {
                 reply->deleteLater();
-                job->deleteLater();
-                startResumableAttempt(true);
-                return;
             }
-
-            if (reply->error() == NetworkError::NoError) {
-                qDebug() << "  ✓ 断点续传完成，最终大小" << info.size() << "/" << totalBytes
-                         << "字节";
-                finishDemo();
-            } else {
-                qWarning() << "  ✗ 断点续传失败:" << reply->errorString();
-                finishDemo(1);
-            }
-            reply->deleteLater();
             job->deleteLater();
+            if (offset == 0) {
+                resumeAfterCancellation(*job);
+            } else {
+                checkResumedDownload(*job, offset);
+            }
         });
-
         job->start();
+    }
+
+    void resumeAfterCancellation(const QCNetworkResumableDownloadJob &job)
+    {
+        const auto *reply = job.reply();
+        if (!m_cancelledOnce || job.error() != NetworkError::OperationCancelled || !reply
+            || reply->error() != NetworkError::OperationCancelled) {
+            qWarning() << "首次下载未按预期取消：" << job.errorString();
+            return finishDemo(1);
+        }
+        const auto size = QFileInfo(m_resumableFilePath).size();
+        if (size <= 0 || size >= kTotalBytes || !matchesRangeData(size)) {
+            qWarning() << "未获得有效的下载前缀，实际字节数：" << size;
+            return finishDemo(1);
+        }
+        qDebug().noquote() << QStringLiteral("已验证前缀 %1 字节，续传 Range: bytes=%1-").arg(size);
+        startResumableAttempt(size);
+    }
+
+    void checkResumedDownload(const QCNetworkResumableDownloadJob &job, qint64 offset)
+    {
+        // 传输成功后，任务仍可能在长度校验、刷新或提交文件时失败。
+        const auto *reply = job.reply();
+        if (job.error() != NetworkError::NoError) {
+            qWarning() << "续传任务失败：" << job.errorString() << "底层请求成功："
+                       << (reply && reply->error() == NetworkError::NoError);
+            return finishDemo(1);
+        }
+        if (!reply || job.existingSize() != offset || reply->httpStatusCode() != 206) {
+            qWarning() << "未按前缀续传，起点：" << job.existingSize() << "状态码："
+                       << (reply ? reply->httpStatusCode() : 0);
+            return finishDemo(1);
+        }
+        if (!matchesRangeData(kTotalBytes)) {
+            qWarning() << "续传文件与 httpbin 源数据不一致";
+            return finishDemo(1);
+        }
+        qDebug() << "断点续传完成，HTTP 206，已验证" << kTotalBytes << "字节";
+        finishDemo();
+    }
+
+    [[nodiscard]] bool matchesRangeData(qint64 expectedSize) const
+    {
+        QFile file(m_resumableFilePath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            qWarning() << "读取续传文件失败：" << file.errorString();
+            return false;
+        }
+        // httpbin 的 /range 从 a 开始，循环返回 26 个小写字母。
+        const auto bytes = file.read(expectedSize + 1);
+        if (bytes.size() != expectedSize || file.error() != QFile::NoError) {
+            return false;
+        }
+        for (qsizetype i = 0; i < bytes.size(); ++i) {
+            if (bytes.at(i) != 'a' + i % 26) {
+                return false;
+            }
+        }
+        return true;
     }
 
     void finishDemo(int exitCode = 0)
@@ -227,7 +279,9 @@ int main(int argc, char *argv[])
     QCoreApplication app(argc, argv);
 
     FileTransferDemo demo;
-    QTimer::singleShot(0, [&demo]() { demo.start(); });
+    QTimer::singleShot(0, &demo, &FileTransferDemo::start);
 
     return app.exec();
 }
+
+#include "main.moc"

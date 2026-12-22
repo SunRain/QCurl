@@ -2,6 +2,8 @@
 
 #include <QDebug>
 
+#include <utility>
+
 DownloadManager::DownloadManager(QObject *parent)
     : QObject(parent)
     , m_maxConcurrentDownloads(3) // 默认最多3个并发下载
@@ -32,15 +34,10 @@ DownloadTask *DownloadManager::addDownload(const QUrl &url, const QString &saveP
     connect(task, &DownloadTask::error, this, &DownloadManager::onTaskError);
 
     m_allTasks.append(task);
+    m_queuedTasks.enqueue(task);
     Q_EMIT taskAdded(task);
-
-    // 如果有空闲槽位,立即开始下载;否则加入队列
-    if (m_runningTasks.size() < m_maxConcurrentDownloads) {
-        startTask(task);
-    } else {
-        m_queuedTasks.enqueue(task);
-        Q_EMIT queueChanged();
-    }
+    Q_EMIT queueChanged();
+    processQueue();
 
     return task;
 }
@@ -84,49 +81,43 @@ void DownloadManager::clearCompleted()
 
 void DownloadManager::clearAll()
 {
-    // 取消所有任务
-    for (DownloadTask *task : m_allTasks) {
-        task->cancel();
+    cancelAll();
+    for (auto *task : std::as_const(m_allTasks)) {
         task->deleteLater();
     }
-
     m_allTasks.clear();
-    m_runningTasks.clear();
-    m_queuedTasks.clear();
-
     Q_EMIT queueChanged();
 }
 
 void DownloadManager::pauseAll()
 {
-    for (DownloadTask *task : m_runningTasks) {
+    // pause() 会同步从运行队列移除任务，批量操作遍历快照。
+    m_paused           = true;
+    const auto running = m_runningTasks;
+    for (auto *task : running) {
         task->pause();
     }
 }
 
 void DownloadManager::resumeAll()
 {
-    for (DownloadTask *task : m_allTasks) {
-        if (task->state() == DownloadTask::State::Paused) {
-            // 如果有空闲槽位,直接恢复;否则加入队列
-            if (m_runningTasks.size() < m_maxConcurrentDownloads) {
-                task->resume();
-            } else if (!m_queuedTasks.contains(task)) {
-                m_queuedTasks.enqueue(task);
-            }
+    m_paused = false;
+    for (auto *task : std::as_const(m_allTasks)) {
+        if (task->state() == DownloadTask::State::Paused && !m_queuedTasks.contains(task)) {
+            m_queuedTasks.enqueue(task);
         }
     }
+    processQueue();
     Q_EMIT queueChanged();
 }
 
 void DownloadManager::cancelAll()
 {
-    for (DownloadTask *task : m_allTasks) {
+    m_queuedTasks.clear();
+    m_paused = false;
+    for (auto *task : std::as_const(m_allTasks)) {
         task->cancel();
     }
-
-    m_runningTasks.clear();
-    m_queuedTasks.clear();
     Q_EMIT queueChanged();
 }
 
@@ -167,9 +158,7 @@ void DownloadManager::onTaskStateChanged(DownloadTask::State newState)
             Q_EMIT taskStarted(task);
             Q_EMIT queueChanged();
         }
-    } else if (newState == DownloadTask::State::Completed || newState == DownloadTask::State::Failed
-               || newState == DownloadTask::State::Cancelled) {
-        // 任务结束
+    } else {
         m_runningTasks.removeOne(task);
         m_queuedTasks.removeOne(task);
         Q_EMIT queueChanged();
@@ -199,17 +188,8 @@ void DownloadManager::onTaskError(const QString &errorString)
 void DownloadManager::processQueue()
 {
     // 从队列中启动任务,直到达到并发限制
-    while (m_runningTasks.size() < m_maxConcurrentDownloads && !m_queuedTasks.isEmpty()) {
-        DownloadTask *task = m_queuedTasks.dequeue();
-        startTask(task);
+    while (!m_paused && m_runningTasks.size() < m_maxConcurrentDownloads
+           && !m_queuedTasks.isEmpty()) {
+        m_queuedTasks.dequeue()->start();
     }
-}
-
-void DownloadManager::startTask(DownloadTask *task)
-{
-    if (!task) {
-        return;
-    }
-
-    task->start();
 }

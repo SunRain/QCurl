@@ -1,9 +1,9 @@
 #include "BatchRequest.h"
 
 #include <QDebug>
-#include <QTimer>
 
 #include <chrono>
+#include <utility>
 
 BatchRequest::BatchRequest(QObject *parent)
     : QObject(parent)
@@ -83,6 +83,7 @@ void BatchRequest::start()
         return;
     }
 
+    m_active = true;
     m_paused = false;
     Q_EMIT started();
 
@@ -109,17 +110,15 @@ void BatchRequest::resume()
 
 void BatchRequest::cancel()
 {
-    // 取消所有运行中的请求
-    for (auto it = m_runningRequests.begin(); it != m_runningRequests.end(); ++it) {
-        QCurl::QCNetworkReply *reply = it.value();
-        if (reply) {
-            reply->cancel();
-            reply->deleteLater();
-        }
-    }
-
-    m_runningRequests.clear();
+    // cancel() 会同步发出 finished，先撤下全部尝试，避免取消又触发重试。
+    m_active = false;
+    m_paused = false;
     m_pendingRequests.clear();
+    const auto running = std::exchange(m_runningRequests, {});
+    for (auto *reply : running) {
+        reply->cancel();
+        reply->deleteLater();
+    }
 
     Q_EMIT cancelled();
 }
@@ -176,45 +175,35 @@ BatchRequest::RequestInfo BatchRequest::getRequestInfo(const QString &id) const
 
 void BatchRequest::processQueue()
 {
-    if (m_paused) {
-        return;
+    while (m_active && !m_paused && m_runningRequests.size() < m_maxConcurrent
+           && !m_pendingRequests.isEmpty()) {
+        startRequest(m_pendingRequests.takeFirst());
     }
 
-    // 启动待处理的请求，直到达到并发上限
-    while (m_runningRequests.size() < m_maxConcurrent && !m_pendingRequests.isEmpty()) {
-        QString id = m_pendingRequests.takeFirst();
-        startRequest(id);
-    }
-
-    // 检查是否全部完成
-    if (m_runningRequests.isEmpty() && m_pendingRequests.isEmpty()) {
+    if (m_active && m_runningRequests.isEmpty() && m_pendingRequests.isEmpty()) {
+        m_active = false;
         Q_EMIT allCompleted();
     }
 }
 
-void BatchRequest::startRequest(const QString &id)
+BatchRequest::RequestInfo *BatchRequest::findRequest(const QString &id)
 {
-    // 查找请求信息
-    RequestInfo *info = nullptr;
-    for (int i = 0; i < m_requests.size(); ++i) {
-        if (m_requests[i].id == id) {
-            info = &m_requests[i];
-            break;
+    for (auto &info : m_requests) {
+        if (info.id == id) {
+            return &info;
         }
     }
+    return nullptr;
+}
 
-    if (!info) {
-        qWarning() << "[BatchRequest] 请求不存在:" << id;
-        return;
-    }
-
-    // 创建请求
+void BatchRequest::startRequest(const QString &id)
+{
+    const auto *info = findRequest(id);
+    Q_ASSERT(info);
     QCurl::QCNetworkRequest request(info->url);
     request.setTimeout(std::chrono::seconds(m_timeout));
 
-    // 发起请求
     QCurl::QCNetworkReply *reply = nullptr;
-
     switch (info->method) {
         case RequestMethod::GET:
             reply = m_manager->get(request);
@@ -228,147 +217,56 @@ void BatchRequest::startRequest(const QString &id)
     }
 
     if (!reply) {
-        qWarning() << "[BatchRequest] 创建请求失败:" << id;
+        finishAttempt(id, nullptr);
         return;
     }
-
-    // 连接信号
-    connect(reply, &QCurl::QCNetworkReply::finished, this, &BatchRequest::onRequestFinished);
-    connect(reply, &QCurl::QCNetworkReply::errorOccurred, this, &BatchRequest::onRequestError);
-
-    // 保存请求映射
-    reply->setProperty("requestId", QVariant(id));
-    m_runningRequests[id] = reply;
-
-    // 执行请求
-    reply->execute();
-
+    m_runningRequests.insert(id, reply);
+    connect(reply, &QCurl::QCNetworkReply::finished, this, [this, id, reply] {
+        if (m_runningRequests.value(id) != reply) {
+            return;
+        }
+        m_runningRequests.remove(id);
+        reply->deleteLater();
+        finishAttempt(id, reply);
+        processQueue();
+    });
     Q_EMIT requestStarted(id);
-
-    // 更新进度
-    Q_EMIT requestProgress(completedCount(),
-                           totalCount(),
-                           (totalCount() > 0) ? (completedCount() * 100.0 / totalCount()) : 0.0);
 }
 
-void BatchRequest::retryRequest(const QString &id)
+void BatchRequest::finishAttempt(const QString &id, QCurl::QCNetworkReply *reply)
 {
-    // 查找请求信息
-    RequestInfo *info = nullptr;
-    for (int i = 0; i < m_requests.size(); ++i) {
-        if (m_requests[i].id == id) {
-            info = &m_requests[i];
-            break;
+    auto *info = findRequest(id);
+    Q_ASSERT(info);
+    const bool success = reply && reply->error() == QCurl::NetworkError::NoError;
+    if (success) {
+        info->responseData = reply->readAll().value_or(QByteArray());
+        info->errorString.clear();
+    } else {
+        const QString message = reply ? reply->errorString() : QStringLiteral("创建请求失败");
+        info->errorString     = message;
+        if (info->retryCount < info->maxRetries) {
+            ++info->retryCount;
+            m_pendingRequests.prepend(id);
+            Q_EMIT error(id, message);
+            return;
         }
     }
 
-    if (!info) {
-        return;
+    info->completed = true;
+    info->success   = success;
+    if (!success) {
+        const auto message = info->errorString;
+        Q_EMIT error(id, message);
     }
-
-    if (info->retryCount < info->maxRetries) {
-        info->retryCount++;
-        qDebug() << "[BatchRequest] 重试请求" << id << "(" << info->retryCount << "/"
-                 << info->maxRetries << ")";
-
-        // 重新加入队列（保持原优先级）
-        m_pendingRequests.prepend(id);
-        processQueue();
-    } else {
-        qWarning() << "[BatchRequest] 请求失败，超过最大重试次数:" << id;
-        info->completed = true;
-        info->success   = false;
-
-        Q_EMIT requestCompleted(id, false);
-        Q_EMIT requestProgress(completedCount(),
-                               totalCount(),
-                               (totalCount() > 0) ? (completedCount() * 100.0 / totalCount()) : 0.0);
-
-        processQueue();
+    Q_EMIT requestCompleted(id, success);
+    const int completed = completedCount();
+    const int total     = totalCount();
+    if (total > 0) {
+        Q_EMIT requestProgress(completed, total, completed * 100.0 / total);
     }
 }
 
 QString BatchRequest::generateRequestId()
 {
-    return QString("req_%1").arg(++m_requestCounter);
-}
-
-void BatchRequest::onRequestFinished()
-{
-    auto *reply = qobject_cast<QCurl::QCNetworkReply *>(sender());
-    if (!reply) {
-        return;
-    }
-
-    QString id = reply->property("requestId").toString();
-
-    // 查找请求信息
-    RequestInfo *info = nullptr;
-    for (int i = 0; i < m_requests.size(); ++i) {
-        if (m_requests[i].id == id) {
-            info = &m_requests[i];
-            break;
-        }
-    }
-
-    if (info) {
-        // 读取响应数据
-        auto dataOpt = reply->readAll();
-        if (dataOpt.has_value()) {
-            info->responseData = dataOpt.value();
-        }
-
-        info->completed = true;
-        info->success   = true;
-
-        Q_EMIT requestCompleted(id, true);
-    }
-
-    // 从运行列表中移除
-    m_runningRequests.remove(id);
-    reply->deleteLater();
-
-    // 更新进度
-    Q_EMIT requestProgress(completedCount(),
-                           totalCount(),
-                           (totalCount() > 0) ? (completedCount() * 100.0 / totalCount()) : 0.0);
-
-    // 处理下一个请求
-    processQueue();
-}
-
-void BatchRequest::onRequestError(QCurl::NetworkError errorCode)
-{
-    auto *reply = qobject_cast<QCurl::QCNetworkReply *>(sender());
-    if (!reply) {
-        return;
-    }
-
-    QString id          = reply->property("requestId").toString();
-    QString errorString = reply->errorString();
-
-    qWarning() << "[BatchRequest] 请求失败:" << id << errorString << "("
-               << static_cast<int>(errorCode) << ")";
-
-    // 查找请求信息
-    RequestInfo *info = nullptr;
-    for (int i = 0; i < m_requests.size(); ++i) {
-        if (m_requests[i].id == id) {
-            info = &m_requests[i];
-            break;
-        }
-    }
-
-    if (info) {
-        info->errorString = errorString;
-    }
-
-    // 从运行列表中移除
-    m_runningRequests.remove(id);
-    reply->deleteLater();
-
-    Q_EMIT error(id, errorString);
-
-    // 尝试重试
-    retryRequest(id);
+    return QStringLiteral("req_%1").arg(++m_requestCounter);
 }

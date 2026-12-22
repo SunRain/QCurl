@@ -2,8 +2,11 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QFile>
+#include <QSocketNotifier>
 #include <QTextStream>
-#include <QTimer>
+
+#include <cstdio>
 
 // 工具函数：格式化文件大小
 QString formatSize(qint64 bytes)
@@ -55,13 +58,25 @@ class FileDownloadDemo : public QObject
     Q_OBJECT
 
 public:
-    FileDownloadDemo(QObject *parent = nullptr)
+    explicit FileDownloadDemo(QObject *parent = nullptr)
         : QObject(parent)
         , m_manager(new DownloadManager(this))
+        , m_notifier(fileno(stdin), QSocketNotifier::Read, this)
         , m_taskCounter(0)
     {
         setupSignals();
+    }
+
+    /// 由事件循环监听标准输入，菜单等待期间下载仍可推进。
+    [[nodiscard]] bool start()
+    {
+        if (!m_input.open(stdin, QIODevice::ReadOnly | QIODevice::Unbuffered)) {
+            qWarning() << "无法读取标准输入：" << m_input.errorString();
+            return false;
+        }
+        connect(&m_notifier, &QSocketNotifier::activated, this, &FileDownloadDemo::readInput);
         showMenu();
+        return true;
     }
 
 private Q_SLOTS:
@@ -109,87 +124,113 @@ private Q_SLOTS:
         out << "========================================\n";
         out << "请选择操作: ";
         out.flush();
-
-        processInput();
     }
 
-    void processInput()
+    void readInput()
     {
-        QTextStream in(stdin);
-        QString input = in.readLine().trimmed();
-
-        if (input == "1") {
-            addDownloadTask();
-        } else if (input == "2") {
-            showAllTasks();
-        } else if (input == "3") {
-            m_manager->pauseAll();
-            qDebug() << "[暂停所有任务]";
-            showMenu();
-        } else if (input == "4") {
-            m_manager->resumeAll();
-            qDebug() << "[恢复所有任务]";
-            showMenu();
-        } else if (input == "5") {
-            m_manager->cancelAll();
-            qDebug() << "[取消所有任务]";
-            showMenu();
-        } else if (input == "6") {
-            m_manager->clearCompleted();
-            qDebug() << "[已清理完成任务]";
-            showMenu();
-        } else if (input == "7") {
-            setMaxConcurrent();
-        } else if (input == "8") {
-            quickTest();
-        } else if (input == "0") {
-            qDebug() << "退出程序";
+        // 单次只读已到达的数据。管道可一次送来多行，也可能只送来半行。
+        char chunk[4096];
+        const auto size = m_input.read(chunk, sizeof(chunk));
+        if (size <= 0) {
+            m_notifier.setEnabled(false);
+            if (size < 0) {
+                qWarning() << "读取输入失败：" << m_input.errorString();
+                QCoreApplication::exit(1);
+                return;
+            }
+            if (!m_buffer.isEmpty()) {
+                processInput(QString::fromUtf8(m_buffer).trimmed());
+            }
             QCoreApplication::quit();
-        } else {
-            qDebug() << "无效选项，请重新选择";
-            showMenu();
-        }
-    }
-
-    void addDownloadTask()
-    {
-        QTextStream in(stdin);
-        QTextStream out(stdout);
-
-        out << "请输入下载 URL: ";
-        out.flush();
-        QString url = in.readLine().trimmed();
-
-        if (url.isEmpty()) {
-            qDebug() << "URL 不能为空";
-            showMenu();
             return;
         }
+        m_buffer.append(chunk, size);
+        while (m_notifier.isEnabled()) {
+            const auto end = m_buffer.indexOf('\n');
+            if (end < 0) {
+                break;
+            }
+            const auto line = QString::fromUtf8(m_buffer.first(end)).trimmed();
+            m_buffer.remove(0, end + 1);
+            processInput(line);
+        }
+    }
 
-        out << "请输入保存路径（留空使用默认）: ";
-        out.flush();
-        QString savePath = in.readLine().trimmed();
+    void processInput(const QString &input)
+    {
+        if (m_prompt == Prompt::Url) {
+            if (!input.isEmpty()) {
+                m_url    = QUrl(input);
+                m_prompt = Prompt::Path;
+                QTextStream(stdout) << "请输入保存路径（留空使用默认）: " << Qt::flush;
+                return;
+            }
+            qWarning() << "URL 不能为空";
+        } else if (m_prompt == Prompt::Path) {
+            addDownloadTask(input);
+        } else if (m_prompt == Prompt::Concurrency) {
+            setMaxConcurrent(input);
+        } else if (input == QStringLiteral("1")) {
+            m_prompt = Prompt::Url;
+            QTextStream(stdout) << "请输入下载 URL: " << Qt::flush;
+            return;
+        } else if (input == QStringLiteral("7")) {
+            m_prompt = Prompt::Concurrency;
+            QTextStream(stdout) << "请输入最大并发数 (1-10): " << Qt::flush;
+            return;
+        } else if (input == QStringLiteral("0")) {
+            m_notifier.setEnabled(false);
+            qDebug() << "退出程序";
+            QCoreApplication::quit();
+            return;
+        } else {
+            runCommand(input);
+        }
+        m_prompt = Prompt::Menu;
+        showMenu();
+    }
 
+    void runCommand(const QString &input)
+    {
+        if (input == QStringLiteral("2")) {
+            showAllTasks();
+        } else if (input == QStringLiteral("3")) {
+            m_manager->pauseAll();
+            qDebug() << "[暂停所有任务]";
+        } else if (input == QStringLiteral("4")) {
+            m_manager->resumeAll();
+            qDebug() << "[恢复所有任务]";
+        } else if (input == QStringLiteral("5")) {
+            m_manager->cancelAll();
+            qDebug() << "[取消所有任务]";
+        } else if (input == QStringLiteral("6")) {
+            m_manager->clearCompleted();
+            qDebug() << "[已清理完成任务]";
+        } else if (input == QStringLiteral("8")) {
+            quickTest();
+        } else {
+            qWarning() << "无效选项，请重新选择";
+        }
+    }
+
+    void addDownloadTask(QString savePath)
+    {
         if (savePath.isEmpty()) {
-            QUrl qurl(url);
-            QString fileName = qurl.fileName();
+            QString fileName = m_url.fileName();
             if (fileName.isEmpty()) {
-                fileName = QString("download_%1.bin").arg(++m_taskCounter);
+                fileName = QStringLiteral("download_%1.bin").arg(++m_taskCounter);
             }
             savePath = "./downloads/" + fileName;
         }
 
-        DownloadTask *task = m_manager->addDownload(QUrl(url), savePath);
+        auto *task = m_manager->addDownload(m_url, savePath);
 
         // 连接进度信号
         connect(task,
                 &DownloadTask::progressChanged,
                 this,
-                [task](qint64 received, qint64 total, double percentage) {
-                    Q_UNUSED(received);
-                    Q_UNUSED(total);
-                    static int lastPercentage = -1;
-                    int currentPercentage     = static_cast<int>(percentage);
+                [task, lastPercentage = -1](qint64, qint64, double percentage) mutable {
+                    int currentPercentage = static_cast<int>(percentage);
 
                     // 每5%输出一次进度
                     if (currentPercentage != lastPercentage && currentPercentage % 5 == 0) {
@@ -200,8 +241,7 @@ private Q_SLOTS:
                     }
                 });
 
-        qDebug() << "[已添加任务]" << url << "->" << savePath;
-        showMenu();
+        qDebug() << "[已添加任务]" << m_url << "->" << savePath;
     }
 
     void showAllTasks()
@@ -235,20 +275,12 @@ private Q_SLOTS:
         }
         out << "==============================\n";
         out.flush();
-
-        showMenu();
     }
 
-    void setMaxConcurrent()
+    void setMaxConcurrent(const QString &input)
     {
-        QTextStream in(stdin);
-        QTextStream out(stdout);
-
-        out << "请输入最大并发数 (1-10): ";
-        out.flush();
-
         bool ok;
-        int max = in.readLine().trimmed().toInt(&ok);
+        const int max = input.toInt(&ok);
 
         if (ok && max >= 1 && max <= 10) {
             m_manager->setMaxConcurrentDownloads(max);
@@ -256,8 +288,6 @@ private Q_SLOTS:
         } else {
             qDebug() << "无效输入，请输入 1-10 之间的数字";
         }
-
-        showMenu();
     }
 
     void quickTest()
@@ -275,12 +305,21 @@ private Q_SLOTS:
         m_manager->addDownload(QUrl("https://httpbin.org/json"), "./downloads/test.json");
 
         qDebug() << "[提示] 3个测试任务已添加，请在菜单选择'2'查看进度\n";
-
-        showMenu();
     }
 
 private:
+    enum class Prompt {
+        Menu,
+        Url,
+        Path,
+        Concurrency,
+    };
     DownloadManager *m_manager;
+    QSocketNotifier m_notifier;
+    QFile m_input;
+    QByteArray m_buffer;
+    Prompt m_prompt = Prompt::Menu;
+    QUrl m_url;
     int m_taskCounter;
 };
 
@@ -294,6 +333,9 @@ int main(int argc, char *argv[])
     qDebug() << "========================================\n";
 
     FileDownloadDemo demo;
+    if (!demo.start()) {
+        return 1;
+    }
 
     return app.exec();
 }

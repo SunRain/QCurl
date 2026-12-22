@@ -8,7 +8,6 @@
 #include <QObject>
 #include <QString>
 #include <QUrl>
-#include <QVariant>
 
 /**
  * @brief 批量请求管理器
@@ -55,7 +54,7 @@ public:
     void setMaxConcurrent(int max); ///< 设置最大并发数（默认5）
     int maxConcurrent() const { return m_maxConcurrent; }
 
-    void setMaxRetries(int retries); ///< 设置最大重试次数（默认3）
+    void setMaxRetries(int retries); ///< 设置后续加入请求的最大重试次数（默认 3）
     int maxRetries() const { return m_maxRetries; }
 
     void setTimeout(int seconds); ///< 设置超时时间（默认30秒）
@@ -99,14 +98,11 @@ Q_SIGNALS:
     void allCompleted();
     void error(const QString &id, const QString &errorString);
 
-private Q_SLOTS:
-    void onRequestFinished();
-    void onRequestError(QCurl::NetworkError errorCode);
-
 private:
     void processQueue();
     void startRequest(const QString &id);
-    void retryRequest(const QString &id);
+    void finishAttempt(const QString &id, QCurl::QCNetworkReply *reply);
+    RequestInfo *findRequest(const QString &id);
     QString generateRequestId();
 
 private:
@@ -116,10 +112,11 @@ private:
     QList<QString> m_pendingRequests;                         ///< 待处理队列（按优先级排序）
     QMap<QString, QCurl::QCNetworkReply *> m_runningRequests; ///< 运行中的请求
 
-    int m_maxConcurrent;  ///< 最大并发数
-    int m_maxRetries;     ///< 最大重试次数
-    int m_timeout;        ///< 超时时间（秒）
-    bool m_paused;        ///< 是否暂停
+    int m_maxConcurrent; ///< 最大并发数
+    int m_maxRetries;    ///< 最大重试次数
+    int m_timeout;       ///< 超时时间（秒）
+    bool m_paused;       ///< 是否暂停
+    bool m_active = false;
     int m_requestCounter; ///< 请求计数器（用于生成ID）
 };
 

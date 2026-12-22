@@ -1,11 +1,10 @@
 #ifndef DOWNLOADTASK_H
 #define DOWNLOADTASK_H
 
-#include <QCNetworkAccessManager.h>
-#include <QCNetworkReply.h>
-#include <QCNetworkRequest.h>
+#include "QCNetworkAccessManager.h"
+#include "QCNetworkResumableDownloadJob.h"
+
 #include <QElapsedTimer>
-#include <QFile>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -16,7 +15,7 @@
  * 功能特性:
  * - 断点续传支持 (使用 HTTP Range 请求)
  * - 实时进度跟踪
- * - 错误处理和自动重试
+ * - 文件写入与续传错误处理
  * - 下载速度计算
  */
 class DownloadTask : public QObject
@@ -34,9 +33,7 @@ public:
     };
 
     explicit DownloadTask(const QUrl &url, const QString &savePath, QObject *parent = nullptr);
-    ~DownloadTask();
 
-    // Getters
     QUrl url() const { return m_url; }
     QString savePath() const { return m_savePath; }
     State state() const { return m_state; }
@@ -44,7 +41,7 @@ public:
     qint64 bytesTotal() const { return m_bytesTotal; }
     double progress() const;
     QString errorString() const { return m_errorString; }
-    double downloadSpeed() const { return m_downloadSpeed; } // bytes per second
+    double downloadSpeed() const { return m_downloadSpeed; } ///< 字节/秒
 
     // 操作方法
     void start();  ///< 开始下载
@@ -61,35 +58,31 @@ Q_SIGNALS:
 
 private Q_SLOTS:
     void onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal);
-    void onFinished();
-    void onError(QCurl::NetworkError errorCode);
 
 private:
     void setState(State newState);
-    void cleanup();
-    qint64 getExistingFileSize();
-    void startDownloadInternal(qint64 rangeStart = 0);
+    void stop(State state);
+    void onFinished(QCurl::QCNetworkResumableDownloadJob *job);
+    void fail(const QString &message);
     void updateDownloadSpeed();
 
 private:
     QUrl m_url;
     QString m_savePath;
-    State m_state;
+    State m_state = State::Idle;
 
-    QCurl::QCNetworkAccessManager *m_manager;
-    QCurl::QCNetworkReply *m_reply;
-    QFile *m_file;
+    QCurl::QCNetworkAccessManager m_manager;
+    QCurl::QCNetworkResumableDownloadJob *m_job = nullptr;
 
-    qint64 m_bytesReceived;
-    qint64 m_bytesTotal;
-    qint64 m_rangeStart; ///< 断点续传起始位置
+    qint64 m_bytesReceived = 0;
+    qint64 m_bytesTotal    = 0;
 
     QString m_errorString;
 
     // 速度计算
-    qint64 m_lastBytesReceived;
+    qint64 m_lastBytesReceived = 0;
     QElapsedTimer m_speedTimer;
-    double m_downloadSpeed;
+    double m_downloadSpeed = 0;
 };
 
 #endif // DOWNLOADTASK_H

@@ -63,10 +63,10 @@ private Q_SLOTS:
 
 private:
     void processQueue();
-    void startTask(DownloadTask *task);
 
 private:
     int m_maxConcurrentDownloads;
+    bool m_paused = false;
 
     QList<DownloadTask *> m_allTasks;     ///< 所有任务
     QList<DownloadTask *> m_runningTasks; ///< 正在下载的任务

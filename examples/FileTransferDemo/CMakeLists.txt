@@ -21,6 +21,7 @@ target_link_libraries(FileTransferDemo
 )
 
 set_target_properties(FileTransferDemo PROPERTIES
+    AUTOMOC ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 

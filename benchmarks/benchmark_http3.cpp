@@ -1,436 +1,165 @@
 /**
- * @file benchmark_http3.cpp
- * @brief HTTP/3 性能基准测试
- *
- * 对比 HTTP/1.1, HTTP/2, HTTP/3 在不同场景下的性能表现。
- *
- * 测试场景：
- * 1. 单个大文件下载（10MB）
- * 2. 多个小文件并发下载（100 x 10KB）
- * 3. 高延迟网络环境模拟
- *
- * 性能指标：
- * - 吞吐量（MB/s）
- * - 总耗时（毫秒）
- * - 连接建立时间（毫秒）
- * - 平均延迟（毫秒）
+ * @brief 比较单次 GET、十次串行 GET 和一次 HEAD 的全程耗时。
+ * 可用 QCURL_HTTP3_TEST_URL 指定同一个本地地址，QCURL_HTTP3_TEST_CA 指定其测试证书。
  */
+#include "QCNetworkAccessManager.h"
+#include "QCNetworkHttpVersion.h"
+#include "QCNetworkReply.h"
+#include "QCNetworkRequest.h"
+#include "QCNetworkSslConfig.h"
 
-#include <QCoreApplication>
-#include <QTest>
 #include <QElapsedTimer>
 #include <QEventLoop>
-#include <QFile>
+#include <QMap>
+#include <QTest>
 #include <QTextStream>
 
+#include <chrono>
 #include <curl/curl.h>
-
-#include "QCNetworkAccessManager.h"
-#include "QCNetworkRequest.h"
-#include "QCNetworkReply.h"
-#include "QCNetworkHttpVersion.h"
+#include <utility>
 
 using namespace QCurl;
 
-/**
- * @brief HTTP/3 性能基准测试类
- */
+namespace {
+
+QByteArray finalProtocol(const QCNetworkReply &reply)
+{
+    // 原始头可能包含代理、临时响应或重定向。只认最后一个状态行，并与终态码核对。
+    QByteArray statusLine;
+    for (const auto &line : reply.rawHeaderData().split('\n')) {
+        if (line.startsWith("HTTP/")) {
+            statusLine = line;
+        }
+    }
+    const auto fields = statusLine.simplified().split(' ');
+    if (fields.size() < 2 || fields.at(1) != QByteArray::number(reply.httpStatusCode())) {
+        return {};
+    }
+    return fields.first();
+}
+
+} // namespace
+
 class BenchmarkHttp3 : public QObject
 {
     Q_OBJECT
 
 private Q_SLOTS:
-    void initTestCase();
+    void transfer_data();
+    void transfer();
     void cleanupTestCase();
 
-    // 基准测试方法
-    void benchmark_LargeFile_Http1_1();
-    void benchmark_LargeFile_Http2();
-    void benchmark_LargeFile_Http3();
-
-    void benchmark_MultipleSmallFiles_Http1_1();
-    void benchmark_MultipleSmallFiles_Http2();
-    void benchmark_MultipleSmallFiles_Http3();
-
-    void benchmark_ConnectionSetup_Http1_1();
-    void benchmark_ConnectionSetup_Http2();
-    void benchmark_ConnectionSetup_Http3();
-
 private:
-    /**
-     * @brief 检查 HTTP/3 支持
-     */
-    bool isHttp3Supported() const;
-
-    /**
-     * @brief 下载单个文件并计时
-     */
-    struct BenchmarkResult {
-        bool success;
-        qint64 totalTime;        // 总耗时（毫秒）
-        qint64 bytesDownloaded;  // 下载字节数
-        double throughput;       // 吞吐量（MB/s）
-        QString errorString;
+    struct Result
+    {
+        QByteArray scenario;
+        QByteArray protocol;
+        qint64 elapsedNs;
+        qint64 bytes;
     };
 
-    BenchmarkResult downloadFile(const QUrl &url, QCNetworkHttpVersion httpVersion);
-
-    /**
-     * @brief 并发下载多个文件
-     */
-    BenchmarkResult downloadMultipleFiles(const QList<QUrl> &urls, QCNetworkHttpVersion httpVersion, int concurrency);
-
-    /**
-     * @brief 测试连接建立时间
-     */
-    qint64 measureConnectionSetup(const QUrl &url, QCNetworkHttpVersion httpVersion);
-
-    /**
-     * @brief 生成性能报告
-     */
-    void generateReport();
-
-    QCNetworkAccessManager *m_manager = nullptr;
-    QTextStream m_output{stdout};
-
-    // 测试结果存储
-    struct TestResult {
-        QString testName;
-        QString httpVersion;
-        qint64 totalTime;
-        double throughput;
-        qint64 bytesDownloaded;
-    };
-    QList<TestResult> m_results;
+    QCNetworkAccessManager m_manager;
+    QMap<QByteArray, Result> m_results;
 };
 
-void BenchmarkHttp3::initTestCase()
+void BenchmarkHttp3::transfer_data()
 {
-    m_manager = new QCNetworkAccessManager(this);
+    QTest::addColumn<QCNetworkHttpVersion>("version");
+    QTest::addColumn<QByteArray>("expected");
+    QTest::addColumn<QUrl>("url");
+    QTest::addColumn<bool>("head");
+    QTest::addColumn<int>("count");
 
-    // 检查 HTTP/3 支持
-    curl_version_info_data *ver = curl_version_info(CURLVERSION_NOW);
-    m_output << "libcurl 版本: " << ver->version << "\n";
-    m_output << "HTTP/3 支持: " << (isHttp3Supported() ? "yes" : "no") << "\n";
+    const auto addRows = [](QCNetworkHttpVersion version, const QByteArray &protocol) {
+        const auto target = [](const QString &url) {
+            return QUrl(qEnvironmentVariable("QCURL_HTTP3_TEST_URL", url));
+        };
+        QTest::newRow(("GET-" + protocol).constData())
+            << version << protocol
+            << target(QStringLiteral("https://speed.cloudflare.com/cdn-cgi/trace")) << false << 1;
+        QTest::newRow(("GETx10-" + protocol).constData())
+            << version << protocol << target(QStringLiteral("https://httpbin.org/bytes/10240"))
+            << false << 10;
+        QTest::newRow(("HEAD-" + protocol).constData())
+            << version << protocol << target(QStringLiteral("https://www.cloudflare.com")) << true
+            << 1;
+    };
+    addRows(QCNetworkHttpVersion::Http1_1, "HTTP/1.1");
+    addRows(QCNetworkHttpVersion::Http2, "HTTP/2");
+    addRows(QCNetworkHttpVersion::Http3, "HTTP/3");
+}
 
-    if (!isHttp3Supported()) {
-        m_output << "HTTP/3 不可用，相关测试将跳过\n";
+void BenchmarkHttp3::transfer()
+{
+    QFETCH(QCNetworkHttpVersion, version);
+    QFETCH(QByteArray, expected);
+    QFETCH(QUrl, url);
+    QFETCH(bool, head);
+    QFETCH(int, count);
+    // Qt Test 可能先预热同一行，后续测量失败时不能留下预热结果。
+    const QByteArray tag = QTest::currentDataTag();
+    m_results.remove(tag);
+    if (version == QCNetworkHttpVersion::Http3
+        && !(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP3)) {
+        QSKIP("当前 libcurl 不支持 HTTP/3");
     }
-    m_output << "\n";
+
+    QCNetworkRequest request(url);
+    request.setHttpVersion(version);
+    request.setTimeout(std::chrono::seconds(10));
+    const auto ca = qEnvironmentVariable("QCURL_HTTP3_TEST_CA");
+    if (!ca.isEmpty() && qEnvironmentVariableIsSet("QCURL_HTTP3_TEST_URL")) {
+        QCNetworkSslConfig ssl;
+        ssl.setCaCertPath(ca);
+        request.setSslConfig(ssl);
+    }
+    qint64 bytes = 0;
+    QElapsedTimer timer;
+    timer.start();
+    for (int i = 0; i < count; ++i) {
+        QEventLoop loop;
+        auto *reply = head ? m_manager.head(request) : m_manager.get(request);
+        QVERIFY2(reply, "未创建请求");
+        connect(reply, &QCNetworkReply::finished, &loop, &QEventLoop::quit);
+        if (!reply->isFinished()) {
+            loop.exec();
+        }
+        reply->deleteLater();
+
+        QVERIFY2(reply->error() == NetworkError::NoError, qPrintable(reply->errorString()));
+        const int status = reply->httpStatusCode();
+        QVERIFY2(status >= 200 && status < 300,
+                 qPrintable(QStringLiteral("最终状态码：%1").arg(status)));
+        const auto actual = finalProtocol(*reply);
+        if (actual.isEmpty()) {
+            QSKIP("无法确认最终协议");
+        }
+        if (actual != expected) {
+            QSKIP(("实际协议与样本不符：" + actual).constData());
+        }
+        bytes += reply->bytesReceived();
+    }
+
+    // 只在整组通过后发布一次，避免自动计时把失败或降级也算作有效测量。
+    const auto elapsed        = timer.nsecsElapsed();
+    const QByteArray scenario = head ? "HEAD 全程" : count == 1 ? "单次 GET" : "十次串行 GET";
+    m_results.insert(tag, {scenario, expected, elapsed, bytes});
+    QTest::setBenchmarkResult(elapsed, QTest::WalltimeNanoseconds);
 }
 
 void BenchmarkHttp3::cleanupTestCase()
 {
-    delete m_manager;
-
-    generateReport();
-}
-
-bool BenchmarkHttp3::isHttp3Supported() const
-{
-#ifdef CURL_HTTP_VERSION_3
-    curl_version_info_data *ver = curl_version_info(CURLVERSION_NOW);
-    if (ver->features & CURL_VERSION_HTTP3) {
-        return true;
-    }
-#endif
-    return false;
-}
-
-BenchmarkHttp3::BenchmarkResult BenchmarkHttp3::downloadFile(const QUrl &url, QCNetworkHttpVersion httpVersion)
-{
-    BenchmarkResult result;
-    result.success = false;
-    result.totalTime = 0;
-    result.bytesDownloaded = 0;
-    result.throughput = 0.0;
-
-    QCNetworkRequest request(url);
-    request.setHttpVersion(httpVersion);
-
-	QElapsedTimer timer;
-	timer.start();
-
-	QCNetworkReply *reply = m_manager->get(request);
-	QEventLoop loop;
-	connect(reply, &QCNetworkReply::finished, &loop, &QEventLoop::quit);
-
-	loop.exec();
-
-	result.totalTime = timer.elapsed();
-
-	if (reply->error() == NetworkError::NoError) {
-		result.success = true;
-		result.bytesDownloaded = reply->bytesReceived();
-
-		// 计算吞吐量 (MB/s)
-		if (result.totalTime > 0) {
-			double seconds = result.totalTime / 1000.0;
-			double megabytes = result.bytesDownloaded / (1024.0 * 1024.0);
-			result.throughput = megabytes / seconds;
-		}
-	} else {
-		result.errorString = reply->errorString();
-	}
-
-    reply->deleteLater();
-    return result;
-}
-
-BenchmarkHttp3::BenchmarkResult BenchmarkHttp3::downloadMultipleFiles(
-	const QList<QUrl> &urls, QCNetworkHttpVersion httpVersion, int concurrency)
-{
-	Q_UNUSED(concurrency)
-
-	BenchmarkResult result;
-	result.success = true;
-	result.totalTime = 0;
-	result.bytesDownloaded = 0;
-	result.throughput = 0.0;
-
-    QElapsedTimer timer;
-    timer.start();
-
-    // 简化实现：顺序下载（实际应该并发）
-    for (const QUrl &url : urls) {
-        BenchmarkResult fileResult = downloadFile(url, httpVersion);
-        if (!fileResult.success) {
-            result.success = false;
-            result.errorString = fileResult.errorString;
-            break;
+    QTextStream out(stdout);
+    out << "有效样本：" << m_results.size() << '\n';
+    for (const auto &result : std::as_const(m_results)) {
+        out << result.scenario << " " << result.protocol << "：" << result.elapsedNs / 1e6
+            << " ms，" << result.bytes << " 字节";
+        if (result.bytes > 0 && result.elapsedNs > 0) {
+            out << "，" << result.bytes * 1e9 / result.elapsedNs / (1024 * 1024) << " MiB/s";
         }
-        result.bytesDownloaded += fileResult.bytesDownloaded;
-    }
-
-    result.totalTime = timer.elapsed();
-
-    if (result.success) {
-        double seconds = result.totalTime / 1000.0;
-        double megabytes = result.bytesDownloaded / (1024.0 * 1024.0);
-        result.throughput = megabytes / seconds;
-    }
-
-    return result;
-}
-
-qint64 BenchmarkHttp3::measureConnectionSetup(const QUrl &url, QCNetworkHttpVersion httpVersion)
-{
-	QCNetworkRequest request(url);
-	request.setHttpVersion(httpVersion);
-
-	QElapsedTimer timer;
-	timer.start();
-
-	QCNetworkReply *reply = m_manager->head(request);
-	QEventLoop loop;
-	connect(reply, &QCNetworkReply::finished, &loop, &QEventLoop::quit);
-
-	loop.exec();
-
-    qint64 elapsed = timer.elapsed();
-    reply->deleteLater();
-
-    return elapsed;
-}
-
-void BenchmarkHttp3::generateReport()
-{
-    if (m_results.isEmpty()) {
-        m_output << "无测试结果\n";
-        return;
-    }
-
-    m_output << "性能对比报告\n";
-    m_output << "\n";
-
-    // 按测试分组
-    QMap<QString, QList<TestResult>> groupedResults;
-    for (const TestResult &result : m_results) {
-        groupedResults[result.testName].append(result);
-    }
-
-    // 输出每组结果
-    for (auto it = groupedResults.constBegin(); it != groupedResults.constEnd(); ++it) {
-        m_output << "【" << it.key() << "】\n";
-        m_output << QString("%-15s %15s %15s %15s\n")
-                       .arg("HTTP版本", "总耗时(ms)", "吞吐量(MB/s)", "数据量(MB)");
-        m_output << QString("-").repeated(60) << "\n";
-
-        for (const TestResult &result : it.value()) {
-            double sizeMB = result.bytesDownloaded / (1024.0 * 1024.0);
-            m_output << QString("%-15s %15d %15.2f %15.2f\n")
-                           .arg(result.httpVersion)
-                           .arg(result.totalTime)
-                           .arg(result.throughput)
-                           .arg(sizeMB);
-        }
-        m_output << "\n";
+        out << '\n';
     }
 }
 
-void BenchmarkHttp3::benchmark_LargeFile_Http1_1()
-{
-    // 使用 Cloudflare 的测试文件（10MB）
-    QUrl url("https://speed.cloudflare.com/cdn-cgi/trace");
-
-    QBENCHMARK {
-        BenchmarkResult result = downloadFile(url, QCNetworkHttpVersion::Http1_1);
-
-        if (result.success) {
-            TestResult testResult;
-            testResult.testName = "大文件下载";
-            testResult.httpVersion = "HTTP/1.1";
-            testResult.totalTime = result.totalTime;
-            testResult.throughput = result.throughput;
-            testResult.bytesDownloaded = result.bytesDownloaded;
-            m_results.append(testResult);
-        }
-    }
-}
-
-void BenchmarkHttp3::benchmark_LargeFile_Http2()
-{
-    QUrl url("https://speed.cloudflare.com/cdn-cgi/trace");
-
-    QBENCHMARK {
-        BenchmarkResult result = downloadFile(url, QCNetworkHttpVersion::Http2);
-
-        if (result.success) {
-            TestResult testResult;
-            testResult.testName = "大文件下载";
-            testResult.httpVersion = "HTTP/2";
-            testResult.totalTime = result.totalTime;
-            testResult.throughput = result.throughput;
-            testResult.bytesDownloaded = result.bytesDownloaded;
-            m_results.append(testResult);
-        }
-    }
-}
-
-void BenchmarkHttp3::benchmark_LargeFile_Http3()
-{
-    if (!isHttp3Supported()) {
-        QSKIP("HTTP/3 不支持");
-    }
-
-    QUrl url("https://speed.cloudflare.com/cdn-cgi/trace");
-
-    QBENCHMARK {
-        BenchmarkResult result = downloadFile(url, QCNetworkHttpVersion::Http3);
-
-        if (result.success) {
-            TestResult testResult;
-            testResult.testName = "大文件下载";
-            testResult.httpVersion = "HTTP/3";
-            testResult.totalTime = result.totalTime;
-            testResult.throughput = result.throughput;
-            testResult.bytesDownloaded = result.bytesDownloaded;
-            m_results.append(testResult);
-        }
-    }
-}
-
-void BenchmarkHttp3::benchmark_MultipleSmallFiles_Http1_1()
-{
-    // 使用多个小文件URL
-    QList<QUrl> urls;
-    for (int i = 0; i < 10; ++i) {
-        urls << QUrl("https://httpbin.org/bytes/10240");  // 10KB each
-    }
-
-    QBENCHMARK {
-        BenchmarkResult result = downloadMultipleFiles(urls, QCNetworkHttpVersion::Http1_1, 5);
-
-        if (result.success) {
-            TestResult testResult;
-            testResult.testName = "多文件并发";
-            testResult.httpVersion = "HTTP/1.1";
-            testResult.totalTime = result.totalTime;
-            testResult.throughput = result.throughput;
-            testResult.bytesDownloaded = result.bytesDownloaded;
-            m_results.append(testResult);
-        }
-    }
-}
-
-void BenchmarkHttp3::benchmark_MultipleSmallFiles_Http2()
-{
-    QList<QUrl> urls;
-    for (int i = 0; i < 10; ++i) {
-        urls << QUrl("https://httpbin.org/bytes/10240");
-    }
-
-    QBENCHMARK {
-        BenchmarkResult result = downloadMultipleFiles(urls, QCNetworkHttpVersion::Http2, 5);
-
-        if (result.success) {
-            TestResult testResult;
-            testResult.testName = "多文件并发";
-            testResult.httpVersion = "HTTP/2";
-            testResult.totalTime = result.totalTime;
-            testResult.throughput = result.throughput;
-            testResult.bytesDownloaded = result.bytesDownloaded;
-            m_results.append(testResult);
-        }
-    }
-}
-
-void BenchmarkHttp3::benchmark_MultipleSmallFiles_Http3()
-{
-    if (!isHttp3Supported()) {
-        QSKIP("HTTP/3 不支持");
-    }
-
-    QList<QUrl> urls;
-    for (int i = 0; i < 10; ++i) {
-        urls << QUrl("https://httpbin.org/bytes/10240");
-    }
-
-    QBENCHMARK {
-        BenchmarkResult result = downloadMultipleFiles(urls, QCNetworkHttpVersion::Http3, 5);
-
-        if (result.success) {
-            TestResult testResult;
-            testResult.testName = "多文件并发";
-            testResult.httpVersion = "HTTP/3";
-            testResult.totalTime = result.totalTime;
-            testResult.throughput = result.throughput;
-            testResult.bytesDownloaded = result.bytesDownloaded;
-            m_results.append(testResult);
-        }
-    }
-}
-
-void BenchmarkHttp3::benchmark_ConnectionSetup_Http1_1()
-{
-    QUrl url("https://www.cloudflare.com");
-
-    QBENCHMARK {
-        measureConnectionSetup(url, QCNetworkHttpVersion::Http1_1);
-    }
-}
-
-void BenchmarkHttp3::benchmark_ConnectionSetup_Http2()
-{
-    QUrl url("https://www.cloudflare.com");
-
-    QBENCHMARK {
-        measureConnectionSetup(url, QCNetworkHttpVersion::Http2);
-    }
-}
-
-void BenchmarkHttp3::benchmark_ConnectionSetup_Http3()
-{
-    if (!isHttp3Supported()) {
-        QSKIP("HTTP/3 不支持");
-    }
-
-    QUrl url("https://www.cloudflare.com");
-
-    QBENCHMARK {
-        measureConnectionSetup(url, QCNetworkHttpVersion::Http3);
-    }
-}
-
-QTEST_MAIN(BenchmarkHttp3)
+QTEST_GUILESS_MAIN(BenchmarkHttp3)
 #include "benchmark_http3.moc"
