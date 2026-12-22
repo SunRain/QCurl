@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QMetaObject>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QVariant>
 
@@ -27,6 +28,12 @@ QString noEventLoopMessage()
 {
     return QStringLiteral(
         "QCNetworkResumableDownloadJob: owner 线程缺少 Qt 事件循环，无法排队启动");
+}
+
+QString redirectNotFollowedMessage(int status)
+{
+    return QStringLiteral("QCNetworkResumableDownloadJob: HTTP %1 重定向未跟随，拒绝交付响应")
+        .arg(status);
 }
 
 } // namespace
@@ -148,26 +155,35 @@ void QCNetworkResumableDownloadJob::doStart()
              QStringLiteral("QCNetworkResumableDownloadJob: manager 在请求准备期间失效"));
         return;
     }
-    auto *networkReply = safeManager->d_func()
-                             ->createPreparedManagedReply(*preparedRequest,
-                                                          HttpMethod::Get,
-                                                          Internal::makeEmptyRequestBody(),
-                                                          middlewaresSnapshot,
-                                                          this);
+    const QPointer<QCNetworkReply> safeReply
+        = safeManager->d_func()->createCacheAwareReply(*preparedRequest,
+                                                       HttpMethod::Get,
+                                                       Internal::makeEmptyRequestBody());
+    // 覆盖所有创建早返，等 writer、中间件和调度钩子全部退出后才允许发布终态。
+    const auto finishCreation = qScopeGuard([safeReply, safeJob]() {
+        if (safeReply) {
+            safeReply->d_func()->finishManagedReplyCreation();
+            if (!safeJob || safeJob->reply() != safeReply) {
+                safeReply->deleteLater();
+            }
+        }
+    });
     if (!safeJob || isFinished()) {
         return;
     }
-    if (!networkReply) {
+    if (!safeManager || !safeReply) {
         fail(NetworkError::OperationCancelled,
-             QStringLiteral("QCNetworkResumableDownloadJob: reply 在中间件回调中失效"));
+             QStringLiteral("QCNetworkResumableDownloadJob: 创建 reply 时管理器失效"));
         return;
     }
 
-    const QPointer<QCNetworkReply> safeReply(networkReply);
-    attachDownloadReply(networkReply, hadExistingFile);
-
+    // 在中间件有机会执行请求前接好写入、回滚和终态处理。
+    attachDownloadReply(safeReply, hadExistingFile);
     if (safeJob && !isFinished() && safeManager && safeReply) {
-        safeManager->d_func()->startPreparedReply(safeReply.data(), *preparedRequest);
+        safeManager->d_func()->prepareManagedReply(safeReply, middlewaresSnapshot, this);
+    }
+    if (safeJob && !isFinished() && safeManager && safeReply) {
+        safeManager->d_func()->startPreparedReply(safeReply, *preparedRequest);
     }
 }
 
@@ -175,6 +191,8 @@ void QCNetworkResumableDownloadJob::attachDownloadReply(QCNetworkReply *networkR
                                                         bool hadExistingFile)
 {
     Q_D(QCNetworkResumableDownloadJob);
+    networkReply->d_func()->transferState->response.setDeliveryConstraint(
+        Internal::ReplyDeliveryConstraint::RejectRedirects);
     d->writer = std::make_unique<Internal::ResumableDownloadWriter>(d->savePath,
                                                                     d->existingSize,
                                                                     hadExistingFile);
@@ -189,16 +207,15 @@ void QCNetworkResumableDownloadJob::attachDownloadReply(QCNetworkReply *networkR
     });
     setReply(networkReply);
 
-    networkReply->setProperty(Internal::replyproperties::kResumableExistingSize,
-                              QVariant::fromValue(d->existingSize));
-
     QObject::connect(networkReply,
                      &QCNetworkReply::downloadProgress,
                      this,
                      [this](qint64 received, qint64 total) { Q_EMIT progress(received, total); });
     QObject::connect(networkReply, &QCNetworkReply::readyRead, this, [this, networkReply]() {
         Q_D(QCNetworkResumableDownloadJob);
-        if (!d->writer || isFinished()) {
+        const auto &response = networkReply->d_func()->transferState->response;
+        if (!d->writer || isFinished() || !response.targetResponseConfirmed()
+            || !response.deliveryAllowed()) {
             return;
         }
         if (const auto error = d->writer->writeChunk(networkReply); error.has_value()) {
@@ -208,19 +225,9 @@ void QCNetworkResumableDownloadJob::attachDownloadReply(QCNetworkReply *networkR
     QObject::connect(networkReply, &QCNetworkReply::finished, this, [this, networkReply]() {
         handleReplyFinished(networkReply);
     });
-    if (networkReply->isFinished()) {
-        // 保留构造后再连接信号也能收到终态的使用合同。
-        QPointer<QCNetworkReply> safeReply(networkReply);
-        QMetaObject::invokeMethod(
-            this,
-            [this, safeReply]() {
-                if (isFinished() || !safeReply) {
-                    return;
-                }
-                handleReplyFinished(safeReply.data());
-            },
-            Qt::QueuedConnection);
-    }
+    // 属性变更可以同步触发事件；此时写入与终态处理都已就绪。
+    networkReply->setProperty(Internal::replyproperties::kResumableExistingSize,
+                              QVariant::fromValue(d->existingSize));
 }
 
 QCNetworkResumableDownloadJob::~QCNetworkResumableDownloadJob()
@@ -240,6 +247,22 @@ void QCNetworkResumableDownloadJob::handleReplyFinished(QCNetworkReply *networkR
     if (isFinished()) {
         d->writer.reset();
         return;
+    }
+
+    if (networkReply->error() == NetworkError::NoError) {
+        const auto &response = networkReply->d_func()->transferState->response;
+        if (!response.targetResponseConfirmed()) {
+            d->writer.reset();
+            fail(NetworkError::InvalidRequest,
+                 QStringLiteral("QCNetworkResumableDownloadJob: 无法确认最终目标响应"));
+            return;
+        }
+        if (!response.deliveryAllowed()) {
+            d->writer.reset();
+            fail(NetworkError::RedirectNotFollowed,
+                 redirectNotFollowedMessage(networkReply->httpStatusCode()));
+            return;
+        }
     }
 
     std::optional<QString> commitError;

@@ -27,7 +27,11 @@ class QCNetworkRequest;
  * 一旦响应数据交付设备，本次请求失败后不再透明重试，即使设备可以 seek 也不会读取、
  * 截断或回滚调用方数据。尚未交付响应体时仍遵循请求原有的重试安全策略。
  *
- * 任务在报告成功前会将 reply 缓冲区中的剩余正文写入设备，包括挂接时已经成功完成的 reply。
+ * 仅在目标普通响应已确认后读取正文并写入设备；成功终态仍无法确认目标时报告 InvalidRequest。
+ * 已知 HTTP 失败时不写入错误页。完整收到但未跟随的 301/302/303/307/308 也会在写入前
+ * 以 RedirectNotFollowed 结束任务；底层 reply 保留真实 3xx、响应头、未消费正文和底层错误。
+ * 传输中拒写会中止 reply；成功终态后写入剩余正文失败时，仅任务报告失败。调用方应以任务的
+ * finished() 和 error() 判断交付结果。
  * @note 错误生命周期：设备校验、打开或写入错误进入基类的唯一失败终态；成功时错误为空，
  * `finished()` 后状态固定，任务不会继续写入设备。
  * @note QObject 借用合同：`manager` 与 `device` 必须非空，均为 non-owning 借用；调用方须保活
@@ -79,6 +83,8 @@ private:
     /// 在 start() 之后执行校验、reply 创建和信号连接。
     void doStart();
     Q_DECL_HIDDEN bool validateStart();
+    Q_DECL_HIDDEN void startDownloadReply(QCNetworkReply *networkReply,
+                                          const QCNetworkRequest &request);
     Q_DECL_HIDDEN void attachDownloadReply(QCNetworkReply *networkReply);
     Q_DECL_HIDDEN void handleReplyFinished();
     Q_DECL_HIDDEN void writeAvailableData();

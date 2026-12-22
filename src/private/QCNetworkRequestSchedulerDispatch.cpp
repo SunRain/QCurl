@@ -2,6 +2,7 @@
 // Copyright (c) 2025 QCurl Project
 
 #include "QCNetworkReply.h"
+#include "QCNetworkReply_p.h"
 #include "QCNetworkRequestScheduler_p.h"
 
 #include <QThread>
@@ -65,6 +66,8 @@ void QCNetworkRequestScheduler::dispatchReplyExecution(RequestId id,
         safeScheduler->onRequestFinished(id);
         return;
     }
+    // requestAboutToStart 的同步槽也可能取消请求，只有复核票据后才放行。
+    safeReply->d_func()->awaitingScheduler = false;
     safeReply->execute();
     if (!safeScheduler || !safeReply || !safeScheduler->isStartTicketValid(id, ticket)) {
         return;

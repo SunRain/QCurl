@@ -105,6 +105,12 @@ Internal::SignalEmissionResult QCNetworkReplyPrivate::setState(ReplyState newSta
     if (newState == ReplyState::Finished || newState == ReplyState::Error) {
         holder->response.parseHeaders();
     }
+    if (lifecycle.isTerminal() && managedReplyCreationInProgress) {
+        creationTerminalNotificationPending = true;
+        creationTerminalState               = newState;
+        creationTerminalFlowChange          = terminalFlowChange;
+        return Internal::SignalEmissionResult::Alive;
+    }
     if (notificationBarrier) {
         queueStateNotification(notificationBarrier, newState, terminalFlowChange);
         return Internal::SignalEmissionResult::Alive;
@@ -116,24 +122,36 @@ void QCNetworkReplyPrivate::queueStateNotification(QObject *barrier,
                                                    ReplyState state,
                                                    const Internal::ReplyFlowChange &flowChange)
 {
-    // 不在 token 派生析构栈内投递；receiver 销毁会撤销事件，闭包不访问 token。
-    // destroyed 回调或外层 owner 析构若推进嵌套循环，仍可能提前处理本通知。
+    // 成员析构早于 QPointer 失效；独立通知票据必须先撤销，分发前也先消费。
     pendingTerminalNotification = QSharedPointer<bool>::create(true);
-    QObject::connect(
-        barrier,
-        &QObject::destroyed,
-        qObject(),
-        [this,
-         observer = QPointer<QCNetworkReply>(qObject()),
-         pending  = pendingTerminalNotification,
-         state,
-         flowChange]() {
-            // 成员析构早于 QPointer 失效；独立通知票据必须先撤销，分发前也先消费。
-            if (observer && std::exchange(*pending, false)) {
-                Q_UNUSED(publishState(state, flowChange));
-            }
-        },
-        Qt::QueuedConnection);
+    const QPointer<QCNetworkReply> observer(qObject());
+    const auto pending = pendingTerminalNotification;
+    const auto publish = [this, observer, pending, state, flowChange]() {
+        if (observer && std::exchange(*pending, false)) {
+            Q_UNUSED(publishState(state, flowChange));
+        }
+    };
+    if (barrier) {
+        // 不在 token 派生析构栈内分发；只在屏障销毁后排队，闭包不访问 token。
+        QObject::connect(barrier, &QObject::destroyed, qObject(), publish, Qt::QueuedConnection);
+    } else {
+        // 创建期取消要等最后一个可重入创建/调度钩子退出，不能被其嵌套循环提前处理。
+        QMetaObject::invokeMethod(qObject(), publish, Qt::QueuedConnection);
+    }
+}
+
+void QCNetworkReplyPrivate::finishManagedReplyCreation()
+{
+    if (!managedReplyCreationInProgress) {
+        return;
+    }
+    managedReplyCreationInProgress = false;
+    if (!creationTerminalNotificationPending) {
+        return;
+    }
+
+    creationTerminalNotificationPending = false;
+    queueStateNotification(nullptr, creationTerminalState, creationTerminalFlowChange);
 }
 
 Internal::SignalEmissionResult QCNetworkReplyPrivate::publishState(

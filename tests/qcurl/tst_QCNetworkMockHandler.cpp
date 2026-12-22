@@ -2,6 +2,7 @@
 // Copyright (c) 2025 QCurl Project
 
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkDownloadToDeviceJob.h"
 #include "QCNetworkError.h"
 #include "QCNetworkMockHandler.h"
 #include "QCNetworkReply.h"
@@ -10,6 +11,7 @@
 #include "QCNetworkTimeoutConfig.h"
 #include "qcnetwork_mock_test_support.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -70,6 +72,8 @@ private Q_SLOTS:
     void readyReadHasResponseMetadata();
     void testGlobalDelayApplied();
     void testRequestCapture();
+    void refusedMockBodyLimit_data();
+    void refusedMockBodyLimit();
     void testRetryAfterMetadata_data();
     void testRetryAfterMetadata();
     void testCapturedRequestAccessorsAndTimeoutClearing();
@@ -485,7 +489,7 @@ void TestQCNetworkMockHandler::testCapturedRequestAccessorsAndTimeoutClearing()
 {
     QCNetworkCapturedRequest request;
     const QUrl url(QStringLiteral("http://example.com/mock/value"));
-    QVERIFY(request.followLocation());
+    QVERIFY(!request.followLocation());
     QVERIFY(!request.connectTimeoutMs().has_value());
     QVERIFY(!request.totalTimeoutMs().has_value());
 
@@ -605,6 +609,60 @@ void TestQCNetworkMockHandler::testRetryAfterMetadata()
     QCOMPARE(reply->retryAttemptCount(), 0);
     QCOMPARE(reply->cumulativeRetryDelay(), std::chrono::milliseconds(0));
     reply->deleteLater();
+}
+
+void TestQCNetworkMockHandler::refusedMockBodyLimit_data()
+{
+    QTest::addColumn<bool>("chaos");
+    QTest::addColumn<int>("status");
+    for (const bool chaos : {false, true}) {
+        for (const int status : {302, 404, 503}) {
+            const auto name = QByteArray(chaos ? "chunks-" : "whole-") + QByteArray::number(status);
+            QTest::newRow(name.constData()) << chaos << status;
+        }
+    }
+}
+
+void TestQCNetworkMockHandler::refusedMockBodyLimit()
+{
+    QFETCH(bool, chaos);
+    QFETCH(int, status);
+    const auto restore = restoreMockChaosOnExit();
+    qputenv("QCURL_TEST_MOCK_CHAOS", chaos ? "seed=7;max_chunk_bytes=65536;action=none" : "0");
+    const QUrl url(QStringLiteral("http://mock.invalid/body-limit"));
+    const QByteArray body(1024 * 1024 + 1, 'x');
+    m_mockHandler.enqueueResponse(HttpMethod::Get, url, body, status);
+    m_mockHandler.enqueueResponse(HttpMethod::Get, url, "success", 200);
+    TestSupport::setMockHandler(*m_manager, &m_mockHandler);
+    QCNetworkRequest request(url);
+    if (status == 503) {
+        auto retry = QCNetworkRetryPolicy::standardRetry();
+        QCOMPARE(retry.setMaxRetries(1), QCNetworkRetryPolicy::UpdateResult::Applied);
+        QCOMPARE(retry.setInitialDelay(std::chrono::milliseconds(1)),
+                 QCNetworkRetryPolicy::UpdateResult::Applied);
+        request.setRetryPolicy(retry);
+    }
+    QBuffer output;
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QCNetworkDownloadToDeviceJob job(m_manager, request, &output);
+    QSignalSpy done(&job, &QCNetworkTransferJob::finished);
+    job.start();
+    QVERIFY(done.wait(3000));
+    const auto *reply = job.reply();
+    QVERIFY(reply);
+    QVERIFY(!reply->diagnosticCurlCode());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    if (status == 503) {
+        QCOMPARE(job.error(), NetworkError::NoError);
+        QCOMPARE(reply->retryAttemptCount(), 1);
+        QCOMPARE(output.data(), QByteArray("success"));
+    } else {
+        QCOMPARE(job.error(),
+                 status == 404 ? NetworkError::HttpNotFound : NetworkError::BodyTooLarge);
+        QVERIFY(output.data().isEmpty());
+        QVERIFY(reply->bytesAvailable() <= 1024 * 1024);
+        QVERIFY(reply->errorString().contains(QStringLiteral("有界保留未完成")));
+    }
 }
 
 QTEST_MAIN(TestQCNetworkMockHandler)

@@ -64,7 +64,7 @@ class QCURL_EXPORT QCNetworkAccessManager : public QObject
 {
     Q_OBJECT
 public:
-    /// 构造网络访问管理器，并确保 libcurl 全局状态已初始化。
+    /// 创建调度器、注册 Qt 元类型。libcurl 运行时在首次需要时初始化。
     explicit QCNetworkAccessManager(QObject *parent = nullptr);
 
     /// 析构网络访问管理器；已创建的 reply 仍遵循 Qt 对象生命周期。

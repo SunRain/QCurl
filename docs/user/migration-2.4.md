@@ -21,6 +21,17 @@ pkg-config --exists 'qcurl >= 2.4.0' 'qcurl < 2.5.0'
 
 Other Extras 对 `qcurl-other-extras` 使用相同范围，包内仍精确依赖同版 Core。Qt 6.10.3、libcurl 8.14.1、CMake 3.16 和 C++17/GCC 11 下限不变；HTTP/3 与 WebSocket 仍取决于实际依赖能力。Core 不新增 `Qt6::CorePrivate` 依赖。
 
+## 重定向默认值与下载 Job 交付
+
+`QCNetworkRequest` 与 `QCNetworkRedirectConfig` 的重定向默认值改为关闭。依赖自动访问目标的请求、
+包括诊断探测，必须显式设置 `request.setFollowLocation(true)`；无参 `setFollowLocation()` 不再提供。
+普通 Reply 继续将 3xx 作为真实响应公开，不映射成 HTTP 或 libcurl 错误。
+
+`QCNetworkResumableDownloadJob` 和 `QCNetworkDownloadToDeviceJob` 对未跟随的 301/302/303/307/308
+在任何目标写入、截断、覆盖或空提交前失败，使用 `NetworkError::RedirectNotFollowed`；它是 Job
+交付错误，`isHttpError()` 和 `isCurlError()` 均为 false。Reply 仍保留真实状态、头、未消费正文和
+原生诊断；若传输本身失败，传输错误优先。显式跟随且最终传输成功时，Job 照常交付最终响应。
+
 ## 有序重复请求头与可观测结果
 
 请求头改为唯一的有序字段对列表，不再按名称排序。将只遍历名称的 `rawHeaderList()`
@@ -203,6 +214,13 @@ Core / Blocking 的 `diagnosticCurlCode()` 从 `int` 改为 `std::optional<int>`
 复制、移动、交换 Blocking 结果保留内部真实快照，不再由 consumer 人工填值。
 所有消费端必须重编，不可混用返回类型变更前的旧二进制和新 DSO。
 
+### 资源与默认代理路径
+
+下载 Job 拒读或目标未确认阶段使用原 Reply 的 1 MiB 未读硬限，不再触发无消费者的
+软背压等待环；上限按实际回调（含解压后）字节，整块拒绝，不是总内存上限。
+未跟随重定向完整未超限时才报 `RedirectNotFollowed`；底层错误和本地超限保持各自身份。
+Core 原始 header 流预算改为每 native attempt 8 MiB，换段只保留当前字段索引，
+不再因链累计约 1 MiB 误伤预算内的五跳响应；不承诺无限输入 parity。
 
 
 

@@ -47,6 +47,18 @@ void verifyDestructionResult(QCNetworkTransferJob *job,
                              const QString &target,
                              int phase)
 {
+    if (phase == 2) {
+        // 写入端在响应中间件之前完成，释放对象不应反转已提交的成功结果。
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        if (target == "job") {
+            QVERIFY(!job);
+        } else {
+            QVERIFY(job);
+            QCOMPARE(job->error(), NetworkError::NoError);
+        }
+        return;
+    }
     if (target == "job") {
         QVERIFY(!job);
         return;
@@ -312,6 +324,16 @@ void tst_QCNetworkMiddlewareConsumers::downloadDestruction()
     CallbackMiddleware middleware;
     CallbackMiddleware following;
     const auto destroy = [&](QCNetworkReply *reply) {
+        if (phase == 2) {
+            QVERIFY(job->isFinished());
+            if (resumable) {
+                QFile file(directory.filePath("output"));
+                QVERIFY(file.open(QIODevice::ReadOnly));
+                QCOMPARE(file.readAll(), QByteArrayLiteral("payload"));
+            } else {
+                QCOMPARE(device->data(), QByteArrayLiteral("payload"));
+            }
+        }
         if (target == "manager") {
             manager.reset();
         } else if (target == "job") {

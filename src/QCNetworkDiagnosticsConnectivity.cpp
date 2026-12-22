@@ -367,6 +367,7 @@ QFuture<DiagResult> QCNetworkDiagnostics::probeHTTP(const QUrl &url,
     const QFuture<DiagResult> future = state->future();
     auto *manager                    = new QCNetworkAccessManager(state);
     QCNetworkRequest request(url);
+    request.setFollowLocation(true);
     request.setTimeout(options.timeout());
     request.setConnectTimeout(options.timeout());
 

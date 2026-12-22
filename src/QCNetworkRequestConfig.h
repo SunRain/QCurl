@@ -128,7 +128,7 @@ public:
     /// 交换共享状态，不分离或分配数据。
     void swap(QCNetworkRedirectConfig &other) noexcept;
 
-    /// 返回是否跟随重定向；默认开启。
+    /// 返回是否跟随重定向；默认关闭。
     [[nodiscard]] bool followLocation() const;
     /// 设置是否跟随重定向。
     void setFollowLocation(bool enabled);

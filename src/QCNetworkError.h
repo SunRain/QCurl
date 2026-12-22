@@ -22,6 +22,7 @@ namespace QCurl {
  * - 0-99: 无错误和通用错误
  * - 100-199: 连接错误
  * - 400-599: HTTP 状态码错误
+ * - 200-299: 应用层交付错误
  * - 1000+: libcurl 底层错误（CURLE_* + 1000）
  *
  */
@@ -56,12 +57,13 @@ enum class NetworkError {
     // 应用层错误
     OperationCancelled    = 42,  ///< 操作被用户取消
     InvalidRequest        = 3,   ///< 无效的请求（URL 格式错误等）
-    BodyTooLarge          = 200, ///< 响应头缓冲或 Blocking Extras 内存响应体超过上限
+    BodyTooLarge          = 200, ///< 原始头、下载 Job 拒读未读量或 Blocking 内存响应体超限
     OutputDeviceError     = 201, ///< Blocking Extras 输出设备写入失败
     InputDeviceError      = 202, ///< Blocking Extras 输入设备读取失败
     ReplayNotSupported    = 203, ///< Blocking Extras 输入设备不支持重放
     CallbackError         = 204, ///< Blocking Extras 回调执行失败
     UnsupportedCapability = 205, ///< 请求显式能力当前运行时不支持
+    RedirectNotFollowed   = 206, ///< 下载任务未跟随重定向，拒绝交付响应
     Unknown               = 99,  ///< 未知错误
 };
 

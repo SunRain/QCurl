@@ -558,6 +558,7 @@ void tst_QCBlockingNetworkClient::streamPostRedirect()
     QVERIFY(origin.start());
     auto request = makeRequest(origin.url());
     request.setTimeout(std::chrono::milliseconds(2000));
+    request.setFollowLocation(true);
     if (keepPost) {
         request.setPostRedirectPolicy(QCNetworkPostRedirectPolicy::KeepPost302);
     }

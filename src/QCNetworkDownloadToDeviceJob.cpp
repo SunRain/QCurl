@@ -6,12 +6,14 @@
 #include "QCNetworkHttpMethod.h"
 #include "QCNetworkMiddleware.h"
 #include "QCNetworkReply.h"
+#include "QCNetworkReply_p.h"
 #include "QCNetworkRequest.h"
 #include "private/QCRequestPipeline_p.h"
 #include "private/QCThreading_p.h"
 
 #include <QIODevice>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QTimer>
 
 namespace QCurl {
@@ -64,6 +66,12 @@ QString noEventLoopMessage()
 QString deviceDestroyedMessage()
 {
     return QStringLiteral("QCNetworkDownloadToDeviceJob: 目标 QIODevice 在传输中被销毁");
+}
+
+QString redirectNotFollowedMessage(int status)
+{
+    return QStringLiteral("QCNetworkDownloadToDeviceJob: HTTP %1 重定向未跟随，拒绝交付响应")
+        .arg(status);
 }
 
 } // namespace
@@ -163,51 +171,61 @@ void QCNetworkDownloadToDeviceJob::doStart()
              QStringLiteral("QCNetworkDownloadToDeviceJob: manager 在请求准备期间失效"));
         return;
     }
-    auto *networkReply = safeManager->d_func()
-                             ->createPreparedManagedReply(*preparedRequest,
-                                                          HttpMethod::Get,
-                                                          Internal::makeEmptyRequestBody(),
-                                                          middlewaresSnapshot,
-                                                          this);
+    const QPointer<QCNetworkReply> safeReply
+        = safeManager->d_func()->createCacheAwareReply(*preparedRequest,
+                                                       HttpMethod::Get,
+                                                       Internal::makeEmptyRequestBody());
+    // 包含创建钩子后的校验早返；嵌套事件循环不能在创建栈内提前取得终态通知。
+    const auto finishCreation = qScopeGuard([safeReply, safeJob]() {
+        if (safeReply) {
+            safeReply->d_func()->finishManagedReplyCreation();
+            if (!safeJob || safeJob->reply() != safeReply) {
+                safeReply->deleteLater();
+            }
+        }
+    });
     if (!safeJob || isFinished()) {
         return;
     }
-    if (!networkReply) {
+    if (!safeManager || !safeReply) {
         fail(NetworkError::OperationCancelled,
-             QStringLiteral("QCNetworkDownloadToDeviceJob: reply 在中间件回调中失效"));
+             QStringLiteral("QCNetworkDownloadToDeviceJob: 创建 reply 时管理器失效"));
         return;
     }
-    const QPointer<QCNetworkReply> safeReply(networkReply);
-    if (!d->device || !d->device->isWritable()) {
-        networkReply->deleteLater();
+    if (!d->device || d->device->thread() != thread() || !d->device->isWritable()) {
         fail(NetworkError::InvalidRequest, invalidDeviceMessage());
         return;
     }
-    attachDownloadReply(networkReply);
+    // 中间件可以同步执行并读取正文，先让设备成为第一个消费者。
+    attachDownloadReply(safeReply);
     if (safeJob && !isFinished() && safeManager && safeReply) {
-        safeManager->d_func()->startPreparedReply(safeReply.data(), *preparedRequest);
+        safeManager->d_func()->prepareManagedReply(safeReply, middlewaresSnapshot, this);
     }
+    if (safeJob && !isFinished() && safeManager && safeReply) {
+        startDownloadReply(safeReply, *preparedRequest);
+    }
+}
+
+void QCNetworkDownloadToDeviceJob::startDownloadReply(QCNetworkReply *networkReply,
+                                                      const QCNetworkRequest &request)
+{
+    Q_D(QCNetworkDownloadToDeviceJob);
+    if (networkReply->isFinished()) {
+        return;
+    }
+    if (!d->device || d->device->thread() != thread() || !d->device->isWritable()) {
+        networkReply->abortWithError(NetworkError::InvalidRequest, invalidDeviceMessage());
+        return;
+    }
+    d->manager->d_func()->startPreparedReply(networkReply, request);
 }
 
 void QCNetworkDownloadToDeviceJob::attachDownloadReply(QCNetworkReply *networkReply)
 {
     Q_D(QCNetworkDownloadToDeviceJob);
-    const QPointer<QIODevice> safeDevice(d->device);
-    auto *device = safeDevice.data();
+    networkReply->d_func()->transferState->response.setDeliveryConstraint(
+        Internal::ReplyDeliveryConstraint::RejectRedirectsAndErrors);
     setReply(networkReply);
-    QPointer<QCNetworkReply> safeReply(networkReply);
-    QPointer<QCNetworkDownloadToDeviceJob> safeJob(this);
-    QObject::connect(device, &QObject::destroyed, networkReply, [safeReply, safeJob]() {
-        const QString message = deviceDestroyedMessage();
-        // 先提交任务终态，避免 reply 销毁观察器将设备错误覆盖为 OperationCancelled。
-        if (safeJob) {
-            safeJob->fail(NetworkError::InvalidRequest, message);
-        }
-        if (safeReply) {
-            safeReply->abortWithError(NetworkError::InvalidRequest, message);
-        }
-    });
-
     QObject::connect(networkReply,
                      &QCNetworkReply::downloadProgress,
                      this,
@@ -221,9 +239,28 @@ void QCNetworkDownloadToDeviceJob::attachDownloadReply(QCNetworkReply *networkRe
                      &QCNetworkReply::finished,
                      this,
                      &QCNetworkDownloadToDeviceJob::handleReplyFinished);
-    if (networkReply->isFinished()) {
-        handleReplyFinished();
-    }
+
+    // 自定义设备的 connectNotify 可能重入，注册后不再使用未受保护的指针。
+    const QPointer<QCNetworkReply> safeReply(networkReply);
+    const QPointer<QCNetworkDownloadToDeviceJob> safeJob(this);
+    QObject::connect(d->device, &QObject::destroyed, networkReply, [safeReply, safeJob]() {
+        const QString message = deviceDestroyedMessage();
+        if (safeReply && safeReply->isFinished()) {
+            return;
+        }
+        if (safeReply && safeReply->d_func()->managedReplyCreationInProgress) {
+            // 创建期只提交 Reply 终态；Job 与中间件等外层 guard 退出后统一收尾。
+            safeReply->abortWithError(NetworkError::InvalidRequest, message);
+            return;
+        }
+        // 传输期先提交任务终态，避免 reply 销毁观察器覆盖设备错误。
+        if (safeJob) {
+            safeJob->fail(NetworkError::InvalidRequest, message);
+        }
+        if (safeReply) {
+            safeReply->abortWithError(NetworkError::InvalidRequest, message);
+        }
+    });
 }
 
 void QCNetworkDownloadToDeviceJob::handleReplyFinished()
@@ -232,6 +269,19 @@ void QCNetworkDownloadToDeviceJob::handleReplyFinished()
         return;
     }
     const QPointer<QCNetworkReply> safeReply(reply());
+    if (safeReply && safeReply->error() == NetworkError::NoError) {
+        const auto &response = safeReply->d_func()->transferState->response;
+        if (!response.targetResponseConfirmed()) {
+            fail(NetworkError::InvalidRequest,
+                 QStringLiteral("QCNetworkDownloadToDeviceJob: 无法确认最终目标响应"));
+            return;
+        }
+        if (!response.deliveryAllowed()) {
+            fail(NetworkError::RedirectNotFollowed,
+                 redirectNotFollowedMessage(safeReply->httpStatusCode()));
+            return;
+        }
+    }
     if (safeReply && safeReply->error() == NetworkError::NoError
         && safeReply->bytesAvailable() > 0) {
         const QPointer<QCNetworkDownloadToDeviceJob> safeJob(this);
@@ -252,6 +302,10 @@ void QCNetworkDownloadToDeviceJob::writeAvailableData()
     if (isFinished() || !safeReply) {
         return;
     }
+    const auto &response = safeReply->d_func()->transferState->response;
+    if (!response.targetResponseConfirmed() || !response.deliveryAllowed()) {
+        return;
+    }
     const auto failWrite = [this, &safeReply](const QString &message) {
         if (safeReply->isFinished()) {
             // 已完成的 reply 不再接受中止，设备错误由 job 自己报告。
@@ -260,7 +314,7 @@ void QCNetworkDownloadToDeviceJob::writeAvailableData()
             safeReply->abortWithError(NetworkError::InvalidRequest, message);
         }
     };
-    if (!safeDevice || !safeDevice->isWritable()) {
+    if (!safeDevice || safeDevice->thread() != thread() || !safeDevice->isWritable()) {
         failWrite(invalidDeviceMessage());
         return;
     }

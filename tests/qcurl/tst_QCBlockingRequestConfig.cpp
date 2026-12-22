@@ -291,7 +291,9 @@ void tst_QCBlockingRequestConfig::rejectsHttpRedirectToFtp()
     UploadEchoServer server(std::move(plan));
     QVERIFY(server.start());
 
-    const auto result = makeClient().get(makeRequest(server.url(QStringLiteral("/redirect"))));
+    auto request = makeRequest(server.url(QStringLiteral("/redirect")));
+    request.setFollowLocation(true);
+    const auto result = makeClient().get(request);
     QVERIFY(!result.isSuccess());
     QCOMPARE(result.diagnosticCurlCode(), static_cast<int>(CURLE_UNSUPPORTED_PROTOCOL));
 }
@@ -362,6 +364,7 @@ QCNetworkRequest nativePolicyRequest(const QUrl &url, const QByteArray &option, 
         request.setRawHeader("Authorization", {});
         return request;
     }
+    request.setFollowLocation(true);
     request.setReferer(QStringLiteral("private-marker"));
     request.setAutoDecompressionEnabled(true);
     Q_UNUSED(request.setMaxRedirects(3));

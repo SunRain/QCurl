@@ -31,6 +31,9 @@ void QCNetworkReply::execute()
 void Internal::QCNetworkReplyExecution::run(QCNetworkReply *reply)
 {
     auto *d = reply->d_func();
+    if (d->awaitingScheduler) {
+        return;
+    }
     if (d->transferState->lifecycle.state() == ReplyState::Running
         || d->transferState->lifecycle.state() == ReplyState::Paused) {
         qWarning() << "QCNetworkReply::execute() called while already running";

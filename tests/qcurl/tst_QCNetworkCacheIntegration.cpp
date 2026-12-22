@@ -3203,6 +3203,9 @@ void TestQCNetworkCacheIntegration::cacheTimingStopsAtFinalHeaders()
     QVERIFY(server.start());
     m_manager->setCache(m_cache);
     QCNetworkRequest request(server.url());
+    if (redirect) {
+        request.setFollowLocation(true);
+    }
     request.setCachePolicy(QCNetworkCachePolicy::PreferNetwork);
     const auto key = requestKeyFor(request);
     if (head) {

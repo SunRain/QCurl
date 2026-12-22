@@ -70,7 +70,8 @@ public:
      * @brief Reply 创建后拦截
      * @param reply 网络响应对象
      *
-     * 在 QCNetworkReply 构造完成后、执行前调用。
+     * 在 QCNetworkReply 构造完成后调用。开启调度时须等本回调返回后才会提交调度，
+     * 不应在回调内阻塞等待该请求完成。
      * 适合用于挂接观测/日志（例如订阅 retryAttempt/finished 等信号）。
      */
     virtual void onReplyCreated(QCNetworkReply *reply);
@@ -82,6 +83,7 @@ public:
      * 在 reply 的 finished() 通知中调用，可读取响应或取消错误。令牌析构取消时，
      * 存活 reply 的通知延迟分发；注销中间件、销毁 reply 或停止事件循环时不保证调用，
      * 不能把此钩子作为任意销毁路径上必达的资源析构函数。
+     * 下载任务优先消费正文和处理终态；此处只能读到剩余字节。
      */
     virtual void onResponseReceived(QCNetworkReply *reply);
 

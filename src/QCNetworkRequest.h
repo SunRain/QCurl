@@ -67,8 +67,8 @@ public:
     /// 设置请求 URL；不做网络访问或合法性探测。
     QCNetworkRequest &setUrl(const QUrl &url);
 
-    /// 设置是否跟随重定向；默认开启。
-    QCNetworkRequest &setFollowLocation(bool followLocation = true);
+    /// 设置是否跟随重定向；默认关闭，传入 true 才会自动访问跳转目标。
+    QCNetworkRequest &setFollowLocation(bool followLocation);
     /// 返回是否跟随重定向。
     bool followLocation() const;
 

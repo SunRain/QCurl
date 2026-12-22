@@ -17,7 +17,7 @@ set_tests_properties(tst_QCNetworkRequestCanonicalApi PROPERTIES LABELS "offline
 set_tests_properties(tst_QCNetworkRequestConfigCanonicalApi PROPERTIES LABELS "offline")
 set_tests_properties(tst_QCNetworkBody PROPERTIES LABELS "offline")
 set_tests_properties(tst_QCMultipartFormData PROPERTIES LABELS "offline")
-set_tests_properties(tst_QCNetworkDownloadToDeviceJob PROPERTIES LABELS "offline")
+set_tests_properties(tst_QCNetworkDownloadToDeviceJob PROPERTIES LABELS "env;local_port")
 set_tests_properties(tst_QCNetworkCache PROPERTIES LABELS "offline")
 set_tests_properties(tst_QCNetworkLogger PROPERTIES LABELS "offline")
 set_tests_properties(tst_QCNetworkMiddleware PROPERTIES LABELS "offline")

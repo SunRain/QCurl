@@ -6,6 +6,7 @@
 #include "middleware_lifetime_test_support.h"
 #include "qcnetwork_mock_test_support.h"
 
+#include <QDynamicPropertyChangeEvent>
 #include <QSignalSpy>
 #include <QtTest>
 
@@ -17,6 +18,27 @@
 using namespace QCurl;
 
 using namespace MiddlewareLifetimeTestSupport;
+
+class ReleaseManagerOnResponse final : public QObject
+{
+    Q_OBJECT
+
+public:
+    std::unique_ptr<QCNetworkAccessManager> manager = std::make_unique<QCNetworkAccessManager>();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::DynamicPropertyChange
+            && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName()
+                   == QByteArrayLiteral("_qcurl_middleware_response_invoked")) {
+            // 将事件接收者保留至测试结束，仅销毁本次回调借用的管理器。
+            watched->setParent(this);
+            manager.reset();
+        }
+        return false;
+    }
+};
 
 class tst_QCNetworkMiddlewareLifetime : public QObject
 {
@@ -36,7 +58,28 @@ private Q_SLOTS:
     void addedMiddlewareOnlyJoinsNewRequests();
     void managerRegistrationsAreIndependent();
     void requestMutationSurvivesUnregister();
+    void responseNotificationReleasesManager();
 };
+
+void tst_QCNetworkMiddlewareLifetime::responseNotificationReleasesManager()
+{
+    CallbackMiddleware middleware;
+    QCNetworkMockHandler mock;
+    ReleaseManagerOnResponse owner;
+    const QUrl url(QStringLiteral("http://example.com/manager-lifetime"));
+    mock.mockResponse(HttpMethod::Get, url, QByteArrayLiteral("ok"));
+    TestSupport::setMockHandler(*owner.manager, &mock);
+    owner.manager->addMiddleware(&middleware);
+    QPointer<QCNetworkReply> reply = owner.manager->get(QCNetworkRequest(url));
+    QVERIFY(reply);
+    reply->installEventFilter(&owner);
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    QTRY_COMPARE(finished.size(), 1);
+    QVERIFY(!owner.manager);
+    QVERIFY(reply);
+    QCOMPARE(reply->parent(), &owner);
+    QCOMPARE(middleware.calls, QList<int>({0, 1}));
+}
 
 void tst_QCNetworkMiddlewareLifetime::unregisterDuringCallback_data()
 {

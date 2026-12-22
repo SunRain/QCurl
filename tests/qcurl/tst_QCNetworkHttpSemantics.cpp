@@ -74,6 +74,8 @@ private Q_SLOTS:
     void lowSpeedValidation();
     void redirectCredentials_data();
     void redirectCredentials();
+    void redirectFollowLocation_data();
+    void redirectFollowLocation();
     void connectResponseHeadersAreNotOriginHeaders_data();
     void connectResponseHeadersAreNotOriginHeaders();
 };
@@ -402,6 +404,63 @@ void tst_QCNetworkHttpSemantics::lowSpeedValidation()
     reply->deleteLater();
 }
 
+void tst_QCNetworkHttpSemantics::redirectFollowLocation_data()
+{
+    QTest::addColumn<bool>("blocking");
+    QTest::addColumn<int>("followMode");
+    QTest::newRow("core-default") << false << -1;
+    QTest::newRow("core-explicit-off") << false << 0;
+    QTest::newRow("core-explicit-on") << false << 1;
+    QTest::newRow("blocking-default") << true << -1;
+    QTest::newRow("blocking-explicit-off") << true << 0;
+    QTest::newRow("blocking-explicit-on") << true << 1;
+}
+
+void tst_QCNetworkHttpSemantics::redirectFollowLocation()
+{
+    QFETCH(bool, blocking);
+    QFETCH(int, followMode);
+    const bool follows            = followMode == 1;
+    const QByteArray redirectBody = QByteArrayLiteral("redirect-page");
+    HttpScriptServer server({
+        HttpScriptServer::response(302, redirectBody, QByteArrayLiteral("Location: /target\r\n")),
+        HttpScriptServer::response(200, QByteArrayLiteral("final-body")),
+    });
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.setTimeout(std::chrono::milliseconds(3000));
+    if (followMode >= 0) {
+        request.setFollowLocation(follows);
+    }
+    const int expectedStatus      = follows ? 200 : 302;
+    const QByteArray expectedBody = follows ? QByteArrayLiteral("final-body") : redirectBody;
+
+    if (blocking) {
+        auto pending = std::async(std::launch::async,
+                                  [request]() { return QCBlockingNetworkClient().get(request); });
+        QTRY_VERIFY_WITH_TIMEOUT(pending.wait_for(std::chrono::milliseconds(0))
+                                     == std::future_status::ready,
+                                 4000);
+        const auto result = pending.get();
+        QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
+        QCOMPARE(result.statusCode(), expectedStatus);
+        QCOMPARE(result.body(), expectedBody);
+    } else {
+        QCNetworkAccessManager manager;
+        auto *reply = manager.get(request);
+        QSignalSpy done(reply, &QCNetworkReply::finished);
+        QVERIFY(reply->isFinished() || done.wait(4000));
+        QCOMPARE(reply->httpStatusCode(), expectedStatus);
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        const auto body = reply->readAll();
+        QVERIFY(body.has_value());
+        QCOMPARE(body.value(), expectedBody);
+        reply->deleteLater();
+    }
+
+    QCOMPARE(server.requests().size(), follows ? 2 : 1);
+}
+
 void tst_QCNetworkHttpSemantics::redirectCredentials_data()
 {
     QTest::addColumn<bool>("authorized");
@@ -425,6 +484,7 @@ void tst_QCNetworkHttpSemantics::redirectCredentials()
         {HttpScriptServer::response(302, "", "Location: " + target.url().toEncoded() + "\r\n")});
     QVERIFY(origin.start());
     QCNetworkRequest request(origin.url());
+    request.setFollowLocation(true);
     request.setRawHeader("Cookie", "session=private-marker");
     request.setAllowUnrestrictedSensitiveHeadersOnRedirect(authorized);
     if (configuredAuth) {

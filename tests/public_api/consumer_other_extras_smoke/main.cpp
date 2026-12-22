@@ -117,6 +117,14 @@ static bool diagnosticQueryPolicyContract(QCurl::QCNetworkDiagnosticQueryPolicy 
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    QCurl::QCNetworkRequest defaultRequest;
+    QCurl::QCNetworkRedirectConfig defaultRedirectConfig;
+    if (defaultRequest.followLocation() || defaultRedirectConfig.followLocation()
+        || static_cast<int>(QCurl::NetworkError::RedirectNotFollowed) != 206
+        || QCurl::errorString(QCurl::NetworkError::RedirectNotFollowed)
+               != QStringLiteral("下载任务未跟随 HTTP 重定向")) {
+        return 14;
+    }
     if (const int result = runOtherValueSemanticsProbe(); result != 0) {
         return result;
     }

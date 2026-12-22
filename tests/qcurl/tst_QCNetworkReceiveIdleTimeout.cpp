@@ -185,7 +185,9 @@ void TestQCNetworkReceiveIdleTimeout::redirectAndReuse()
     IdleServer source({redirect});
     QVERIFY(source.started());
     QCNetworkAccessManager manager;
-    auto *reply = manager.get(idleRequest(source.url(), 1300ms));
+    auto request = idleRequest(source.url(), 1300ms);
+    request.setFollowLocation(true);
+    auto *reply = manager.get(request);
     QSignalSpy done(reply, &QCNetworkReply::finished);
     QVERIFY(done.wait(6000));
     QCOMPARE(reply->error(), NetworkError::NoError);

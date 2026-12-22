@@ -14,6 +14,10 @@
 - 代理：`setProxyConfig(...)`
 - TLS/SSL：`setSslConfig(...)`
 - HTTP 版本：`setHttpVersion(...)`
+- 重定向：默认不跟随；只有显式调用 `setFollowLocation(true)` 才会请求跳转目标。普通 Reply
+  保留实际 3xx 和响应正文；两个高层下载 Job 在不跟随 301/302/303/307/308 时以
+  `NetworkError::RedirectNotFollowed` 拒绝交付，不消费正文且不写设备、不创建或覆盖目标文件。
+  完整传输的 Reply 仍为 `NoError`；传输失败时 Job 保留原有传输错误。
 - 优先级：`setPriority(...)`
 - 重试策略：`setRetryPolicy(...)`
 - 认证：`setHttpAuth(...)`
@@ -322,6 +326,13 @@ job->start();
 <a id="download-job-lifecycle"></a>
 ### 下载 Job 的完成与资源恢复
 
+下载任务先接入写入端，再通知中间件。开启调度后，`onReplyCreated()` 内调用 `execute()` 不会提前启动，
+不要在这个回调里等待调度。响应中间件只能读到写入端处理后的剩余字节，不能假设正文仍完整。
+
+设备任务不会把已知的 HTTP 错误页写入设备。成功响应在传输中遭遇拒写时，任务与 reply 都失败；
+若 reply 已经成功完成，最后一段缓冲数据才写入失败，则只有任务失败。HTTP 状态码从 600 起按
+`NetworkError::Unknown` 报错，保留原状态码。已有传输错误优先。
+
 `QCNetworkDownloadToDeviceJob` 与 `QCNetworkResumableDownloadJob` 沿用 Reply 的 `finished` 触发正常完成处理。将 `job->reply()` 关联到 CancelToken 后，2.4 已批准的 B 合同要求 token 析构同步停止请求，存活 Job 在 Reply 的延迟 `finished` 到达后收尾；**Reply 已为 `Cancelled` 不代表 Job 已完成或输出已恢复**。在 `start()` 前连接 Job 自身的 `finished`，按该信号读取 Job 结果并安排设备与 Job 的释放。
 
 通用设备下载不承诺回滚已写入的数据；续传任务仍按既有规则清理已打开的目标、恢复本次输出，恢复成功时沿用原请求错误。token 不接管或延长 Reply、Job、manager、设备的寿命；通知前 Reply/parent 已销毁则撤销通知，既有 Reply 销毁处理与 Job/writer 析构清理仍按各自职责执行，不新增专用恢复或兼容路径。
@@ -564,6 +575,23 @@ HTTP 404 可以有 native `0`；缓存回退成功也可以保留实际失败码
 304 合并只改变公开响应，保留已取得的 native 码与秒数；其网络接收正文为 0 B，
 即使随后公开了缓存正文。D3 中来自网络的字段保留到达值，缓存/mock 字段首次物化时解释。
 
+### 拒读下载与头部预算
+
+两个下载 Job 在目标普通段确认前不读取正文、不写设备、不创建/截断/追加或空提交文件。
+未跟随 301/302/303/307/308 的完整未超限响应保留在 Reply，由 Job 报
+`RedirectNotFollowed`；底层失败优先。成功完成却无法确认目标时 Job 报 `InvalidRequest`。
+目标未确认或按 Job 合同拒读时（含设备 Job 的 HTTP 错误页），现有 Reply 缓冲按实际
+正文回调字节保留，硬限 1,048,576 B，含解压后的字节，整块放不下则追加前拒绝。
+这一阶段不触发依赖消费者读取的软背压；用户暂停、上传暂停、取消和真实超时不受影响。
+普通重定向超限为 `BodyTooLarge`，已确定 HTTP 错误保留原分类，native 仍是实际结果
+（写拒绝通常为 23）。这是未读量预算，不是容器容量或进程峰值承诺。
+
+Core 每个 native attempt 的 `rawHeaderData()` 硬限为 8,388,608 B，计入状态行、
+分隔、1xx、CONNECT、重定向和 Trailer 的全部 header 回调；换 attempt 重新计量。
+超限完整块追加前拒绝，保留已收完整前缀；无更优先错误时为 `BodyTooLarge`。
+当前普通段字段索引换段释放，链累计只计数，不再以约 1 MiB 的链累计提前中止。
+该预算不是总内存承诺，也不是任意输入下与 native 停止点无条件相同的承诺；
+预算内的五跳基准须一致，依赖升级需重新核对单段、累计和 Trailer 路径。
 
 普通 Core 消费者无需功能宏即可调用 `setResolveOverride({QStringLiteral("host:443:127.0.0.1")})`。
 只接受 host:port:IPv4，端口 1–65535；各字段首尾空白去除，空列表清除覆盖。

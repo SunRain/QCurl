@@ -281,6 +281,7 @@ void tst_QCNetworkBuiltinLogRedaction::fullRedirectAndWireIdentity()
     url.setQuery(QStringLiteral("page=2&encoded=%2B"));
     url.setFragment(QStringLiteral("initial-fragment-secret"));
     QCNetworkRequest request(url);
+    request.setFollowLocation(true);
     request.setDiagnosticQueryPolicy(QCNetworkDiagnosticQueryPolicy::Full);
     auto *reply = manager.get(request);
     QSignalSpy finished(reply, &QCNetworkReply::finished);
@@ -345,6 +346,7 @@ void tst_QCNetworkBuiltinLogRedaction::quotedRedirectUrlsKeepSecretsPrivate()
     // 回环夹具兼作 HTTP 代理；absolute Location 的测试域名不解析、不访问外网。
     const QUrl initialUrl(QStringLiteral("http://diagnostic-target.invalid/resource"));
     QCNetworkRequest request(initialUrl);
+    request.setFollowLocation(true);
     request.setDiagnosticQueryPolicy(policy);
     QCNetworkProxyConfig proxy;
     proxy.setType(QCNetworkProxyConfig::ProxyType::Http);

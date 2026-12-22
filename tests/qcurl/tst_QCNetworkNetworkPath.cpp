@@ -282,67 +282,37 @@ void TestQCNetworkNetworkPath::testRequiredSetoptFailureIsTerminal()
 void TestQCNetworkNetworkPath::testProtocolAllowlistCapabilityPolicy()
 {
     const QByteArray oldEnv = qgetenv("QCURL_TEST_FORCE_CAPABILITY_ERROR");
+    const auto restoreEnv   = qScopeGuard([oldEnv]() {
+        if (oldEnv.isNull()) {
+            qunsetenv("QCURL_TEST_FORCE_CAPABILITY_ERROR");
+        } else {
+            qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", oldEnv);
+        }
+    });
 
-    {
-        // Fail 策略：direct allowlist capability 缺失时必须 hard fail，且文案不能泄露白名单内容。
-        qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", QByteArray("CURLOPT_PROTOCOLS_STR"));
+    // 重定向协议边界仅在启用重定向时生效；Fail 和 Warn 都必须 fail-closed。
+    for (const bool followRedirects : {false, true}) {
+        const QByteArray optionName = followRedirects
+                                          ? QByteArrayLiteral("CURLOPT_REDIR_PROTOCOLS_STR")
+                                          : QByteArrayLiteral("CURLOPT_PROTOCOLS_STR");
+        for (const auto policy :
+             {QCUnsupportedSecurityOptionPolicy::Fail, QCUnsupportedSecurityOptionPolicy::Warn}) {
+            QVERIFY(qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", optionName));
+            QCNetworkRequest request(QUrl(QStringLiteral("https://example.com/")));
+            request.setFollowLocation(followRedirects);
+            if (followRedirects) {
+                request.setAllowedRedirectProtocols(QCurl::QCNetworkProtocol::Https);
+            } else {
+                request.setAllowedProtocols(QCurl::QCNetworkProtocol::Https);
+            }
+            request.setUnsupportedSecurityOptionPolicy(policy);
 
-        QCNetworkRequest request(QUrl(QStringLiteral("https://example.com/")));
-        request.setAllowedProtocols(QCurl::QCNetworkProtocol::Https);
-        request.setUnsupportedSecurityOptionPolicy(QCUnsupportedSecurityOptionPolicy::Fail);
-
-        QCNetworkReply reply(QCNetworkReply::TestOnlyKey{}, request, HttpMethod::Get);
-        QCOMPARE(reply.state(), ReplyState::Error);
-        QCOMPARE(reply.error(), NetworkError::InvalidRequest);
-        QVERIFY(reply.errorString().contains(QStringLiteral("CURLOPT_PROTOCOLS_STR")));
-    }
-
-    {
-        // Core 协议边界不可降级：即使调用方选择 Warn，也必须 fail-closed。
-        qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", QByteArray("CURLOPT_PROTOCOLS_STR"));
-
-        QCNetworkRequest request(QUrl(QStringLiteral("https://example.com/")));
-        request.setAllowedProtocols(QCurl::QCNetworkProtocol::Https);
-        request.setUnsupportedSecurityOptionPolicy(QCUnsupportedSecurityOptionPolicy::Warn);
-
-        QCNetworkReply reply(QCNetworkReply::TestOnlyKey{}, request, HttpMethod::Get);
-        QCOMPARE(reply.state(), ReplyState::Error);
-        QCOMPARE(reply.error(), NetworkError::InvalidRequest);
-        QVERIFY(reply.errorString().contains(QStringLiteral("CURLOPT_PROTOCOLS_STR")));
-    }
-
-    {
-        // Fail 策略：redirect allowlist capability 缺失时必须 hard fail。
-        qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", QByteArray("CURLOPT_REDIR_PROTOCOLS_STR"));
-
-        QCNetworkRequest request(QUrl(QStringLiteral("https://example.com/")));
-        request.setAllowedRedirectProtocols(QCurl::QCNetworkProtocol::Https);
-        request.setUnsupportedSecurityOptionPolicy(QCUnsupportedSecurityOptionPolicy::Fail);
-
-        QCNetworkReply reply(QCNetworkReply::TestOnlyKey{}, request, HttpMethod::Get);
-        QCOMPARE(reply.state(), ReplyState::Error);
-        QCOMPARE(reply.error(), NetworkError::InvalidRequest);
-        QVERIFY(reply.errorString().contains(QStringLiteral("CURLOPT_REDIR_PROTOCOLS_STR")));
-    }
-
-    {
-        // Core 重定向协议边界不可降级：Warn 也不能回退到 libcurl 默认值。
-        qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", QByteArray("CURLOPT_REDIR_PROTOCOLS_STR"));
-
-        QCNetworkRequest request(QUrl(QStringLiteral("https://example.com/")));
-        request.setAllowedRedirectProtocols(QCurl::QCNetworkProtocol::Https);
-        request.setUnsupportedSecurityOptionPolicy(QCUnsupportedSecurityOptionPolicy::Warn);
-
-        QCNetworkReply reply(QCNetworkReply::TestOnlyKey{}, request, HttpMethod::Get);
-        QCOMPARE(reply.state(), ReplyState::Error);
-        QCOMPARE(reply.error(), NetworkError::InvalidRequest);
-        QVERIFY(reply.errorString().contains(QStringLiteral("CURLOPT_REDIR_PROTOCOLS_STR")));
-    }
-
-    if (oldEnv.isEmpty()) {
-        qunsetenv("QCURL_TEST_FORCE_CAPABILITY_ERROR");
-    } else {
-        qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", oldEnv);
+            QCNetworkReply reply(QCNetworkReply::TestOnlyKey{}, request, HttpMethod::Get);
+            QCOMPARE(reply.state(), ReplyState::Error);
+            QCOMPARE(reply.error(), NetworkError::InvalidRequest);
+            QVERIFY2(reply.errorString().contains(QString::fromUtf8(optionName)),
+                     qPrintable(reply.errorString()));
+        }
     }
 }
 
@@ -365,6 +335,7 @@ void TestQCNetworkNetworkPath::testCoreProtocolOptionsAreMandatory()
     QVERIFY(reply.errorString().contains(QStringLiteral("CURLOPT_PROTOCOLS_STR")));
 
     qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR", QByteArrayLiteral("CURLOPT_REDIR_PROTOCOLS_STR"));
+    request.setFollowLocation(true);
     QCNetworkReply redirectReply(QCNetworkReply::TestOnlyKey{}, request, HttpMethod::Get);
     QCOMPARE(redirectReply.state(), ReplyState::Error);
     QCOMPARE(redirectReply.error(), NetworkError::InvalidRequest);

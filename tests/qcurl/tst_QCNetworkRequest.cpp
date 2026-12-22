@@ -258,18 +258,21 @@ void TestQCNetworkRequest::testSetFollowLocation()
 void TestQCNetworkRequest::testFollowLocation()
 {
     QCNetworkRequest request;
-    QVERIFY(request.followLocation()); // 默认为 true
+    QVERIFY(!request.followLocation());
 }
 
 void TestQCNetworkRequest::testRedirectConfig()
 {
     QCNetworkRequest request;
-    QVERIFY(request.followLocation());
+    QVERIFY(!request.followLocation());
     QVERIFY(!request.maxRedirects().has_value());
     QCOMPARE(request.postRedirectPolicy(), QCNetworkPostRedirectPolicy::Default);
     QVERIFY(!request.autoRefererEnabled());
     QVERIFY(request.referer().isEmpty());
     QVERIFY(!request.allowUnrestrictedSensitiveHeadersOnRedirect());
+
+    QCNetworkRedirectConfig defaultConfig;
+    QVERIFY(!defaultConfig.followLocation());
 
     QCNetworkRedirectConfig config;
     config.setFollowLocation(false);

@@ -13,7 +13,7 @@ namespace QCurl {
 class QCNetworkRedirectConfigData : public QSharedData
 {
 public:
-    bool followLocation = true;
+    bool followLocation = false;
     std::optional<int> maxRedirects;
     QCNetworkPostRedirectPolicy postRedirectPolicy = QCNetworkPostRedirectPolicy::Default;
     bool autoRefererEnabled                        = false;

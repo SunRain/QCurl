@@ -124,6 +124,7 @@ void TestQCStringContracts::policyValidation()
         request.setUrl(QUrl(QStringLiteral("file:///private-path")));
     }
     if (scenario == 1 || scenario == 5) {
+        request.setFollowLocation(scenario == 1);
         request.setAllowedRedirectProtocols(QCNetworkProtocols::fromInt(4));
     }
     if (scenario <= 3) {

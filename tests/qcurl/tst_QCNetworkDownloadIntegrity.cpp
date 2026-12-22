@@ -76,8 +76,8 @@ private Q_SLOTS:
 
 void tst_QCNetworkDownloadIntegrity::borrowedDeviceDoesNotRetryAfterDelivery()
 {
-    HttpScriptServer server(
-        {HttpScriptServer::response(503, "BAD"), HttpScriptServer::response(200, "GOOD")});
+    // 先交付部分成功响应，再让连接断开，借用设备无法回滚这些字节。
+    HttpScriptServer server({failedAttemptResponse(true), HttpScriptServer::response(200, "GOOD")});
     QVERIFY(server.start());
     QCNetworkAccessManager manager;
     QBuffer output;
@@ -88,7 +88,7 @@ void tst_QCNetworkDownloadIntegrity::borrowedDeviceDoesNotRetryAfterDelivery()
     job.start();
     QVERIFY(finished.wait());
     QCOMPARE(server.requests().size(), 1);
-    QCOMPARE(job.error(), NetworkError::HttpServiceUnavailable);
+    QCOMPARE(job.error(), fromCurlCode(CURLE_PARTIAL_FILE));
     QCOMPARE(output.data(), QByteArray("BAD"));
     QCOMPARE(finished.size(), 1);
     QCOMPARE(failed.size(), 1);
@@ -181,7 +181,7 @@ void tst_QCNetworkDownloadIntegrity::appendRetryRestoresOriginalRange()
 void tst_QCNetworkDownloadIntegrity::retryBeforeDelivery()
 {
     HttpScriptServer server(
-        {HttpScriptServer::response(503, {}), HttpScriptServer::response(200, "GOOD")});
+        {HttpScriptServer::response(503, "BAD"), HttpScriptServer::response(200, "GOOD")});
     QVERIFY(server.start());
     QCNetworkAccessManager manager;
     QBuffer output;
@@ -251,7 +251,7 @@ void tst_QCNetworkDownloadIntegrity::cancelDuringRetryBackoff()
 
 void tst_QCNetworkDownloadIntegrity::failureSlotMayDeleteJob()
 {
-    HttpScriptServer server({HttpScriptServer::response(503, "BAD")});
+    HttpScriptServer server({failedAttemptResponse(true)});
     QVERIFY(server.start());
     QCNetworkAccessManager manager;
     QBuffer output;
@@ -270,6 +270,7 @@ void tst_QCNetworkDownloadIntegrity::failureSlotMayDeleteJob()
     QCOMPARE(failures, 1);
     QCOMPARE(completions, 0);
     QCOMPARE(server.requests().size(), 1);
+    QCOMPARE(output.data(), QByteArray("BAD"));
 }
 
 void tst_QCNetworkDownloadIntegrity::incompleteOverwriteRangePreservesExistingFile()

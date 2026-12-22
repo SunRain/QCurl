@@ -11,6 +11,7 @@
 #include "private/QCThreading_p.h"
 
 #include <QPointer>
+#include <QScopeGuard>
 #include <QVariant>
 
 namespace QCurl {
@@ -60,12 +61,11 @@ void runResponseMiddlewaresOnce(QCNetworkReply *reply,
     if (reply->property(kMiddlewareResponseInvokedProperty).toBool()) {
         return;
     }
-    // finished 可能被已完成 reply 触发多次探测，这里用属性做幂等保护。
-    reply->setProperty(kMiddlewareResponseInvokedProperty, true);
-
     const QPointer<QCNetworkReply> safeReply(reply);
     const QPointer<QCNetworkAccessManager> safeManager(manager);
     const QPointer<QObject> safeContext(context);
+    // 属性变化会同步派发事件；先建立观察，再标记本次通知已发出。
+    reply->setProperty(kMiddlewareResponseInvokedProperty, true);
     for (const auto &entry : middlewares) {
         if (!safeReply || !safeManager || !safeContext) {
             return;
@@ -101,10 +101,7 @@ void wireResponseMiddlewares(QCNetworkAccessManager *manager,
                                                     safeContext.data());
                      });
 
-    // 对已完成 reply 立即补跑一次，避免“先 finished、后接线”导致漏掉响应中间件。
-    if (reply->isFinished()) {
-        runResponseMiddlewaresOnce(reply, manager, middlewares, context);
-    }
+    // 创建期已提交的终态仍由最外层创建入口延迟发布，不能在接线时提前通知中间件。
 }
 
 } // namespace
@@ -170,16 +167,20 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createManagedReply(
     const MiddlewareSnapshot &middlewares)
 {
     const QPointer<const QCNetworkAccessManager> safeManager(q_func());
-    auto *reply = createPreparedManagedReply(request,
-                                             method,
-                                             requestBodySource,
-                                             middlewares,
-                                             q_func());
-    if (!safeManager || !reply) {
+    const QPointer<QCNetworkReply> safeReply = createPreparedManagedReply(request,
+                                                                          method,
+                                                                          requestBodySource,
+                                                                          middlewares,
+                                                                          q_func());
+    const auto finishCreation                = qScopeGuard([safeReply]() {
+        if (safeReply) {
+            safeReply->d_func()->finishManagedReplyCreation();
+        }
+    });
+    if (!safeManager || !safeReply) {
         return nullptr;
     }
-    QPointer<QCNetworkReply> safeReply(reply);
-    startPreparedReply(reply, request);
+    startPreparedReply(safeReply, request);
     return safeManager ? safeReply.data() : nullptr;
 }
 
@@ -202,6 +203,7 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createPreparedManagedReply(
     }
     if (!safeManager || !safeContext) {
         if (safeReply) {
+            safeReply->d_func()->finishManagedReplyCreation();
             safeReply->deleteLater();
         }
         return nullptr;
@@ -227,7 +229,11 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createCacheAwareReply(
     }
     auto *reply = createReply(prepared.request, method, sourceSnapshot, q_func());
     if (reply) {
-        reply->d_func()->cache = std::move(prepared.cache);
+        // 统一保护 manager 与下载 Job 的直接创建路径，直到创建和启动钩子全部退出。
+        reply->d_func()->managedReplyCreationInProgress = true;
+        // 在将 reply 交给任何中间件之前，固定本次请求的首次启动方式。
+        reply->d_func()->awaitingScheduler = schedulerEnabled;
+        reply->d_func()->cache             = std::move(prepared.cache);
     }
     return reply;
 }
@@ -300,13 +306,13 @@ void QCNetworkAccessManagerPrivate::prepareManagedReply(QCNetworkReply *reply,
 void QCNetworkAccessManagerPrivate::startPreparedReply(QCNetworkReply *reply,
                                                        const QCNetworkRequest &request) const
 {
-    if (!reply) {
+    const QPointer<QCNetworkReply> safeReply(reply);
+    if (!reply || reply->isFinished() || reply->d_func()->executionStarted) {
         return;
     }
 
-    const QPointer<QCNetworkReply> safeReply(reply);
     const QPointer<const QCNetworkAccessManager> safeManager(q_func());
-    if (schedulerEnabled) {
+    if (reply->d_func()->awaitingScheduler) {
         // lane/priority 会在 scheduler 入队时快照，后续信号与 lane 级取消都以该快照为准。
         if (!request.lane().isValid()) {
             queueReplyFailure(reply,
@@ -339,7 +345,17 @@ void QCNetworkAccessManagerPrivate::startPreparedReply(QCNetworkReply *reply,
         return;
     }
 
-    QMetaObject::invokeMethod(reply, &QCNetworkReply::execute, Qt::QueuedConnection);
+    auto &pending = reply->d_func()->pendingStart;
+    pending       = QSharedPointer<bool>::create(true);
+    QMetaObject::invokeMethod(
+        reply,
+        [reply, pending] {
+            if (*pending) {
+                reply->d_func()->pendingStart.clear();
+                reply->execute();
+            }
+        },
+        Qt::QueuedConnection);
 }
 
 } // namespace QCurl

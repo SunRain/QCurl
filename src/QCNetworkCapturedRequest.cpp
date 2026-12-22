@@ -18,7 +18,7 @@ public:
     QList<RawHeaderPair> headers;
     QByteArray bodyPreview;
     qsizetype bodySize  = 0;
-    bool followLocation = true;
+    bool followLocation = false;
     // 空值表示请求未显式配置对应 timeout。
     std::optional<qint64> connectTimeoutMs;
     std::optional<qint64> totalTimeoutMs;

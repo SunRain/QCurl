@@ -59,6 +59,13 @@ void TestQCNetworkError::testNoError()
     QCOMPARE(static_cast<int>(error), 0);
     QVERIFY(!isHttpError(error));
     QVERIFY(!isCurlError(error));
+
+    QCOMPARE(static_cast<int>(NetworkError::RedirectNotFollowed), 206);
+    QCOMPARE(errorString(NetworkError::RedirectNotFollowed),
+             QStringLiteral("下载任务未跟随 HTTP 重定向"));
+    QVERIFY(!isHttpError(NetworkError::RedirectNotFollowed));
+    QVERIFY(!isCurlError(NetworkError::RedirectNotFollowed));
+    QCOMPARE(fromHttpCode(302), NetworkError::NoError);
 }
 
 void TestQCNetworkError::testHttpErrors()

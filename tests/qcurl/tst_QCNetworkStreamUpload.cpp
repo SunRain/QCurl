@@ -782,8 +782,9 @@ void TestQCNetworkStreamUpload::testNonSeekableFollowLocationFailsFast()
     SequentialUploadDevice device(payload);
     QVERIFY(device.open(QIODevice::ReadOnly));
 
-    // followLocation 默认 true：当遇到需要重发 body 的 307 重定向时，non-seekable 应明确失败
+    // 该用例验证 307 要求重放 body 时，顺序设备应明确失败。
     QCNetworkRequest request(server.url(QStringLiteral("/redir_307_put")));
+    request.setFollowLocation(true);
     request.setConnectTimeout(std::chrono::milliseconds(2000));
     request.setTimeout(std::chrono::milliseconds(20000));
 
@@ -919,6 +920,7 @@ void TestQCNetworkStreamUpload::testSeekableFollowLocationSeekFailureIsDiagnosab
     SeekFailBuffer buffer(payload, this);
 
     QCNetworkRequest request(server.url(QStringLiteral("/redir_307_put")));
+    request.setFollowLocation(true);
     request.setConnectTimeout(std::chrono::milliseconds(2000));
     request.setTimeout(std::chrono::milliseconds(15000));
 

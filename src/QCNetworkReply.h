@@ -142,7 +142,7 @@ public:
     // 执行控制
     // ==================
 
-    /// 启动当前 reply 的执行流程。
+    /// 启动当前 reply；由调度器管理时，提前调用不会越过排队和准入检查。
     void execute();
     /// 取消当前请求，并尽快进入 Cancelled 终态。
     void cancel();
@@ -338,7 +338,8 @@ Q_SIGNALS:
      *
      * QCNetworkCancelToken 析构会先同步提交取消，再向存活 reply 延迟分发通知。
      * reply 提前销毁或事件循环停止时不保证通知必达；任一前置信号槽销毁 reply 后
-     * 不再发射 finished()。显式 cancel() 的通知仍为同步分发。
+     * 不再发射 finished()。显式 cancel() 通常同步分发；创建钩子内先同步提交终态，
+     * 待最外层创建流程退出后排队通知，避免嵌套事件循环在消费者接线前分发。
      */
     void finished();
     /// 当 reply 进入 Error 终态时发射。
@@ -417,6 +418,7 @@ private:
     friend class QCNetworkRequestScheduler;
     friend class Internal::QCNetworkReplyExecution;
     friend class QCNetworkResumableDownloadJob;
+    friend class QCNetworkDownloadToDeviceJob;
 
     Q_DECLARE_PRIVATE(QCNetworkReply)
     // 独立 PIMPL，避免依赖 Qt6::CorePrivate。

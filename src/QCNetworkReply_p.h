@@ -95,7 +95,13 @@ public:
     QCCurlTransferToken transferToken = 0; ///< 仅 completion 或 admission 回滚可清零。
     bool transferRemovalRequested     = false;
     bool poolRequestActive            = false;
+    bool awaitingScheduler            = false; ///< 仅调度器持有效启动票据时解除。
     bool executionStarted             = false; ///< 在查询缓存或调用外部代码之前提交。
+    QSharedPointer<bool> pendingStart;         ///< 普通排队启动在派生析构入口失效。
+    bool managedReplyCreationInProgress      = false;
+    bool creationTerminalNotificationPending = false;
+    ReplyState creationTerminalState         = ReplyState::Cancelled;
+    Internal::ReplyFlowChange creationTerminalFlowChange;
 
     // 重试机制
 
@@ -146,6 +152,9 @@ public:
 
     /// 提交取消；析构令牌可指定通知屏障，普通显式取消保持同步。
     void cancel(QObject *notificationBarrier = nullptr);
+
+    /// 创建与调度钩子全部退出后，再排队分发创建期提交的终态通知。
+    void finishManagedReplyCreation();
 
     /// 只分发已提交状态的通知，不重复清理、缓存计账或 scheduler 完成。
     [[nodiscard]] Internal::SignalEmissionResult publishState(

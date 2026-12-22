@@ -1036,7 +1036,7 @@ void TestQCNetworkRetryBudgetLoopback::rejectedBudgetPreservesOutputDevice()
     job.start();
     QVERIFY(done.wait(3000));
     QCOMPARE(server.requests().size(), 1);
-    QCOMPARE(output.data(), QByteArrayLiteral("prefix-body"));
+    QCOMPARE(output.data(), QByteArrayLiteral("prefix-"));
     QCOMPARE(job.reply()->retryAttemptCount(), 0);
     QCOMPARE(job.reply()->cumulativeRetryDelay(), 0ms);
     QCOMPARE(job.reply()->error(), NetworkError::HttpServiceUnavailable);

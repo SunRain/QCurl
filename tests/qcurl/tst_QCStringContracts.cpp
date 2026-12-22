@@ -170,6 +170,7 @@ void TestQCStringContracts::invalidProtocols()
     QCNetworkRequest request(server.url());
     const auto protocols = QCNetworkProtocols::fromInt(bits);
     if (redirect) {
+        request.setFollowLocation(true);
         request.setAllowedRedirectProtocols(protocols);
     } else {
         request.setAllowedProtocols(protocols);
@@ -236,6 +237,7 @@ void TestQCStringContracts::redirectProtocolRestriction()
         {HttpScriptServer::response(302, "", "Location: " + target.url().toEncoded() + "\r\n")});
     QVERIFY(redirector.start());
     QCNetworkRequest request(redirector.url());
+    request.setFollowLocation(true);
     request.setAllowedRedirectProtocols(allowHttp ? QCNetworkProtocol::Http
                                                   : QCNetworkProtocol::Https);
     QCNetworkAccessManager manager;

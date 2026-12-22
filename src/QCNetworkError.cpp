@@ -71,6 +71,8 @@ QString errorString(NetworkError error)
             return QStringLiteral("回调执行失败");
         case NetworkError::UnsupportedCapability:
             return QStringLiteral("运行时不支持该能力");
+        case NetworkError::RedirectNotFollowed:
+            return QStringLiteral("下载任务未跟随 HTTP 重定向");
         case NetworkError::Unknown:
             return QStringLiteral("未知错误");
         default:

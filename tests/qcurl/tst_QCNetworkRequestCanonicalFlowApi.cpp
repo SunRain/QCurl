@@ -256,7 +256,7 @@ void TestQCNetworkRequestCanonicalFlowApi::testWithFollowLocation()
         const auto captured = m_mock.takeCapturedRequests();
         QCOMPARE(captured.size(), 1);
         QCOMPARE(captured.first().url(), url1);
-        QVERIFY(captured.first().followLocation());
+        QVERIFY(!captured.first().followLocation());
 
         reply->deleteLater();
     }

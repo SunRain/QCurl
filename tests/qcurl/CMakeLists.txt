@@ -322,8 +322,13 @@ add_qcurl_test_with_preflight(
     SOURCES
     tst_QCNetworkFileTransfer.cpp
 ) # 文件传输 API 测试
-add_qcurl_test(tst_QCNetworkDownloadToDeviceJob tst_QCNetworkDownloadToDeviceJob.cpp) # Download-to-device job 显式 start/fail-fast 合同测试
+add_qcurl_test_with_preflight(
+    tst_QCNetworkDownloadToDeviceJob
+    REQUIRE_LOCAL_PORT
+    SOURCES tst_QCNetworkDownloadToDeviceJob.cpp qcurl_http_script_server.h
+) # 设备下载显式启动、交付边界与本地 HTTP 回归
 target_compile_definitions(tst_QCNetworkDownloadToDeviceJob PRIVATE QCURL_ENABLE_TEST_HOOKS)
+target_link_libraries(tst_QCNetworkDownloadToDeviceJob PRIVATE ZLIB::ZLIB)
 add_qcurl_test_with_preflight(
     tst_QCNetworkFileResumableOffline
     REQUIRE_LOCAL_PORT
@@ -332,6 +337,7 @@ add_qcurl_test_with_preflight(
     qcurl_http_script_server.h
 ) # QCNetworkResumableDownloadJob 离线门禁：416 成功语义 + start 校验/覆盖重下
 target_compile_definitions(tst_QCNetworkFileResumableOffline PRIVATE QCURL_ENABLE_TEST_HOOKS)
+target_link_libraries(tst_QCNetworkFileResumableOffline PRIVATE ZLIB::ZLIB)
 add_qcurl_test_with_preflight(tst_QCNetworkDownloadIntegrity
     REQUIRE_LOCAL_PORT
     SOURCES tst_QCNetworkDownloadIntegrity.cpp qcurl_http_script_server.h)
