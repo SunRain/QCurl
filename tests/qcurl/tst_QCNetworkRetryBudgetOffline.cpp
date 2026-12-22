@@ -186,7 +186,8 @@ void TestQCNetworkRetryBudgetOffline::boundedBackoffCalculation()
         Internal::setRetryJitterFractionForTest(jitter);
         const auto expectedDelay = [maximumMs, jitter](long double value) {
             const qint64 base = !std::isfinite(value) || value >= maximumMs
-                                    ? maximumMs : static_cast<qint64>(value);
+                                    ? maximumMs
+                                    : static_cast<qint64>(value);
             return jitter == 0.0 ? base / 2 : base;
         };
         long double reference = initialMs;

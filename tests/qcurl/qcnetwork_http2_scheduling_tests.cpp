@@ -167,19 +167,22 @@ void TestQCNetworkHttp2::testSchedulerAdmissionAndStreamLimit()
         replies.append(manager.get(request));
     }
     QCOMPARE(manager.schedulerStatistics().runningRequests(), 3);
-    int peak = 0;
-    QSet<int> sessions;
+    int sessionPeak = 0;
+    QList<QJsonObject> responses;
     for (auto *reply : replies) {
         QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
         QCOMPARE(reply->error(), NetworkError::NoError);
-        const auto document = QJsonDocument::fromJson(reply->readAll().value_or(QByteArray()));
+        const auto data = reply->readAll();
+        QVERIFY(data.has_value());
+        const auto document = QJsonDocument::fromJson(*data);
         QVERIFY(document.isObject());
         const auto object = document.object();
-        QCOMPARE(object.value(QStringLiteral("httpVersion")).toString(), QStringLiteral("2.0"));
-        peak = qMax(peak, object.value(QStringLiteral("activeStreams")).toInt());
-        sessions.insert(object.value(QStringLiteral("sessionId")).toInt());
+        responses.append(object);
+        const int active = object.value(QStringLiteral("sessionActiveStreams")).toInt();
+        QVERIFY(active > 0);
+        sessionPeak = qMax(sessionPeak, active);
     }
-    QCOMPARE(sessions.size(), 1);
-    QVERIFY(!sessions.contains(0));
-    QCOMPARE(peak, streamLimit);
+    verifySharedHttp2Session(responses);
+    // 两组请求都复用会话，但只有双流配额必须观察到重叠。
+    QCOMPARE(sessionPeak, streamLimit);
 }

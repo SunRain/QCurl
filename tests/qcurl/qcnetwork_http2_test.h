@@ -27,14 +27,14 @@ private Q_SLOTS:
     void cleanup();
 
     // 协议能力与协商
-    void testHttp2Support();           // 检测 HTTP/2 支持
-    void testHttp2Negotiation();       // HTTP/2 协议协商（ALPN）
-    void testHttp2Multiplexing();      // 多路复用（单连接多请求）
+    void testHttp2Support();     // 检测 HTTP/2 支持
+    void testHttp2Negotiation(); // HTTP/2 协议协商（ALPN）
+    void testHttp2BatchSessionReuse_data();
+    void testHttp2BatchSessionReuse();
     void testHttp2HeaderCompression(); // 头部压缩（HPACK）
     void testHttp2Downgrade();         // 协议降级到 HTTP/1.1
     void testHttp2WithSsl();           // HTTP/2 over TLS (h2)
-    void testHttp2ConcurrentStreams(); // 并发流限制
-    void testHttp2ConnectionReuse();   // 连接复用验证
+    void testHttp2ConnectionReuse();   // 顺序请求复用连接
 
     // 顺序请求基线
     void testHttp2VsHttp1Performance(); // 性能对比（简化版）
@@ -71,10 +71,6 @@ private:
                             QCurl::QCNetworkHttpVersion httpVersion,
                             const QList<QPair<QByteArray, QByteArray>> &headers = {},
                             int timeoutMs                                       = 15000);
-    void requestConcurrentJson(int requestCount,
-                               const QString &queryName,
-                               int delayMs,
-                               QList<QJsonObject> *responses);
     void verifySharedHttp2Session(const QList<QJsonObject> &responses);
     void runSequentialRequests(const QString &baseUrl,
                                QCurl::QCNetworkHttpVersion version,

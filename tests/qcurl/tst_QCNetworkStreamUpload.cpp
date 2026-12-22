@@ -19,6 +19,7 @@
 #include <QHash>
 #include <QHostAddress>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -479,6 +480,20 @@ private:
     mutable std::atomic<int> m_crossThreadMetadataProbeCount{0};
 };
 
+auto startUploadWorker(QThread &worker, QObject *context)
+{
+    context->moveToThread(&worker);
+    QObject::connect(&worker, &QThread::finished, context, &QObject::deleteLater);
+    worker.start();
+    return qScopeGuard([&worker] {
+        worker.quit();
+        if (!worker.wait(2000)) {
+            worker.wait();
+            QFAIL("上传测试线程未按时退出");
+        }
+    });
+}
+
 static bool waitForFinished(QCNetworkReply *reply, int timeoutMs = 20000)
 {
     if (!reply) {
@@ -685,17 +700,15 @@ void TestQCNetworkStreamUpload::testSeekablePostEchoAndOwnershipPreserved()
 
 void TestQCNetworkStreamUpload::testUploadDeviceThreadMismatchFailsFast()
 {
-    QThread worker;
-    worker.start();
-
-    QObject ctx;
-    ctx.moveToThread(&worker);
-
     QByteArray payload(1024, 't');
     ObservedUploadBuffer *device = nullptr;
-
-    QMetaObject::invokeMethod(
-        &ctx, [&]() { device = new ObservedUploadBuffer(payload); }, Qt::BlockingQueuedConnection);
+    QThread worker;
+    auto *ctx           = new QObject;
+    const auto shutdown = startUploadWorker(worker, ctx);
+    QVERIFY(QMetaObject::invokeMethod(
+        ctx,
+        [&] { device = new ObservedUploadBuffer(payload, ctx); },
+        Qt::BlockingQueuedConnection));
 
     QVERIFY(device != nullptr);
     QPointer<ObservedUploadBuffer> safeDevice(device);
@@ -714,10 +727,8 @@ void TestQCNetworkStreamUpload::testUploadDeviceThreadMismatchFailsFast()
 
     reply->deleteLater();
 
-    QMetaObject::invokeMethod(&ctx, [device]() { device->deleteLater(); }, Qt::QueuedConnection);
+    device->deleteLater();
     QTRY_VERIFY_WITH_TIMEOUT(!safeDevice, 2000);
-    worker.quit();
-    QVERIFY(worker.wait(2000));
 
     QCOMPARE(error, NetworkError::InvalidRequest);
     QVERIFY2(errorString.contains(QStringLiteral("同一线程")),
@@ -728,21 +739,17 @@ void TestQCNetworkStreamUpload::testUploadDeviceThreadMismatchFailsFast()
 
 void TestQCNetworkStreamUpload::testDeviceOverloadFromNonOwnerThreadFailsBeforeDeviceProbe()
 {
-    QThread worker;
-    worker.start();
-
-    QObject ctx;
-    ctx.moveToThread(&worker);
-
-    QCNetworkAccessManager *manager = nullptr;
-    QMetaObject::invokeMethod(
-        &ctx, [&]() { manager = new QCNetworkAccessManager(); }, Qt::BlockingQueuedConnection);
-    QVERIFY(manager != nullptr);
-    QCOMPARE(manager->thread(), &worker);
-
     const QByteArray payload(1024, 'o');
     ObservedUploadBuffer device(payload);
     QVERIFY(device.open(QIODevice::ReadOnly));
+    QCNetworkAccessManager *manager = nullptr;
+    QThread worker;
+    auto *ctx           = new QObject;
+    const auto shutdown = startUploadWorker(worker, ctx);
+    QVERIFY(QMetaObject::invokeMethod(
+        ctx, [&] { manager = new QCNetworkAccessManager(ctx); }, Qt::BlockingQueuedConnection));
+    QVERIFY(manager != nullptr);
+    QCOMPARE(manager->thread(), &worker);
 
     QCNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:1/")));
     request.setFollowLocation(false);
@@ -759,10 +766,6 @@ void TestQCNetworkStreamUpload::testDeviceOverloadFromNonOwnerThreadFailsBeforeD
     } else {
         QMetaObject::invokeMethod(reply, &QObject::deleteLater, Qt::QueuedConnection);
     }
-
-    QMetaObject::invokeMethod(manager, &QObject::deleteLater, Qt::QueuedConnection);
-    worker.quit();
-    QVERIFY(worker.wait(2000));
 
     QCOMPARE(error, NetworkError::InvalidRequest);
     QVERIFY2(errorString.contains(QStringLiteral("owner 线程")),

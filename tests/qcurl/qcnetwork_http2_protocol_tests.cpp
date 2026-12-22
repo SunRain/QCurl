@@ -16,7 +16,6 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
 #include <QFileInfo>
@@ -39,11 +38,25 @@
 
 using namespace QCurl;
 
-void TestQCNetworkHttp2::requestConcurrentJson(int requestCount,
-                                               const QString &queryName,
-                                               int delayMs,
-                                               QList<QJsonObject> *responses)
+void TestQCNetworkHttp2::testHttp2BatchSessionReuse_data()
 {
+    QTest::addColumn<int>("requestCount");
+    QTest::addColumn<int>("delayMs");
+    QTest::newRow("five-requests") << 5 << 150;
+    QTest::newRow("ten-requests") << 10 << 200;
+}
+
+void TestQCNetworkHttp2::testHttp2BatchSessionReuse()
+{
+    QFETCH(int, requestCount);
+    QFETCH(int, delayMs);
+
+    // 首次协商前批量提交可能新建多个连接，先建立本用例要复用的会话。
+    const QUrl initialUrl(m_h2BaseUrl + QStringLiteral("/reqinfo?case=initial"));
+    const auto initial = requestJson(initialUrl, QCNetworkHttpVersion::Http2TLS);
+    QVERIFY2(!initial.contains(QString::fromUtf8(kJsonErrorKey)),
+             qPrintable(initial.value(QString::fromUtf8(kJsonErrorKey)).toString()));
+
     QList<QCNetworkReply *> replies;
     const auto cleanup = qScopeGuard([&replies] {
         for (auto *reply : replies) {
@@ -55,20 +68,17 @@ void TestQCNetworkHttp2::requestConcurrentJson(int requestCount,
     });
     for (int index = 0; index < requestCount; ++index) {
         const QUrl url(m_h2BaseUrl
-                       + QStringLiteral("/reqinfo?%1=%2&delay_ms=%3")
-                             .arg(queryName)
-                             .arg(QString::number(index))
-                             .arg(delayMs));
+                       + QStringLiteral("/reqinfo?id=%1&delay_ms=%2").arg(index).arg(delayMs));
         QCNetworkRequest request(url);
         request.setHttpVersion(QCNetworkHttpVersion::Http2TLS);
         request.setSslConfig(QCNetworkSslConfig::insecureConfig());
         replies.append(m_manager->get(request));
     }
+    QList<QJsonObject> responses{initial};
     for (int index = 0; index < replies.size(); ++index) {
         auto *reply = replies.at(index);
         if (!waitForSignal(reply, QMetaMethod::fromSignal(&QCNetworkReply::finished), 30000)) {
-            qWarning() << "HTTP/2 并发请求超时，序号：" << index;
-            QFAIL("HTTP/2 并发流测试超时（单请求 30s 未完成）");
+            QFAIL(qPrintable(QStringLiteral("HTTP/2 请求 %1 在 30s 内未完成").arg(index)));
         }
         QVERIFY2(reply->error() == NetworkError::NoError, qPrintable(reply->errorString()));
         const auto data = reply->readAll();
@@ -76,8 +86,11 @@ void TestQCNetworkHttp2::requestConcurrentJson(int requestCount,
         QJsonParseError parseError{};
         const QJsonDocument document = QJsonDocument::fromJson(*data, &parseError);
         QVERIFY2(parseError.error == QJsonParseError::NoError, qPrintable(parseError.errorString()));
-        responses->append(document.object());
+        responses.append(document.object());
     }
+    // 批量提交不保证流重叠；并发由隔离的调度用例按会话计数。
+    QCOMPARE(responses.size(), requestCount + 1);
+    verifySharedHttp2Session(responses);
 }
 
 void TestQCNetworkHttp2::verifySharedHttp2Session(const QList<QJsonObject> &responses)
@@ -116,15 +129,6 @@ void TestQCNetworkHttp2::testHttp2Negotiation()
     QCOMPARE(obj.value(QStringLiteral("httpVersion")).toString(), QStringLiteral("2.0"));
     QVERIFY(obj.value(QStringLiteral("sessionId")).toInt() > 0);
     QVERIFY(obj.value(QStringLiteral("streamId")).toInt() > 0);
-}
-
-void TestQCNetworkHttp2::testHttp2Multiplexing()
-{
-    // 同一 server 下的多请求应共享一个 session，并分配不同 streamId。
-    QList<QJsonObject> responses;
-    requestConcurrentJson(5, QStringLiteral("id"), 150, &responses);
-    QCOMPARE(responses.size(), 5);
-    verifySharedHttp2Session(responses);
 }
 
 void TestQCNetworkHttp2::testHttp2HeaderCompression()
@@ -199,16 +203,4 @@ void TestQCNetworkHttp2::testHttp2WithSsl()
     QVERIFY2(!obj.contains(QString::fromUtf8(kJsonErrorKey)),
              qPrintable(obj.value(QString::fromUtf8(kJsonErrorKey)).toString()));
     QCOMPARE(obj.value(QStringLiteral("httpVersion")).toString(), QStringLiteral("2.0"));
-}
-
-void TestQCNetworkHttp2::testHttp2ConcurrentStreams()
-{
-    // 共享同一 session 的多请求应获得不同的 streamId。
-    QElapsedTimer timer;
-    timer.start();
-    QList<QJsonObject> responses;
-    requestConcurrentJson(10, QStringLiteral("stream"), 200, &responses);
-    QCOMPARE(responses.size(), 10);
-    verifySharedHttp2Session(responses);
-    qDebug() << "总耗时：" << timer.elapsed() << "ms";
 }

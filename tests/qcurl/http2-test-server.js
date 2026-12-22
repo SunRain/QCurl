@@ -97,7 +97,7 @@ async function main() {
   const cert = fs.readFileSync(certPath);
 
   let nextH2SessionId = 1;
-  const h2SessionIds = new WeakMap();
+  const h2Sessions = new WeakMap();
   let activeH2Requests = 0;
 
   const h2Server = http2.createSecureServer({
@@ -107,15 +107,19 @@ async function main() {
   });
 
   h2Server.on('session', (session) => {
-    h2SessionIds.set(session, nextH2SessionId++);
+    h2Sessions.set(session, { id: nextH2SessionId++, activeStreams: 0 });
   });
 
   h2Server.on('stream', (stream, headers) => {
+    // 全服务计数供原有观测使用；调度用例只比较当前会话中尚未响应的流。
+    const session = h2Sessions.get(stream.session);
+    const sessionActiveStreams = ++session.activeStreams;
     const activeStreams = ++activeH2Requests;
     let released = false;
     const release = () => {
       if (!released) {
         released = true;
+        --session.activeStreams;
         --activeH2Requests;
       }
     };
@@ -126,14 +130,14 @@ async function main() {
     const url = new URL(`https://${authority}${rawPath}`);
 
     const delayMs = parseIntOr(url.searchParams.get('delay_ms'), 0);
-    const sessionId = h2SessionIds.get(stream.session) || 0;
     const streamId = stream.id || 0;
 
     const base = {
       httpVersion: '2.0',
-      sessionId,
+      sessionId: session.id,
       streamId,
       activeStreams,
+      sessionActiveStreams,
       method,
       path: url.pathname,
       query: toQueryObject(url.searchParams),

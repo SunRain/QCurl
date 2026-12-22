@@ -19,8 +19,8 @@
 #include "QCNetworkRetryPolicy.h"
 #include "QCNetworkSslConfig.h"
 #include "QCNetworkTimeoutConfig.h"
-#include "test_httpbin_env.h"
 #include "qcnetwork_retry_policy_test_helper.h"
+#include "test_httpbin_env.h"
 #include "test_source_paths.h"
 
 #include <QByteArray>
@@ -36,6 +36,7 @@
 #include <QMetaMethod>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -201,6 +202,40 @@ static void verifyRetryAttemptErrors(const QSignalSpy &retrySpy, NetworkError ex
         const QList<QVariant> args = retrySpy.at(i);
         QVERIFY(args.size() >= 2);
         QCOMPARE(qvariant_cast<NetworkError>(args.at(1)), expectedError);
+    }
+}
+
+[[nodiscard]] bool waitForConcurrentReplies(const QList<QCNetworkReply *> &replies, int timeoutMs)
+{
+    int pending = 0;
+    QEventLoop loop;
+    for (auto *reply : replies) {
+        if (reply->isFinished()) {
+            continue;
+        }
+        ++pending;
+        QObject::connect(reply, &QCNetworkReply::finished, &loop, [&]() {
+            if (--pending == 0) {
+                loop.quit();
+            }
+        });
+    }
+    if (pending > 0) {
+        QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return pending == 0;
+}
+
+void releaseConcurrentReplies(const QList<QCNetworkReply *> &replies)
+{
+    // cancel() 可同步发出 finished；进入清理时，局部连接上下文必须已经析构。
+    for (auto *reply : replies) {
+        if (!reply->isFinished()) {
+            reply->cancel();
+        }
+        reply->deleteLater();
+        QCoreApplication::sendPostedEvents(reply, QEvent::DeferredDelete);
     }
 }
 
@@ -891,37 +926,17 @@ void TestIntegration::testConcurrentRequests()
 {
     // 同时发起 5 个请求
     QList<QCNetworkReply *> replies;
+    const auto cleanup = qScopeGuard([&replies]() { releaseConcurrentReplies(replies); });
     for (int i = 0; i < 5; ++i) {
         QCNetworkRequest request(QUrl(QString(m_httpbinBaseUrl + "/get?id=%1").arg(i)));
         auto *reply = m_manager->get(request);
         replies.append(reply);
     }
 
-    // 等待所有请求完成
-    QEventLoop loop;
-    int finishedCount     = 0;
-    auto checkAllFinished = [&]() {
-        finishedCount++;
-        if (finishedCount == 5) {
-            loop.quit();
-        }
-    };
-
-    for (auto *reply : replies) {
-        connect(reply, &QCNetworkReply::finished, checkAllFinished);
-    }
-
-    QTimer::singleShot(30000, &loop, &QEventLoop::quit); // 30 秒超时
-    loop.exec();
-
-    QCOMPARE(finishedCount, 5);
-
-    // 验证所有请求都成功
+    QVERIFY2(waitForConcurrentReplies(replies, 30000), "Concurrent requests timed out after 30s");
     for (auto *reply : replies) {
         QCOMPARE(reply->error(), NetworkError::NoError);
-        reply->deleteLater();
     }
-
 }
 
 void TestIntegration::testSequentialRequests()
@@ -1033,7 +1048,9 @@ void TestIntegration::testRetryWithConcurrentRequests()
 {
     // 创建 3 个并发请求，都会触发重试
     QList<QCNetworkReply *> replies;
+    const auto cleanup = qScopeGuard([&replies]() { releaseConcurrentReplies(replies); });
     QVector<int> retryCounts(3, 0);
+    QObject retryContext;
 
     for (int i = 0; i < 3; ++i) {
         QCNetworkRequest request(QUrl(m_httpbinBaseUrl + "/status/503"));
@@ -1050,52 +1067,14 @@ void TestIntegration::testRetryWithConcurrentRequests()
 
         auto *reply = m_manager->get(request);
         replies.append(reply);
-        connect(reply, &QCNetworkReply::retryAttempt, this, [&retryCounts, i]() {
+        connect(reply, &QCNetworkReply::retryAttempt, &retryContext, [&retryCounts, i]() {
             retryCounts[i] += 1;
         });
     }
 
-    // 等待所有请求完成（避免串行 wait 导致整体上限接近边界而出现偶发失败）
-    QEventLoop loop;
-    QTimer deadlineTimer;
-    deadlineTimer.setSingleShot(true);
-    deadlineTimer.start(20000);
-    connect(&deadlineTimer, &QTimer::timeout, &loop, &QEventLoop::quit);
-
-    QVector<bool> finished(3, false);
-    for (int i = 0; i < replies.size(); ++i) {
-        auto *reply = replies[i];
-        connect(reply, &QCNetworkReply::finished, &loop, [&, i]() {
-            finished[i]  = true;
-            bool allDone = true;
-            for (bool f : finished) {
-                if (!f) {
-                    allDone = false;
-                    break;
-                }
-            }
-            if (allDone) {
-                loop.quit();
-            }
-        });
-    }
-
-    loop.exec();
-
-    bool allFinished = true;
-    for (bool f : finished) {
-        if (!f) {
-            allFinished = false;
-            break;
-        }
-    }
-
-    if (!allFinished) {
+    if (!waitForConcurrentReplies(replies, 20000)) {
         for (int i = 0; i < replies.size(); ++i) {
             auto *reply = replies[i];
-            if (!reply) {
-                continue;
-            }
             qWarning().noquote() << QStringLiteral("concurrent retry timeout: idx=%1 finished=%2 "
                                                    "state=%3 err=%4 errStr=%5 retryCount=%6")
                                         .arg(i)
@@ -1105,13 +1084,6 @@ void TestIntegration::testRetryWithConcurrentRequests()
                                         .arg(reply->errorString())
                                         .arg(retryCounts[i]);
         }
-        for (auto *reply : replies) {
-            if (reply) {
-                reply->cancel();
-                reply->deleteLater();
-            }
-        }
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QFAIL("Concurrent retries did not finish within 20s (unexpected hang or retry scheduler "
               "issue)");
     }
@@ -1121,15 +1093,6 @@ void TestIntegration::testRetryWithConcurrentRequests()
         qDebug() << "Reply" << i << "retry count:" << retryCounts[i];
         QCOMPARE(retryCounts[i], 2);
     }
-
-    // 清理
-    for (auto *reply : replies) {
-        if (reply) {
-            reply->deleteLater();
-        }
-    }
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-
 }
 
 void TestIntegration::testRetryOnTimeout()

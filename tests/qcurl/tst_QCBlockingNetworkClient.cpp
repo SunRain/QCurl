@@ -15,6 +15,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryFile>
 #include <QThread>
 #include <QtTest/QtTest>
@@ -847,8 +848,19 @@ void tst_QCBlockingNetworkClient::rejectsCrossThreadDevice()
     QBuffer device;
     device.setData(QByteArrayLiteral("body"));
     QVERIFY(device.open(QIODevice::ReadOnly));
-    device.moveToThread(&worker);
+    QVERIFY(device.moveToThread(&worker));
+    connect(&worker, &QThread::finished, &device, [&device, mainThread] {
+        device.moveToThread(mainThread);
+    });
     worker.start();
+    const auto shutdown = qScopeGuard([&] {
+        worker.quit();
+        if (!worker.wait(30000)) {
+            worker.wait();
+            QFAIL("阻塞设备测试线程未按时退出");
+        }
+        QCOMPARE(device.thread(), mainThread);
+    });
 
     const auto result = makeClient().put(makeRequest(
                                              QUrl(QStringLiteral("http://127.0.0.1:1/put"))),
@@ -858,12 +870,6 @@ void tst_QCBlockingNetworkClient::rejectsCrossThreadDevice()
     QCOMPARE(result.error(), NetworkError::InputDeviceError);
     QVERIFY(result.errorMessage().contains(QStringLiteral("calling thread")));
 
-    QMetaObject::invokeMethod(
-        &device,
-        [&device, mainThread]() { device.moveToThread(mainThread); },
-        Qt::BlockingQueuedConnection);
-    worker.quit();
-    QVERIFY(worker.wait(30000));
 }
 
 void tst_QCBlockingNetworkClient::rejectsSequentialNonPostDeviceWithoutExplicitSize()

@@ -205,7 +205,10 @@ public:
         const QString root = dciEvidenceRoot();
         QDir dir(root);
         if (!dir.exists() && !QDir().mkpath(root)) {
-            qWarning() << "DciEvidenceRecorder: failed to create artifact root" << root;
+            const auto message = QStringLiteral(
+                                     "DciEvidenceRecorder: failed to create artifact root: %1")
+                                     .arg(root);
+            QTest::qFail(qPrintable(message), __FILE__, __LINE__);
             return;
         }
 
@@ -214,16 +217,32 @@ public:
                                      .arg(sanitizeEvidenceToken(m_streamId))
                                      .arg(QDateTime::currentMSecsSinceEpoch());
         QFile file(dir.absoluteFilePath(fileName));
+        const auto fail = [&file](QStringView step) {
+            const auto message = QStringLiteral("DciEvidenceRecorder: failed to %1: %2 (%3)")
+                                     .arg(step, file.fileName(), file.errorString());
+            QTest::qFail(qPrintable(message), __FILE__, __LINE__);
+        };
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
-            qWarning() << "DciEvidenceRecorder: failed to open evidence file" << file.fileName();
-            return;
+            return fail(u"open evidence file");
         }
 
         for (const QJsonObject &row : m_rows) {
-            file.write(QJsonDocument(row).toJson(QJsonDocument::Compact));
-            file.write("\n");
+            const auto json = QJsonDocument(row).toJson(QJsonDocument::Compact);
+            if (file.write(json) != json.size()) {
+                return fail(u"write evidence row");
+            }
+            if (file.write("\n", 1) != 1) {
+                return fail(u"write evidence newline");
+            }
+        }
+        // close() 不返回缓冲区写入结果，必须先检查显式刷新。
+        if (!file.flush()) {
+            return fail(u"flush evidence file");
         }
         file.close();
+        if (file.error() != QFileDevice::NoError) {
+            fail(u"close evidence file");
+        }
     }
 
 private:

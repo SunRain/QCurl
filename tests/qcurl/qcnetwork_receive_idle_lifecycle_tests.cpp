@@ -176,6 +176,10 @@ void TestQCNetworkReceiveIdleTimeout::replyMovedToOwnerThread()
     stall.headerDelayMs = 1200;
     IdleServer server({stall});
     QVERIFY(server.started());
+    // 退出守卫先等工作线程结束，回调借用的状态才能随后销毁。
+    std::atomic<bool> completed{false};
+    std::atomic<bool> correctThread{false};
+    std::atomic<int> error{-1};
     QThread worker;
     auto *manager = new QCNetworkAccessManager;
     manager->moveToThread(&worker);
@@ -185,9 +189,6 @@ void TestQCNetworkReceiveIdleTimeout::replyMovedToOwnerThread()
         worker.quit();
         worker.wait();
     });
-    std::atomic<bool> completed{false};
-    std::atomic<bool> correctThread{false};
-    std::atomic<int> error{-1};
     QMetaObject::invokeMethod(
         manager,
         [manager, request = makeIdleRequest(server.url()), &completed, &correctThread, &error]() {

@@ -168,8 +168,12 @@ void TestQCNetworkLogger::testLibIdsProductionCallbacks()
         QCOMPARE(call(handle, CURLINFO_HEADER_OUT, raw), 0);
         QVERIFY(capture->entries().last().message().contains(QStringLiteral("query=marker")));
         raw = "[0-0] X-Auth-Token: secret\r\n";
+        const auto previousCount = capture->entries().size();
         QCOMPARE(call(handle, CURLINFO_HEADER_IN, raw), 0);
-        QVERIFY(!capture->entries().last().message().contains(QStringLiteral("[0-0]")));
-        QVERIFY(!capture->entries().last().message().contains(QStringLiteral("secret")));
+        const auto entries = capture->entries();
+        QCOMPARE(entries.size(), previousCount + 1);
+        const QString message = entries.last().message();
+        QVERIFY(!message.contains(QStringLiteral("[0-0]")));
+        QVERIFY(!message.contains(QStringLiteral("secret")));
     }
 }

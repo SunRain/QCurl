@@ -14,11 +14,23 @@
 using namespace QCurl;
 
 namespace {
+constexpr char kCapabilityError[] = "QCURL_TEST_FORCE_CAPABILITY_ERROR";
+constexpr char kSetoptError[]     = "QCURL_TEST_FORCE_SETOPT_ERROR";
 QStringList s_messages;
 
 void captureTlsMessage(QtMsgType, const QMessageLogContext &, const QString &message)
 {
     s_messages.append(message);
+}
+
+void restoreVariable(const char *name, const QByteArray &previous)
+{
+    const bool restored = previous.isNull() ? qunsetenv(name) : qputenv(name, previous);
+    if (!restored) {
+        QTest::qFail(qPrintable(QStringLiteral("无法恢复 TLS 注入变量 %1").arg(name)),
+                     __FILE__,
+                     __LINE__);
+    }
 }
 } // namespace
 
@@ -33,15 +45,16 @@ void TestQCNetworkProxy::tlsWarningsPrecedeFatal()
 {
     QFETCH(QByteArray, fatalOption);
     s_messages.clear();
+    const auto capability = qgetenv(kCapabilityError);
+    const auto setopt     = qgetenv(kSetoptError);
     const auto previous = qInstallMessageHandler(captureTlsMessage);
-    const auto restore  = qScopeGuard([previous]() {
+    const auto restore    = qScopeGuard([previous, capability, setopt]() {
         qInstallMessageHandler(previous);
-        qunsetenv("QCURL_TEST_FORCE_CAPABILITY_ERROR");
-        qunsetenv("QCURL_TEST_FORCE_SETOPT_ERROR");
+        restoreVariable(kCapabilityError, capability);
+        restoreVariable(kSetoptError, setopt);
     });
-    qputenv("QCURL_TEST_FORCE_CAPABILITY_ERROR",
-            "CURLOPT_PROXY_SSL_CIPHER_LIST,CURLOPT_PROXY_TLS13_CIPHERS");
-    qputenv("QCURL_TEST_FORCE_SETOPT_ERROR", fatalOption);
+    QVERIFY(qputenv(kCapabilityError, "CURLOPT_PROXY_SSL_CIPHER_LIST,CURLOPT_PROXY_TLS13_CIPHERS"));
+    QVERIFY(qputenv(kSetoptError, fatalOption));
     QCNetworkRequest request(QUrl(QStringLiteral("https://localhost:1/")));
     request.setHttpVersion(QCNetworkHttpVersion::Http1_1);
     QCNetworkProxyConfig proxy;
@@ -63,7 +76,8 @@ void TestQCNetworkProxy::tlsWarningsPrecedeFatal()
     QSignalSpy errors(reply, &QCNetworkReply::errorOccurred);
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     QStringList warningsAtError;
-    connect(reply, &QCNetworkReply::errorOccurred, this, [&]() {
+    QObject context;
+    connect(reply, &QCNetworkReply::errorOccurred, &context, [reply, &warningsAtError]() {
         warningsAtError = reply->capabilityWarnings();
     });
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 1000);
