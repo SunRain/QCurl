@@ -12,6 +12,20 @@
 
 namespace QCurl {
 
+namespace {
+
+void discardPendingSocket(QPointer<QCWebSocket> socket)
+{
+    if (socket) {
+        socket->abort();
+    }
+    if (socket) {
+        socket->deleteLater();
+    }
+}
+
+} // namespace
+
 void QCWebSocketPoolPrivate::completePreWarmAcquire(
     const std::shared_ptr<PreWarmOperation> &operation, const QCWebSocketAcquireResult &result)
 {
@@ -181,14 +195,8 @@ void QCWebSocketPool::failPendingAcquire(QCWebSocket *socket,
     if (!removed) {
         return;
     }
-    auto promise          = std::move(removed->connection.acquirePromise);
-    const auto safeSocket = removed->connection.socket;
-    if (safeSocket) {
-        safeSocket->abort();
-    }
-    if (safeSocket) {
-        safeSocket->deleteLater();
-    }
+    auto promise = std::move(removed->connection.acquirePromise);
+    discardPendingSocket(removed->connection.socket);
     promise->addResult(QCWebSocketAcquireResult::failure(status, error));
     promise->finish();
 }
@@ -217,8 +225,7 @@ void QCWebSocketPool::onSocketConnected()
         if (conn.identity != socket) {
             continue;
         }
-        conn.keepAliveNonce.clear();
-        conn.keepAliveDeadline = {};
+        conn.resetKeepAlive();
         if (!conn.inUse) {
             conn.lastUsedTimer.start();
             ++conn.idleGeneration;
@@ -231,9 +238,27 @@ void QCWebSocketPool::onSocketConnected()
         return;
     }
     const QPointer<QCWebSocketPool> safePool(this);
-    promise->addResult(QCWebSocketAcquireResult::success(leaseId));
+    const QPointer<QCWebSocket> safeSocket(socket);
+    if (!promise->addResult(QCWebSocketAcquireResult::success(leaseId))) {
+        // 取消后没有调用方会归还租约；转为空闲仍会占用全局容量。
+        removeConnection(socket);
+        discardPendingSocket(safeSocket);
+        promise->finish();
+        return;
+    }
     promise->finish();
-    if (safePool) {
+
+    // 同步回调可清池并在同一 URL 下重建连接，也可仅归还原连接。
+    if (!safePool || !safeSocket || safeSocket->state() != QCWebSocket::State::Connected
+        || d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying
+        || d_ptr->socketToUrl.value(socket) != url) {
+        return;
+    }
+    const auto bucket = d_ptr->pools.constFind(url);
+    if (bucket != d_ptr->pools.cend()
+        && std::any_of(bucket->cbegin(), bucket->cend(), [socket](const auto &conn) {
+               return conn.identity == socket && conn.socket == socket;
+           })) {
         Q_EMIT connectionCreated(url);
     }
 }

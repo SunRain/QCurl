@@ -48,6 +48,23 @@
 
 using namespace QCurl;
 
+class AbortOnClosingChild final : public QObject
+{
+    Q_OBJECT
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::ChildAdded) {
+            auto *socket = qobject_cast<QCWebSocket *>(watched);
+            if (socket && socket->state() == QCWebSocket::State::Closing) {
+                socket->abort();
+            }
+        }
+        return false;
+    }
+};
+
 /**
  * @brief QCWebSocket 单元测试
  *
@@ -86,6 +103,8 @@ private Q_SLOTS:
     void testAutoPongConfigIgnoredWhileConnected();
     void testOptionLimitsRejectInvalidValues();
     void testCloseTimeoutFitsTimer();
+    void testCloseAdmissionAndReopen_data();
+    void testCloseAdmissionAndReopen();
     void testConnectInvalidUrl();
     void testAutoReconnect();
     void testCommandAdmissionRejectsInvalidStateWithoutMutation();
@@ -315,6 +334,9 @@ void TestQCWebSocket::testNativeSendFailure()
     const auto command = localClose ? socket.close()
                                     : socket.sendTextMessage(QStringLiteral("queued-before-error"));
     QVERIFY(command.isAccepted());
+    if (localClose) {
+        QCOMPARE(command.acceptedBytes(), 2);
+    }
 
     if (nativeResult == CURLE_AGAIN) {
         QCOMPARE(socket.state(), QCWebSocket::State::Connected);
@@ -946,13 +968,6 @@ void TestQCWebSocket::testOpenIsNonBlocking()
     QTcpServer stalledServer;
     QVERIFY(stalledServer.listen(QHostAddress::LocalHost, 0));
 
-    QList<QTcpSocket *> clients;
-    QObject::connect(&stalledServer, &QTcpServer::newConnection, &stalledServer, [&]() {
-        while (stalledServer.hasPendingConnections()) {
-            clients.append(stalledServer.nextPendingConnection());
-        }
-    });
-
     QCWebSocket socket{QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(stalledServer.serverPort())),
                        QCWebSocketOptions{}};
     QCWebSocketOptions options = socket.options();
@@ -960,24 +975,35 @@ void TestQCWebSocket::testOpenIsNonBlocking()
     QVERIFY(options.setConnectTimeout(std::chrono::milliseconds{500}, &optionError));
     QVERIFY(socket.setOptions(options, &optionError));
 
-    bool timerFired = false;
-    QTimer::singleShot(100, &socket, [&timerFired]() { timerFired = true; });
-    static_cast<void>(socket.open());
-    QTest::qWait(250);
+    QTimer heartbeat;
+    heartbeat.setSingleShot(true);
+    QSignalSpy tick(&heartbeat, &QTimer::timeout);
+    heartbeat.start(100);
+    constexpr qint64 kMaxOpenMs = 80;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const auto command = socket.open();
+    const auto openMs  = elapsed.elapsed();
+    QVERIFY(command.isAccepted());
+    QCOMPARE_LT(openMs, kMaxOpenMs);
 
-    QVERIFY2(
-        timerFired,
-        "WebSocket open() blocked the owner event loop while the server withheld the handshake");
+    // 服务端只读完整的 Upgrade 请求，不发送响应。连接超时不限定握手等待时间。
+    QTRY_VERIFY_WITH_TIMEOUT(stalledServer.hasPendingConnections(), 2000);
+    auto *peer = stalledServer.nextPendingConnection();
+    QVERIFY(peer);
+    QByteArray request;
+    QVERIFY(TestWaitUtils::waitUntil(
+        [&]() {
+            request += peer->readAll();
+            return request.contains("\r\n\r\n");
+        },
+        2000));
+    QVERIFY(request.toLower().contains("\r\nupgrade: websocket\r\n"));
+    QTRY_COMPARE_WITH_TIMEOUT(tick.count(), 1, 1000);
+    QCOMPARE(peer->state(), QAbstractSocket::ConnectedState);
     QCOMPARE(socket.state(), QCWebSocket::State::Connecting);
-
     socket.abort();
-    for (QTcpSocket *client : std::as_const(clients)) {
-        if (client) {
-            client->close();
-            client->deleteLater();
-        }
-    }
-    stalledServer.close();
+    QCOMPARE(socket.state(), QCWebSocket::State::Closed);
 }
 
 void TestQCWebSocket::testDeleteParentFromPublicSignal_data()
@@ -1210,8 +1236,13 @@ void TestQCWebSocket::testDeleteParentFromPartialPingSuppressesAutomaticPong()
     static_cast<void>(socket->open());
     QTRY_VERIFY_WITH_TIMEOUT(guardedParent.isNull(), 10000);
 
-    const QList<QJsonObject> receivedFrames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(
-        m_evidenceArtifactsPath, caseId, 1, 500, QStringLiteral("recv"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            0,
+                                                                            2000,
+                                                                            QStringLiteral("recv"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &receivedFrames = evidence.events;
     const bool sentPong = std::any_of(receivedFrames.cbegin(),
                                       receivedFrames.cend(),
                                       [](const QJsonObject &frame) {
@@ -1371,6 +1402,60 @@ void TestQCWebSocket::testCloseTimeoutFitsTimer()
     QVERIFY(closeTimer != timers.cend());
     QCOMPARE((*closeTimer)->interval(), std::numeric_limits<int>::max());
     socket.abort(); // Do not wait for a multi-day deadline.
+}
+
+void TestQCWebSocket::testCloseAdmissionAndReopen_data()
+{
+    QTest::addColumn<bool>("abortOnState");
+    QTest::newRow("closing") << true;
+    QTest::newRow("child-added") << false;
+}
+
+void TestQCWebSocket::testCloseAdmissionAndReopen()
+{
+    QFETCH(bool, abortOnState);
+    QCWebSocketOptions options;
+    QVERIFY(options.setCloseHandshakeTimeout(std::chrono::milliseconds{400}));
+    QCWebSocket socket{QUrl(m_testServerUrl), options};
+    QSignalSpy connected(&socket, &QCWebSocket::connected);
+    QSignalSpy disconnected(&socket, &QCWebSocket::disconnected);
+    QSignalSpy received(&socket, &QCWebSocket::closeReceived);
+    QVERIFY(socket.open().isAccepted());
+    QTRY_COMPARE(connected.count(), 1);
+
+    AbortOnClosingChild filter;
+    if (abortOnState) {
+        connect(&socket, &QCWebSocket::stateChanged, &socket, [&socket](QCWebSocket::State state) {
+            if (state == QCWebSocket::State::Closing) {
+                socket.abort();
+            }
+        });
+    } else {
+        socket.installEventFilter(&filter);
+    }
+    const auto result = socket.close();
+    socket.removeEventFilter(&filter);
+    QTRY_COMPARE(disconnected.count(), 1);
+    QVERIFY(socket.open().isAccepted());
+    QTRY_COMPARE(connected.count(), 2);
+    // 覆盖上一条连接的关闭期限，再用回显确认新连接仍可收发。
+    QTest::qWait(750);
+    QCOMPARE(disconnected.count(), 1);
+    QCOMPARE(socket.state(), QCWebSocket::State::Connected);
+    QSignalSpy echo(&socket, &QCWebSocket::textMessageReceived);
+    QVERIFY(socket.sendTextMessage(QStringLiteral("reopened")).isAccepted());
+    QTRY_COMPARE(echo.count(), 1);
+    QCOMPARE(echo.first().first().toString(), QStringLiteral("reopened"));
+
+    if (abortOnState) {
+        QCOMPARE(result.status(), QCWebSocketCommandResult::Status::InvalidState);
+        QCOMPARE(result.acceptedBytes(), 0);
+        QCOMPARE(received.count(), 0);
+    } else {
+        QVERIFY(result.isAccepted());
+        QCOMPARE(result.acceptedBytes(), 2);
+        QCOMPARE(received.count(), 1);
+    }
 }
 
 void TestQCWebSocket::testConnectInvalidUrl()
@@ -1724,27 +1809,18 @@ void TestQCWebSocket::testPingPong()
     QCWebSocket socket{QUrl(m_testServerUrl), QCWebSocketOptions{}};
     QSignalSpy pongSpy(&socket, &QCWebSocket::pongReceived);
 
-    static_cast<void>(socket.open());
+    QVERIFY(socket.open().isAccepted());
     QVERIFY2(waitForSignal(&socket, QMetaMethod::fromSignal(&QCWebSocket::connected), 10000),
              qPrintable(QStringLiteral("无法连接到本地 WebSocket 测试服务器：%1")
                             .arg(socket.errorString())));
 
-    // 发送 Ping 帧
-    QByteArray pingPayload = "Ping Test";
-    static_cast<void>(socket.ping(pingPayload));
-
-    // 等待 Pong 响应
-    // 注意：有些服务器可能不发送 Pong 响应，或者 libcurl 自动处理了
-    if (TestWaitUtils::waitForSpyCount(pongSpy, 1, 5000)) {
-        qDebug() << "收到 Pong 响应";
-        QVERIFY(pongSpy.count() >= 1);
-    } else {
-        qDebug() << "⚠️ 未收到 Pong 响应（可能被 libcurl 自动处理）";
-    }
-
-    static_cast<void>(socket.close());
-
-    qDebug() << "Ping/Pong path verified";
+    const QByteArray payload = QByteArrayLiteral("Ping Test");
+    const auto command       = socket.ping(payload);
+    QVERIFY(command.isAccepted());
+    QCOMPARE(command.acceptedBytes(), payload.size());
+    QVERIFY(TestWaitUtils::waitForSpyCount(pongSpy, 1, 5000));
+    QCOMPARE(pongSpy.first().first().toByteArray(), payload);
+    QVERIFY(socket.close().isAccepted());
 }
 
 /**
@@ -1800,22 +1876,24 @@ void TestQCWebSocket::testSendCommandReportsQueueLimitWithoutConnectionError()
 void TestQCWebSocket::testCloseHandshake()
 {
     QCWebSocket socket{QUrl(m_testServerUrl), QCWebSocketOptions{}};
+    QSignalSpy received(&socket, &QCWebSocket::closeReceived);
+    QSignalSpy errors(&socket, &QCWebSocket::errorOccurred);
     QSignalSpy disconnectedSpy(&socket, &QCWebSocket::disconnected);
 
-    static_cast<void>(socket.open());
+    QVERIFY(socket.open().isAccepted());
     QVERIFY2(waitForSignal(&socket, QMetaMethod::fromSignal(&QCWebSocket::connected), 10000),
              qPrintable(QStringLiteral("无法连接到本地 WebSocket 测试服务器：%1")
                             .arg(socket.errorString())));
 
-    // 优雅关闭
-    static_cast<void>(socket.close(QCWebSocket::CloseCode::Normal, QStringLiteral("Test Close")));
-
-    // 等待断开连接信号
+    const QString reason = QStringLiteral("Test Close");
+    QVERIFY(socket.close(QCWebSocket::CloseCode::Normal, reason).isAccepted());
     QVERIFY(TestWaitUtils::waitForSpyCount(disconnectedSpy, 1, 10000));
+    QCOMPARE(received.count(), 1);
+    QCOMPARE(received.first().at(0).toInt(), 1000);
+    QCOMPARE(received.first().at(1).toString(), reason);
+    QVERIFY2(errors.isEmpty(), qPrintable(socket.errorString()));
     QCOMPARE(disconnectedSpy.count(), 1);
     QCOMPARE(socket.state(), QCWebSocket::State::Closed);
-
-    qDebug() << "Close handshake verified";
 }
 
 void TestQCWebSocket::testFragmentedMessage()
@@ -1983,8 +2061,13 @@ void TestQCWebSocket::testFragmentedFramesReassembly()
     QCOMPARE(sha256Hex(received), sha256Hex(expected));
 
     // 复核证据：服务端工件必须记录“确实发送了 continuation frames”。
-    const QList<QJsonObject> frames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(
-        m_evidenceArtifactsPath, caseId, parts, 2000, QStringLiteral("send"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            parts,
+                                                                            2000,
+                                                                            QStringLiteral("send"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &frames = evidence.events;
     QCOMPARE(frames.size(), parts);
 
     const QList<int> sizes = splitParts(totalLen, parts);
@@ -2050,8 +2133,13 @@ void TestQCWebSocket::testPartialControlFramesReassembleIndependently()
     QCOMPARE(closeSpy.first().at(0).toInt(), 1000);
     QCOMPARE(closeSpy.first().at(1).toString(), QStringLiteral("partial-close"));
 
-    const QList<QJsonObject> receivedFrames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(
-        m_evidenceArtifactsPath, caseId, 2, 2000, QStringLiteral("recv"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            2,
+                                                                            2000,
+                                                                            QStringLiteral("recv"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &receivedFrames = evidence.events;
     const auto pongIt = std::find_if(receivedFrames.cbegin(),
                                      receivedFrames.cend(),
                                      [](const QJsonObject &frame) {
@@ -2088,8 +2176,13 @@ void TestQCWebSocket::testPartialPingDoesNotAutoPongWhenDisabled()
     QCOMPARE(pingSpy.count(), 1);
     QCOMPARE(pingSpy.first().at(0).toByteArray(), QByteArrayLiteral("partial-ping"));
 
-    const QList<QJsonObject> receivedFrames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(
-        m_evidenceArtifactsPath, caseId, 1, 2000, QStringLiteral("recv"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            0,
+                                                                            2000,
+                                                                            QStringLiteral("recv"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &receivedFrames = evidence.events;
     const bool sentPong = std::any_of(receivedFrames.cbegin(),
                                       receivedFrames.cend(),
                                       [](const QJsonObject &frame) {
@@ -2185,8 +2278,13 @@ void TestQCWebSocket::testCloseReasonTruncatesAtUtf8Boundary()
     static_cast<void>(socket.close(QCWebSocket::CloseCode::Normal, oversizedReason));
     QVERIFY(TestWaitUtils::waitForSpyCount(disconnectedSpy, 1, 10000));
 
-    const QList<QJsonObject> frames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(
-        m_evidenceArtifactsPath, caseId, 1, 2000, QStringLiteral("recv"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            1,
+                                                                            2000,
+                                                                            QStringLiteral("recv"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &frames = evidence.events;
     QVERIFY(!frames.isEmpty());
     const QJsonObject closeFrame = frames.constLast();
     QCOMPARE(closeFrame.value(QStringLiteral("opcode")).toInt(-1), 0x8);
@@ -2383,8 +2481,9 @@ void TestQCWebSocket::testCloseHandshakeTimeout()
 
     QElapsedTimer elapsed;
     elapsed.start();
-    static_cast<void>(socket.close());
+    QVERIFY(socket.close(QCWebSocket::CloseCode::Normal, QStringLiteral("Test Close")).isAccepted());
     QVERIFY(TestWaitUtils::waitForSpyCount(disconnectedSpy, 1, 3000));
+    QCOMPARE(disconnectedSpy.count(), 1);
     QVERIFY(elapsed.elapsed() >= 50);
     QVERIFY(elapsed.elapsed() < 3000);
     QCOMPARE(closeSpy.count(), 0);
@@ -2482,11 +2581,14 @@ void TestQCWebSocket::testAbortCancelsReconnect()
     QVERIFY(!TestWaitUtils::waitForSpyCount(connected, 2, 3 * delay.count()));
     socket.abort();
     QCOMPARE(disconnected.count(), 1);
-    QCOMPARE(TestWebSocketEvidenceUtils::readCaseEventsOnce(m_evidenceArtifactsPath,
-                                                            caseId,
-                                                            QStringLiteral("handshake_ok"))
-                 .size(),
-             1);
+    const auto handshakes = TestWebSocketEvidenceUtils::waitCaseEvents(m_evidenceArtifactsPath,
+                                                                       caseId,
+                                                                       QStringLiteral(
+                                                                           "handshake_ok"),
+                                                                       1,
+                                                                       2000);
+    QVERIFY2(handshakes.error.isEmpty(), qPrintable(handshakes.error));
+    QCOMPARE(handshakes.events.size(), 1);
     QVERIFY(socket.open().isAccepted());
     QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 2, 2000);
 }
@@ -2695,8 +2797,13 @@ void TestQCWebSocket::testServerClosedConnection()
         qWarning() << "Unexpected error during server close:" << socket.errorString();
     }
 
-    const QList<QJsonObject> frames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(
-        m_evidenceArtifactsPath, caseId, 1, 2000, QStringLiteral("send"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            1,
+                                                                            2000,
+                                                                            QStringLiteral("send"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &frames = evidence.events;
     QVERIFY2(!frames.isEmpty(), "未在 evidence 工件中找到 close 帧记录。");
     const QJsonObject last = frames.last();
     QCOMPARE(last.value(QStringLiteral("opcode")).toInt(-1), 0x8);
@@ -2740,8 +2847,13 @@ void TestQCWebSocket::testServerClosedWithCustomCloseCode()
     QCOMPARE(socket.state(), QCWebSocket::State::Closed);
     QCOMPARE(reconnectSpy.count(), 0);
 
-    const QList<QJsonObject> frames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(
-        m_evidenceArtifactsPath, caseId, 1, 2000, QStringLiteral("send"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            1,
+                                                                            2000,
+                                                                            QStringLiteral("send"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &frames = evidence.events;
     QVERIFY2(!frames.isEmpty(), "未在 evidence 工件中找到 custom close 帧记录。");
     QCOMPARE(frames.last().value(QStringLiteral("close_code")).toInt(-1), 3001);
 }
@@ -2784,11 +2896,13 @@ void TestQCWebSocket::testRegisteredCloseCodes()
     QVERIFY2(errors.isEmpty(), qPrintable(socket.errorString()));
     QCOMPARE(close.count(), 1);
     QCOMPARE(close.first().at(0).toInt(), code);
-    const auto frames = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
-                                                                          caseId,
-                                                                          1,
-                                                                          2000,
-                                                                          QStringLiteral("recv"));
+    const auto evidence = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_evidenceArtifactsPath,
+                                                                            caseId,
+                                                                            1,
+                                                                            2000,
+                                                                            QStringLiteral("recv"));
+    QVERIFY2(evidence.error.isEmpty(), qPrintable(evidence.error));
+    const auto &frames = evidence.events;
     QCOMPARE(frames.size(), 1);
     QCOMPARE(frames.first().value(QStringLiteral("opcode")).toInt(), 8);
     QCOMPARE(frames.first().value(QStringLiteral("close_code")).toInt(), code);

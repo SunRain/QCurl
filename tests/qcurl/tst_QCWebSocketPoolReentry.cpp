@@ -30,10 +30,13 @@ private Q_SLOTS:
     void failureContinuationClearsPool_data();
     void failureContinuationClearsPool();
     void failureReleasesCapacityBeforeContinuation();
+    void cancelledAcquireReleasesCapacity();
     void terminalPaths_data();
     void terminalPaths();
     void bulkClearPreservesNewConnections();
+    void successContinuationInvalidatesLease_data();
     void successContinuationInvalidatesLease();
+    void successContinuationReturnsIdleConnection();
     void continuationDestroysOwner_data();
     void continuationDestroysOwner();
     void preWarmContinuation_data();
@@ -105,7 +108,12 @@ void tst_QCWebSocketPoolReentry::failureReleasesCapacityBeforeContinuation()
     reservation.close();
     QCWebSocketPoolConfig config;
     config.setMaxPoolSize(1);
+    config.setMinIdleConnections(0);
+    config.setMaxTotalConnections(1);
     QCWebSocketPool pool(config);
+    QCOMPARE(pool.config().maxPoolSize(), 1);
+    QCOMPARE(pool.config().minIdleConnections(), 0);
+    QCOMPARE(pool.config().maxTotalConnections(), 1);
     auto first = pool.acquire(url);
     QFuture<QCWebSocketAcquireResult> second;
     auto continuation = first.then([&](QCWebSocketAcquireResult result) {
@@ -121,6 +129,38 @@ void tst_QCWebSocketPoolReentry::failureReleasesCapacityBeforeContinuation()
     QCOMPARE(second.resultCount(), 1);
     QCOMPARE(first.resultCount(), 1);
     QCOMPARE(pool.statistics().totalConnections(), 0);
+}
+
+void tst_QCWebSocketPoolReentry::cancelledAcquireReleasesCapacity()
+{
+    QCWebSocketPoolConfig config;
+    config.setMinIdleConnections(0);
+    config.setMaxPoolSize(1);
+    config.setMaxTotalConnections(1);
+    QCWebSocketPool pool(config);
+    QCOMPARE(pool.config().minIdleConnections(), 0);
+    QCOMPARE(pool.config().maxPoolSize(), 1);
+    QCOMPARE(pool.config().maxTotalConnections(), 1);
+
+    QSignalSpy created(&pool, &QCWebSocketPool::connectionCreated);
+    auto first = pool.acquire(QUrl(m_server.urlWithPath("/echo?case=cancel")));
+    QVERIFY(!first.isFinished());
+    QCOMPARE(pool.statistics().activeConnections(), 1);
+    first.cancel();
+    QTRY_VERIFY(first.isFinished());
+    QVERIFY(first.isCanceled());
+    QCOMPARE(first.resultCount(), 0);
+    QCOMPARE(pool.statistics().activeConnections(), 0);
+    QCOMPARE(pool.statistics().idleConnections(), 0);
+    QCOMPARE(pool.statistics().totalConnections(), 0);
+    QCOMPARE(created.count(), 0);
+
+    const QUrl other(m_server.urlWithPath("/echo?case=after-cancel"));
+    auto second = pool.acquire(other);
+    QTRY_VERIFY(second.isFinished());
+    QVERIFY(second.result().isSuccess());
+    QCOMPARE(created.count(), 1);
+    QCOMPARE(created.first().first().toUrl(), other);
 }
 
 void tst_QCWebSocketPoolReentry::terminalPaths_data()
@@ -204,13 +244,23 @@ void tst_QCWebSocketPoolReentry::bulkClearPreservesNewConnections()
              QCWebSocketPool::LeaseResult::Success);
 }
 
+void tst_QCWebSocketPoolReentry::successContinuationInvalidatesLease_data()
+{
+    QTest::addColumn<bool>("replace");
+    QTest::newRow("clear") << false;
+    QTest::newRow("replace") << true;
+}
+
 void tst_QCWebSocketPoolReentry::successContinuationInvalidatesLease()
 {
+    QFETCH(bool, replace);
+    QFuture<QCWebSocketAcquireResult> replacement;
     QCWebSocketPool pool;
     const QUrl url(m_server.urlWithPath("/echo?case=success"));
     const QUrl otherUrl(m_server.urlWithPath("/echo?case=other"));
     auto other = pool.acquire(otherUrl);
     QTRY_VERIFY(other.isFinished());
+    QSignalSpy created(&pool, &QCWebSocketPool::connectionCreated);
     auto future       = pool.acquire(url);
     auto continuation = future.then([&](QCWebSocketAcquireResult result) {
         QCOMPARE(result.status(), QCWebSocketAcquireResult::Status::Success);
@@ -224,10 +274,35 @@ void tst_QCWebSocketPoolReentry::successContinuationInvalidatesLease()
                  QCWebSocketPool::LeaseResult::InactiveLease);
         QCOMPARE(pool.resolveLease(other.result().leaseId(), &socket),
                  QCWebSocketPool::LeaseResult::Success);
+        if (replace) {
+            replacement = pool.acquire(url);
+        }
     });
     QTRY_VERIFY(continuation.isFinished());
     QCOMPARE(future.resultCount(), 1);
     QCOMPARE(future.result().status(), QCWebSocketAcquireResult::Status::Success);
+    if (replace) {
+        QTRY_VERIFY(replacement.isFinished());
+        QVERIFY(replacement.result().isSuccess());
+        QCOMPARE(created.count(), 1);
+        QCOMPARE(created.first().first().toUrl(), url);
+    } else {
+        QCOMPARE(created.count(), 0);
+    }
+}
+
+void tst_QCWebSocketPoolReentry::successContinuationReturnsIdleConnection()
+{
+    QCWebSocketPool pool;
+    QSignalSpy created(&pool, &QCWebSocketPool::connectionCreated);
+    const QUrl url(m_server.urlWithPath("/echo?case=returned"));
+    auto released = pool.acquire(url).then(
+        [&pool](QCWebSocketAcquireResult result) { return pool.release(result.leaseId()); });
+    QTRY_VERIFY(released.isFinished());
+    QCOMPARE(released.result(), QCWebSocketPool::LeaseResult::Success);
+    QCOMPARE(pool.statistics().idleConnections(), 1);
+    QCOMPARE(created.count(), 1);
+    QCOMPARE(created.first().first().toUrl(), url);
 }
 
 void tst_QCWebSocketPoolReentry::continuationDestroysOwner_data()
@@ -285,6 +360,7 @@ void tst_QCWebSocketPoolReentry::preWarmContinuation()
     auto owner = std::make_unique<QObject>();
     auto *pool = new QCWebSocketPool(owner.get());
     const QUrl url(m_server.urlWithPath("/echo?case=warm"));
+    QSignalSpy created(pool, &QCWebSocketPool::connectionCreated);
     auto pending      = pool->preWarm(pendingUrl, 1);
     auto future       = pool->preWarm(success ? url : QUrl("invalid://failure"), 2);
     int calls         = 0;
@@ -306,6 +382,7 @@ void tst_QCWebSocketPoolReentry::preWarmContinuation()
     QTRY_VERIFY(continuation.isFinished());
     QCOMPARE(future.resultCount(), 1);
     QCOMPARE(calls, 1);
+    QCOMPARE(created.count(), success ? 2 : 0);
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.resultCount(), 1);
     QCOMPARE(pending.result().status(),

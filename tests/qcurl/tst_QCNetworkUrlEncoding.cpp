@@ -154,8 +154,9 @@ void TestQCNetworkUrlEncoding::webSocket()
                                                                            "handshake_ok"),
                                                                        1,
                                                                        3000);
-    QCOMPARE(handshakes.size(), 1);
-    verifyTarget(handshakes.first().value(QStringLiteral("target")).toString().toUtf8(),
+    QVERIFY2(handshakes.error.isEmpty(), qPrintable(handshakes.error));
+    QCOMPARE(handshakes.events.size(), 1);
+    verifyTarget(handshakes.events.first().value(QStringLiteral("target")).toString().toUtf8(),
                  expectedTarget + "&case=" + caseId.toUtf8(),
                  expectedQuery);
     // 此处验证握手目标，不要求夹具为任意路径提供回显；未知路径会按 1008 关闭。

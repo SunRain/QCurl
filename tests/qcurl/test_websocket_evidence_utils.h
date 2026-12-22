@@ -8,7 +8,6 @@
 #include <QJsonObject>
 #include <QList>
 #include <QString>
-#include <QStringList>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -27,44 +26,62 @@ inline QUrl buildCaseUrl(const QString &baseUrl, const QString &path, const QStr
     return url;
 }
 
-template <typename Predicate>
-QList<QJsonObject> readJsonlObjects(const QString &jsonlPath, Predicate &&predicate)
+struct Evidence
 {
-    QList<QJsonObject> out;
+    QList<QJsonObject> events;
+    QString error;
+    bool tls      = false;
+    bool finished = false;
+};
+
+template<typename Predicate>
+Evidence readJsonlObjects(const QString &jsonlPath, Predicate &&predicate)
+{
+    Evidence out;
     QFile file(jsonlPath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return out;
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {{}, QStringLiteral("无法打开 %1：%2").arg(jsonlPath, file.errorString())};
     }
 
+    qint64 pid     = 0;
+    int lineNumber = 0;
     while (!file.atEnd()) {
-        const QByteArray line = file.readLine().trimmed();
-        if (line.isEmpty()) {
-            continue;
+        const auto line   = file.readLine();
+        const auto object = QJsonDocument::fromJson(line).object();
+        const auto event  = object.value(QStringLiteral("event")).toString();
+        ++lineNumber;
+        if (!line.endsWith('\n') || event.isEmpty() || out.finished
+            || (event == QStringLiteral("handshake_ok")
+                && object.value(QStringLiteral("case")).toString().isEmpty())) {
+            return {{}, QStringLiteral("%1 第 %2 行证据无效").arg(jsonlPath).arg(lineNumber)};
         }
-
-        QJsonParseError error{};
-        const QJsonDocument doc = QJsonDocument::fromJson(line, &error);
-        if (error.error != QJsonParseError::NoError || !doc.isObject()) {
-            continue;
+        if (lineNumber == 1 || event == QStringLiteral("server_start")) {
+            pid = object.value(QStringLiteral("pid")).toInteger();
+            if (lineNumber != 1 || event != QStringLiteral("server_start") || pid <= 0
+                || object.value(QStringLiteral("artifactsPath")).toString() != jsonlPath
+                || !object.value(QStringLiteral("tls")).isBool()) {
+                return {{}, QStringLiteral("%1 的 server_start 与本次服务不符").arg(jsonlPath)};
+            }
+            out.tls = object.value(QStringLiteral("tls")).toBool();
+        } else if (event == QStringLiteral("server_shutdown")) {
+            if (object.value(QStringLiteral("pid")).toInteger() != pid) {
+                return {{}, QStringLiteral("%1 的服务结束记录不匹配").arg(jsonlPath)};
+            }
+            out.finished = true;
         }
-
-        const QJsonObject object = doc.object();
         if (predicate(object)) {
-            out.append(object);
+            out.events.append(object);
         }
     }
-
+    if (file.error() != QFileDevice::NoError || lineNumber == 0) {
+        return {{}, QStringLiteral("读取 %1 失败或文件为空：%2").arg(jsonlPath, file.errorString())};
+    }
     return out;
 }
 
-inline QList<QJsonObject> readAllJsonlObjects(const QString &jsonlPath)
-{
-    return readJsonlObjects(jsonlPath, [](const QJsonObject &) { return true; });
-}
-
-inline QList<QJsonObject> readCaseEventsOnce(const QString &jsonlPath,
-                                             const QString &caseId,
-                                             const QString &event = {})
+inline Evidence readCaseEventsOnce(const QString &jsonlPath,
+                                   const QString &caseId,
+                                   const QString &event)
 {
     return readJsonlObjects(jsonlPath, [&](const QJsonObject &object) {
         if (!event.isEmpty() && object.value(QStringLiteral("event")).toString() != event) {
@@ -74,23 +91,29 @@ inline QList<QJsonObject> readCaseEventsOnce(const QString &jsonlPath,
     });
 }
 
-inline QList<QJsonObject> waitCaseEvents(const QString &jsonlPath,
-                                         const QString &caseId,
-                                         const QString &event,
-                                         int minCount,
-                                         int timeoutMs)
+inline Evidence waitCaseEvents(const QString &jsonlPath,
+                               const QString &caseId,
+                               const QString &event,
+                               int minCount,
+                               int timeoutMs)
 {
-    QList<QJsonObject> out;
-    TestWaitUtils::waitUntil([&]() {
-        out = readCaseEventsOnce(jsonlPath, caseId, event);
-        return out.size() >= minCount;
-    }, timeoutMs, 50);
+    Evidence out;
+    const bool ready = TestWaitUtils::waitUntil(
+        [&]() {
+            out = readCaseEventsOnce(jsonlPath, caseId, event);
+            return !out.error.isEmpty() || out.events.size() >= minCount;
+        },
+        timeoutMs,
+        50);
+    if (!ready) {
+        out.error = QStringLiteral("等待 %1 的 %2 超时：%3").arg(caseId, event, jsonlPath);
+    }
     return out;
 }
 
-inline QList<QJsonObject> readFrameEventsByCaseOnce(const QString &jsonlPath,
-                                                    const QString &caseId,
-                                                    const QString &direction = {})
+inline Evidence readFrameEventsByCaseOnce(const QString &jsonlPath,
+                                          const QString &caseId,
+                                          const QString &direction)
 {
     return readJsonlObjects(jsonlPath, [&](const QJsonObject &object) {
         if (object.value(QStringLiteral("event")).toString() != QStringLiteral("ws_frame")) {
@@ -107,43 +130,36 @@ inline QList<QJsonObject> readFrameEventsByCaseOnce(const QString &jsonlPath,
     });
 }
 
-inline QList<QJsonObject> waitFrameEventsByCase(const QString &jsonlPath,
-                                                const QString &caseId,
-                                                int minCount,
-                                                int timeoutMs,
-                                                const QString &direction = {})
+inline Evidence waitFrameEventsByCase(const QString &jsonlPath,
+                                      const QString &caseId,
+                                      int minCount,
+                                      int timeoutMs,
+                                      const QString &direction)
 {
-    QList<QJsonObject> out;
-    TestWaitUtils::waitUntil([&]() {
-        out = readFrameEventsByCaseOnce(jsonlPath, caseId, direction);
-        return out.size() >= minCount;
-    }, timeoutMs, 50);
+    // 未发送帧的断言需等服务端处理完该连接，不能把等不到帧当作成功。
+    if (minCount == 0) {
+        const auto closed = waitCaseEvents(jsonlPath,
+                                           caseId,
+                                           QStringLiteral("connection_closed"),
+                                           1,
+                                           timeoutMs);
+        if (!closed.error.isEmpty()) {
+            return closed;
+        }
+        return readFrameEventsByCaseOnce(jsonlPath, caseId, direction);
+    }
+    Evidence out;
+    const bool ready = TestWaitUtils::waitUntil(
+        [&]() {
+            out = readFrameEventsByCaseOnce(jsonlPath, caseId, direction);
+            return !out.error.isEmpty() || out.events.size() >= minCount;
+        },
+        timeoutMs,
+        50);
+    if (!ready) {
+        out.error = QStringLiteral("等待 %1 的 %2 帧超时：%3").arg(caseId, direction, jsonlPath);
+    }
     return out;
-}
-
-inline QString tailForFailure(const QString &jsonlPath, int maxLines = 80)
-{
-    QFile file(jsonlPath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return QStringLiteral("(unable to read %1)").arg(jsonlPath);
-    }
-
-    QStringList lines;
-    while (!file.atEnd()) {
-        const QString line = QString::fromUtf8(file.readLine()).trimmed();
-        if (line.isEmpty()) {
-            continue;
-        }
-        lines.append(line);
-        if (lines.size() > maxLines) {
-            lines.removeFirst();
-        }
-    }
-
-    if (lines.isEmpty()) {
-        return QStringLiteral("(empty)");
-    }
-    return lines.join(QLatin1Char('\n'));
 }
 
 inline QString verifyHandshakeEvidence(const QString &jsonlPath,
@@ -153,58 +169,39 @@ inline QString verifyHandshakeEvidence(const QString &jsonlPath,
                                        int minCount,
                                        int timeoutMs)
 {
-    QList<QJsonObject> handshakes;
-    bool tlsServerStarted = !requireTlsServerStart;
-
-    TestWaitUtils::waitUntil([&]() {
-        const QList<QJsonObject> objects = readAllJsonlObjects(jsonlPath);
-
-        tlsServerStarted = !requireTlsServerStart;
-        if (requireTlsServerStart) {
-            for (const QJsonObject &object : objects) {
-                if (object.value(QStringLiteral("event")).toString()
-                    != QStringLiteral("server_start")) {
-                    continue;
-                }
-                if (object.value(QStringLiteral("tls")).toBool()) {
-                    tlsServerStarted = true;
-                    break;
-                }
-            }
-        }
-
-        handshakes.clear();
-        for (const QJsonObject &object : objects) {
-            if (object.value(QStringLiteral("event")).toString()
-                != QStringLiteral("handshake_ok")) {
-                continue;
-            }
-            if (object.value(QStringLiteral("case")).toString() != caseId) {
-                continue;
-            }
-            if (!expectedPath.isEmpty()
-                && object.value(QStringLiteral("path")).toString() != expectedPath) {
-                continue;
-            }
-            handshakes.append(object);
-        }
-
-        return tlsServerStarted && handshakes.size() >= minCount;
-    }, timeoutMs, 50);
-
-    if (tlsServerStarted && handshakes.size() >= minCount) {
-        return {};
+    const auto result = waitCaseEvents(jsonlPath,
+                                       caseId,
+                                       QStringLiteral("handshake_ok"),
+                                       minCount,
+                                       timeoutMs);
+    if (!result.error.isEmpty()) {
+        return result.error;
     }
+    if (requireTlsServerStart && !result.tls) {
+        return QStringLiteral("%1 并非 WSS 服务的记录").arg(jsonlPath);
+    }
+    for (const auto &handshake : result.events) {
+        if (handshake.value(QStringLiteral("path")).toString() != expectedPath) {
+            return QStringLiteral("%1 的握手路径与 %2 不符").arg(caseId, expectedPath);
+        }
+    }
+    return {};
+}
 
-    return QStringLiteral(
-               "Expected %1 handshake_ok event(s) for case=%2 path=%3 with tls=true. "
-               "Observed handshake count=%4, tls_server_start=%5.\nEvidence tail:\n%6")
-        .arg(minCount)
-        .arg(caseId)
-        .arg(expectedPath)
-        .arg(handshakes.size())
-        .arg(tlsServerStarted ? QStringLiteral("true") : QStringLiteral("false"))
-        .arg(tailForFailure(jsonlPath));
+/// 只判断本次 WSS 服务是否记录了该用例成功升级，不推断 TLS 握手结果。
+inline QString verifyNoUpgrade(const QString &jsonlPath, const QString &caseId)
+{
+    const auto result = readCaseEventsOnce(jsonlPath, caseId, QStringLiteral("handshake_ok"));
+    if (!result.error.isEmpty()) {
+        return result.error;
+    }
+    if (!result.tls || !result.finished) {
+        return QStringLiteral("缺少本次 WSS 服务的完整取证记录：%1").arg(jsonlPath);
+    }
+    if (!result.events.isEmpty()) {
+        return QStringLiteral("%1 意外记录了成功的 WebSocket Upgrade").arg(caseId);
+    }
+    return {};
 }
 
 } // namespace QCurl::TestWebSocketEvidenceUtils

@@ -163,9 +163,10 @@ public:
     Q_ENUM(LeaseResult)
 
     /**
-     * @brief 构造函数
-     * @param config 连接池配置
+     * @brief 使用指定配置构造连接池。
+     * @param config 校验失败时发出一次警告，所有字段均改用默认值，实际配置可由 config() 查询。
      * @param parent 父对象
+     * @note 若必须使用指定容量或 TLS 配置，请先默认构造，确认 setConfig() 成功后再获取或预热连接。
      */
     explicit QCWebSocketPool(const QCWebSocketPoolConfig &config, QObject *parent = nullptr);
 
@@ -193,6 +194,7 @@ public:
      *
      * 优先从池中复用现有连接，如果无可用连接则创建新连接。
      * 如果达到连接数限制，返回 PoolLimitReached 并发射 poolLimitReached() 信号。
+     * 若取消导致新连接的租约无法交付，池会在完成该请求前收回租约并释放容量。
      *
      * @note 成功结果只携带 lease id。调用方必须在连接池 owner thread 使用
      * resolveLease() 临时解析连接，并在使用结束后通过 release() 归还同一 lease。
@@ -299,7 +301,7 @@ public:
 
 Q_SIGNALS:
     /**
-     * @brief 创建新连接时发射
+     * @brief 新连接交付后仍在池中时发射，包括已同步归还的空闲连接。
      * @param url WebSocket URL
      */
     void connectionCreated(const QUrl &url);

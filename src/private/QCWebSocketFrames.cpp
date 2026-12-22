@@ -272,6 +272,10 @@ QCWebSocketCommandResult QCWebSocketPrivate::enqueueFrame(const QByteArray &data
         return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::QueueLimitReached,
                                                   queueError);
     }
+    if (closeFrame) {
+        // 刷写可能同步清理连接，必须在入队后、刷写前开始计时。
+        closeTimer->start(options.closeHandshakeTimeout());
+    }
     const auto flushResult = flushSendQueue();
     Q_UNUSED(flushResult);
     return QCWebSocketCommandResult::accepted(data.size());
@@ -335,25 +339,18 @@ QCWebSocketCommandResult QCWebSocketPrivate::queueCloseFrame(QCWebSocket::CloseC
     const auto generation = connectionGeneration;
     if (setState(QCWebSocket::State::Closing) == Internal::SignalEmissionResult::Destroyed
         || connectionGeneration != generation) {
-        return QCWebSocketCommandResult::accepted(payload.size());
+        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
+                                                  QStringLiteral("关闭帧入队前连接已失效"));
     }
     return queueClosePayload(payload);
 }
 
 QCWebSocketCommandResult QCWebSocketPrivate::queueClosePayload(const QByteArray &payload)
 {
-    if (closeFrameSent) {
-        return QCWebSocketCommandResult::accepted(payload.size());
+    if (closeFrameSent || sendQueue.hasCloseFrame()) {
+        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
+                                                  QStringLiteral("关闭帧已发送或正在等待发送"));
     }
-    if (!closeTimer) {
-        Q_Q(QCWebSocket);
-        closeTimer = new QTimer(q);
-        closeTimer->setSingleShot(true);
-        QObject::connect(closeTimer, &QTimer::timeout, q, [this]() {
-            static_cast<void>(cleanupConnection());
-        });
-    }
-    closeTimer->start(options.closeHandshakeTimeout());
     return enqueueFrame(payload, CURLWS_CLOSE, true);
 }
 

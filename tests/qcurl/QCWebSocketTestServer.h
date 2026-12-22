@@ -223,6 +223,25 @@ public:
         return true;
     }
 
+    /// 请求取证服务处理完已有连接并写完日志；仅正常退出时返回空字符串。
+    [[nodiscard]] QString finishEvidence(int timeoutMs)
+    {
+        const QByteArray request = QByteArrayLiteral("finish\n");
+        if (m_kind != ServerKind::Evidence || m_process.state() != QProcess::Running
+            || m_process.write(request) != request.size()) {
+            return QStringLiteral("无法请求服务端结束取证：%1").arg(m_process.errorString());
+        }
+        m_process.closeWriteChannel();
+        if (!m_process.waitForFinished(timeoutMs)) {
+            return QStringLiteral("等待服务端写完证据失败：%1").arg(m_process.errorString());
+        }
+        if (m_process.exitStatus() != QProcess::NormalExit || m_process.exitCode() != 0) {
+            return QStringLiteral("取证服务异常退出：%1")
+                .arg(QString::fromUtf8(m_process.readAllStandardError()));
+        }
+        return {};
+    }
+
     /// @brief 停止当前 server 进程。
     void stop()
     {

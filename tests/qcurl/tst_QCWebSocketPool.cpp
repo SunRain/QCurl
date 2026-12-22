@@ -27,6 +27,7 @@
 #include <QJsonObject>
 #include <QObjectCleanupHandler>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTimer>
@@ -109,7 +110,8 @@ private Q_SLOTS:
     void testPreWarmCountValidation_data();
     void testPreWarmCountValidation();
     void testInvalidConfigLeavesStateUnchanged();
-    void testKeepAliveIntervalOverflowRejected();
+    void testInvalidPoolConfig_data();
+    void testInvalidPoolConfig();
 
 private:
     QCWebSocketPool *pool = nullptr;
@@ -326,7 +328,8 @@ void TestQCWebSocketPool::testLeaseDuringReconnect()
                                                                                "handshake_ok"),
                                                                            2,
                                                                            1000);
-        QCOMPARE(handshakes.size(), 2);
+        QVERIFY2(handshakes.error.isEmpty(), qPrintable(handshakes.error));
+        QCOMPARE(handshakes.events.size(), 2);
         QCOMPARE(pool->release(acquired.leaseId()), QCWebSocketPool::LeaseResult::Success);
         const auto reused = awaitAcquire(url);
         QCOMPARE(resolveSocket(reused), socket);
@@ -1183,23 +1186,13 @@ void TestQCWebSocketPool::testKeepAlivePongMatrix()
     QSignalSpy pongSpy(socket, &QCWebSocket::pongReceived);
     QSignalSpy closedSpy(pool, &QCWebSocketPool::connectionClosed);
 
-    QList<QJsonObject> pingFrames;
-    const bool pingObserved = TestWaitUtils::waitUntil(
-        [&]() {
-            pingFrames.clear();
-            const auto frames
-                = TestWebSocketEvidenceUtils::readFrameEventsByCaseOnce(m_artifactsPath,
-                                                                        caseId,
-                                                                        QStringLiteral("recv"));
-            for (const auto &frame : frames) {
-                if (frame.value(QStringLiteral("opcode")).toInt() == 0x9) {
-                    pingFrames.append(frame);
-                }
-            }
-            return !pingFrames.isEmpty();
-        },
-        5000);
-    QVERIFY2(pingObserved, "keepalive fixture 未收到 client Ping");
+    const auto received = TestWebSocketEvidenceUtils::waitFrameEventsByCase(m_artifactsPath,
+                                                                            caseId,
+                                                                            1,
+                                                                            5000,
+                                                                            QStringLiteral("recv"));
+    QVERIFY2(received.error.isEmpty(), qPrintable(received.error));
+    QCOMPARE(received.events.first().value(QStringLiteral("opcode")).toInt(), 0x9);
 
     if (expectPoolRetention) {
         QVERIFY2(TestWaitUtils::waitForSpyCount(pongSpy, 1, 2000), "match 场景未收到匹配 Pong");
@@ -1591,14 +1584,63 @@ void TestQCWebSocketPool::testInvalidConfigLeavesStateUnchanged()
     QCOMPARE(keepAliveTimer->interval(), beforeConfig.keepAliveInterval() * 1000);
 }
 
-void TestQCWebSocketPool::testKeepAliveIntervalOverflowRejected()
+void TestQCWebSocketPool::testInvalidPoolConfig_data()
 {
-    QCWebSocketPoolConfig config;
-    config.setKeepAliveInterval(std::numeric_limits<int>::max());
-    config.setEnableKeepAlive(true);
+    QTest::addColumn<bool>("overflow");
+    QTest::addColumn<QString>("reason");
+    QTest::newRow("interval") << true << QStringLiteral("keepAliveInterval 超出允许范围");
+    QTest::newRow("capacity") << false
+                              << QStringLiteral("minIdleConnections 超过每个 URL 的连接上限");
+}
 
-    QCWebSocketPool observedPool(config);
-    QVERIFY(observedPool.config().keepAliveInterval() > 0);
+void TestQCWebSocketPool::testInvalidPoolConfig()
+{
+    QFETCH(bool, overflow);
+    QFETCH(QString, reason);
+    const QCWebSocketPoolConfig defaults;
+    QCWebSocketPoolConfig invalid;
+    if (overflow) {
+        invalid.setMaxPoolSize(4);
+        invalid.setKeepAliveInterval(std::numeric_limits<int>::max());
+    } else {
+        invalid.setMaxPoolSize(1);
+        QCOMPARE(invalid.minIdleConnections(), 2);
+    }
+
+    QTest::failOnWarning(QRegularExpression(QStringLiteral("^QCWebSocketPool:")));
+    QTest::ignoreMessage(QtWarningMsg,
+                         qPrintable(
+                             QStringLiteral("QCWebSocketPool: %1，已采用整组默认配置").arg(reason)));
+    QCWebSocketPool fallback(invalid);
+    QCOMPARE(fallback.config().maxPoolSize(), defaults.maxPoolSize());
+    QCOMPARE(fallback.config().minIdleConnections(), defaults.minIdleConnections());
+    QCOMPARE(fallback.config().keepAliveInterval(), defaults.keepAliveInterval());
+
+    QCWebSocketPoolConfig valid;
+    valid.setMaxPoolSize(3);
+    valid.setMinIdleConnections(1);
+    valid.setMaxTotalConnections(5);
+    valid.setKeepAliveInterval(7);
+    QCWebSocketPool running(valid);
+    QCOMPARE(running.config().maxPoolSize(), 3);
+    QCOMPARE(running.config().keepAliveInterval(), 7);
+    const auto timers = running.findChildren<QTimer *>();
+    QCOMPARE(timers.size(), 2);
+    // 即使间隔相同，重启定时器也会换掉注册号并推迟原定触发时间。
+    const auto firstId  = timers.first()->timerId();
+    const auto secondId = timers.last()->timerId();
+    QVERIFY(timers.first()->isActive() && timers.last()->isActive());
+
+    QString error;
+    QVERIFY(!running.setConfig(invalid, &error));
+    QCOMPARE(error, reason);
+    QCOMPARE(running.config().maxPoolSize(), 3);
+    QCOMPARE(running.config().minIdleConnections(), 1);
+    QCOMPARE(running.config().maxTotalConnections(), 5);
+    QCOMPARE(running.config().keepAliveInterval(), 7);
+    QCOMPARE(running.findChildren<QTimer *>(), timers);
+    QCOMPARE(timers.first()->timerId(), firstId);
+    QCOMPARE(timers.last()->timerId(), secondId);
 }
 
 QTEST_MAIN(TestQCWebSocketPool)

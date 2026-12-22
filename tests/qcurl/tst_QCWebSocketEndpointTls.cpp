@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QTemporaryFile>
 #include <QtTest>
 
 #include <chrono>
@@ -31,21 +32,19 @@ private Q_SLOTS:
     void endpointRestrictions();
     void unsupportedOption_data();
     void unsupportedOption();
+    void rejectInvalidUpgradeEvidence_data();
+    void rejectInvalidUpgradeEvidence();
 
 private:
     void verifyHandshake(QCNetworkSslConfig config,
                          CURLcode expectedCode,
                          const QString &option = {});
-    QCWebSocketTestServer m_server;
 };
 
 void tst_QCWebSocketEndpointTls::initTestCase()
 {
     // Keep the standalone loopback suite independent of any inherited proxy settings.
     QVERIFY(qputenv("no_proxy", QByteArrayLiteral("localhost,127.0.0.1")));
-    QVERIFY2(m_server.start(QCWebSocketTestServer::Mode::WssMaxTls12),
-             qPrintable(m_server.skipReason()));
-    QVERIFY(!m_server.artifactsPath().isEmpty());
 }
 
 void tst_QCWebSocketEndpointTls::endpointRestrictions_data()
@@ -133,13 +132,18 @@ void tst_QCWebSocketEndpointTls::verifyHandshake(QCNetworkSslConfig config,
                                                  CURLcode expectedCode,
                                                  const QString &option)
 {
-    config.setCaCertPath(m_server.caCertPath());
+    // 每行独占一个服务，负例可以等待全部连接处理完毕。
+    QCWebSocketTestServer server;
+    QVERIFY2(server.start(QCWebSocketTestServer::Mode::WssMaxTls12),
+             qPrintable(server.skipReason()));
+    QVERIFY(!server.artifactsPath().isEmpty());
+    config.setCaCertPath(server.caCertPath());
     QCWebSocketOptions options;
     options.setSslConfig(config);
     QVERIFY(options.setConnectTimeout(std::chrono::milliseconds{3000}));
     const QString caseId = QString::fromLatin1(QTest::currentDataTag());
-    const QUrl url       = Evidence::buildCaseUrl(m_server.baseUrl(), QStringLiteral("/"), caseId);
-    const auto artifact  = m_server.artifactsPath();
+    const QUrl url       = Evidence::buildCaseUrl(server.baseUrl(), QStringLiteral("/"), caseId);
+    const auto artifact  = server.artifactsPath();
     const auto upgrade   = QStringLiteral("handshake_ok");
     QCWebSocket socket(url, options);
     QSignalSpy connected(&socket, &QCWebSocket::connected);
@@ -153,8 +157,10 @@ void tst_QCWebSocketEndpointTls::verifyHandshake(QCNetworkSslConfig config,
         QCOMPARE(connected.count(), 1);
         QCOMPARE(socket.state(), QCWebSocket::State::Connected);
         const auto handshakes = Evidence::waitCaseEvents(artifact, caseId, upgrade, 1, 2000);
-        QCOMPARE(handshakes.size(), 1);
-        QCOMPARE(handshakes.first().value(QStringLiteral("tlsVersion")).toString(),
+        QVERIFY2(handshakes.error.isEmpty(), qPrintable(handshakes.error));
+        QVERIFY(handshakes.tls);
+        QCOMPARE(handshakes.events.size(), 1);
+        QCOMPARE(handshakes.events.first().value(QStringLiteral("tlsVersion")).toString(),
                  QStringLiteral("TLSv1.2"));
         return;
     }
@@ -169,7 +175,38 @@ void tst_QCWebSocketEndpointTls::verifyHandshake(QCNetworkSslConfig config,
     if (!option.isEmpty()) {
         QVERIFY2(message.contains(option), qPrintable(message));
     }
-    QVERIFY(Evidence::readCaseEventsOnce(artifact, caseId, upgrade).isEmpty());
+    const auto finishError = server.finishEvidence(3000);
+    QVERIFY2(finishError.isEmpty(), qPrintable(finishError));
+    const auto evidenceError = Evidence::verifyNoUpgrade(artifact, caseId);
+    QVERIFY2(evidenceError.isEmpty(), qPrintable(evidenceError));
+}
+
+void tst_QCWebSocketEndpointTls::rejectInvalidUpgradeEvidence_data()
+{
+    QTest::addColumn<QByteArray>("record");
+    const QByteArray end = "{\"event\":\"server_shutdown\",\"pid\":1}\n";
+    QTest::newRow("no-completion") << QByteArray();
+    QTest::newRow("bad-record") << ("broken\n" + end);
+    QTest::newRow("wrong-server") << QByteArray("{\"event\":\"server_shutdown\",\"pid\":2}\n");
+    QTest::newRow("upgrade") << ("{\"event\":\"handshake_ok\",\"case\":\"row\"}\n" + end);
+}
+
+void tst_QCWebSocketEndpointTls::rejectInvalidUpgradeEvidence()
+{
+    QFETCH(QByteArray, record);
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    const auto path      = file.fileName();
+    const QString caseId = QStringLiteral("row");
+    QVERIFY(!Evidence::verifyNoUpgrade(path + QStringLiteral(".missing"), caseId).isEmpty());
+    const QJsonObject start{{QStringLiteral("event"), QStringLiteral("server_start")},
+                            {QStringLiteral("pid"), 1},
+                            {QStringLiteral("tls"), true},
+                            {QStringLiteral("artifactsPath"), path}};
+    const auto data = QJsonDocument(start).toJson(QJsonDocument::Compact) + '\n' + record;
+    QCOMPARE(file.write(data), data.size());
+    QVERIFY(file.flush());
+    QVERIFY(!Evidence::verifyNoUpgrade(path, caseId).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(tst_QCWebSocketEndpointTls)

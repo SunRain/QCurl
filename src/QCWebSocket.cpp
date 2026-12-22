@@ -48,6 +48,13 @@ QCWebSocket::QCWebSocket(const QUrl &url, const QCWebSocketOptions &options, QOb
     Q_D(QCWebSocket);
     d->url     = url;
     d->options = options;
+
+    // 提前准备定时器，避免进入 Closing 后因 ChildAdded 同步中止连接。
+    d->closeTimer = new QTimer(this);
+    d->closeTimer->setSingleShot(true);
+    connect(d->closeTimer, &QTimer::timeout, this, [d]() {
+        static_cast<void>(d->cleanupConnection());
+    });
 }
 
 QCWebSocket::~QCWebSocket()

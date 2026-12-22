@@ -11,7 +11,7 @@
  * - 输出 READY marker（单行 JSON）与工件路径，便于 QtTest 侧解析与归档。
  *
  * 约束：
- * - 不依赖 node_modules；仅使用 Node 内置模块（net/tls/crypto/fs/path/os）。
+ * - 不依赖 node_modules；仅使用 Node 内置模块。
  * - 工件仅记录摘要（len/sha256/opcode/fin），不记录 payload 原文，避免泄露敏感信息。
  *
  * 用法：
@@ -41,6 +41,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const readline = require('readline');
 const tls = require('tls');
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -223,12 +224,8 @@ function tryParseWsFrame(buf) {
   };
 }
 
-function safeJsonlAppend(stream, obj) {
-  try {
-    stream.write(`${JSON.stringify(obj)}\n`);
-  } catch (err) {
-    // 避免因日志失败影响测试主流程
-  }
+function safeJsonlAppend(stream, obj, callback) {
+  stream.write(`${JSON.stringify(obj)}\n`, callback);
 }
 
 function parseHttpRequestHeader(buf) {
@@ -323,8 +320,12 @@ function main() {
   }
 
   const artifactsPath = ensureArtifactsPath();
-  const artifactsStream = fs.createWriteStream(artifactsPath, { flags: 'a' });
-  safeJsonlAppend(artifactsStream, {
+  const artifactsStream = fs.createWriteStream(artifactsPath, { flags: 'wx' });
+  artifactsStream.on('error', (err) => {
+    console.error(`QCURL_WEBSOCKET_TEST_SERVER_ERROR evidence_write_failed ${err.message}`);
+    process.exit(1);
+  });
+  const startEvent = {
     ts: new Date().toISOString(),
     event: 'server_start',
     kind: 'evidence',
@@ -333,7 +334,7 @@ function main() {
     startedAtMs: startedAt,
     artifactsPath,
     tls: !!cfg.tls,
-  });
+  };
 
   const createServer = () => {
     if (!cfg.tls) {
@@ -887,22 +888,27 @@ function main() {
       artifactsPath,
       nodeVersion: process.version,
     };
-    console.log(`QCURL_WEBSOCKET_TEST_SERVER_READY ${JSON.stringify(marker)}`);
+    safeJsonlAppend(artifactsStream, startEvent, (err) => {
+      if (!err) console.log(`QCURL_WEBSOCKET_TEST_SERVER_READY ${JSON.stringify(marker)}`);
+    });
   });
 
-  process.on('SIGINT', () => {
-    try {
-      safeJsonlAppend(artifactsStream, {
-        ts: new Date().toISOString(),
-        event: 'server_shutdown',
-        kind: 'evidence',
-        signal: 'SIGINT',
+  // 失败可能早于 HTTP 请求。等已有连接结束后，在同一流尾部写入完成记录。
+  const input = readline.createInterface({ input: process.stdin });
+  const finish = () => {
+    input.close();
+    server.close((err) => {
+      if (err) throw err;
+      setImmediate(() => {
+        const end = { ts: new Date().toISOString(), event: 'server_shutdown', pid: process.pid };
+        artifactsStream.end(`${JSON.stringify(end)}\n`);
       });
-    } finally {
-      try { artifactsStream.end(); } catch (e) { /* ignore */ }
-      try { server.close(() => process.exit(0)); } catch (e) { process.exit(0); }
-    }
+    });
+  };
+  input.once('line', (line) => {
+    if (line === 'finish') finish();
   });
+  process.once('SIGINT', finish);
 }
 
 main();

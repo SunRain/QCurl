@@ -5,6 +5,7 @@
 #include "QCWebSocket.h"
 #include "private/QCWebSocketPoolPrivate_p.h"
 
+#include <QDebug>
 #include <QMetaObject>
 #include <QPointer>
 #include <QPromise>
@@ -45,6 +46,10 @@ QCWebSocketPool::QCWebSocketPool(const QCWebSocketPoolConfig &config, QObject *p
         if (interval.has_value()) {
             d_ptr->keepAliveTimer->start(interval.value());
         }
+    }
+    if (!validation.valid) {
+        qWarning().noquote() << QStringLiteral("QCWebSocketPool: %1，已采用整组默认配置")
+                                    .arg(validation.error);
     }
 }
 

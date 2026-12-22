@@ -188,8 +188,8 @@ public:
      *
      * @param closeCode 关闭状态码
      * @param reason 关闭原因描述（可为空，最大 123 字节）
-     * @return 同步命令接受结果；成功只表示关闭帧已进入发送链路。wrong-thread、状态或
-     *         close code 拒绝不会改变连接状态和连接错误。
+     * @return 关闭帧入队即接受，不代表发送或握手成功。入队前若同步回调中止了连接，
+     *         返回 InvalidState，接受字节数为零。线程、初始状态或关闭码校验失败不改变连接。
      * @see disconnected(), CloseCode
      */
     [[nodiscard]] QCWebSocketCommandResult close(CloseCode closeCode, const QString &reason);
