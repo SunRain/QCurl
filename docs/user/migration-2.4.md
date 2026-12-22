@@ -222,7 +222,17 @@ Core / Blocking 的 `diagnosticCurlCode()` 从 `int` 改为 `std::optional<int>`
 Core 原始 header 流预算改为每 native attempt 8 MiB，换段只保留当前字段索引，
 不再因链累计约 1 MiB 误伤预算内的五跳响应；不承诺无限输入 parity。
 
+未设置代理配置时改为沿用 libcurl 的环境代理和绕过规则，不等于 Qt/KDE/PAC。
+需要保留强制直连意图时显式设置 None：
 
+```cpp
+QCurl::QCNetworkProxyConfig direct;
+direct.setType(QCurl::QCNetworkProxyConfig::ProxyType::None);
+request.setProxyConfig(direct);
+```
+
+显式有效代理强制使用指定端点，即使 `NO_PROXY` 命中也不绕过；无效显式配置零联网拒绝。
+测试和应用不得通过临时关闭主机全局代理来掩盖三态差异。
 
 ### Secure cookie 的 URL 过滤
 

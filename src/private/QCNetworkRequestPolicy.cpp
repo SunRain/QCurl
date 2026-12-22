@@ -144,7 +144,7 @@ template<typename Target, typename Source>
                                 QString &failure)
 {
     const auto proxy = request.proxyConfig();
-    if (!proxy || proxy->type() == QCNetworkProxyConfig::ProxyType::None) {
+    if (!proxy) {
         return true;
     }
     if (!proxy->isValid()) {
@@ -153,9 +153,13 @@ template<typename Target, typename Source>
     }
     RequestProxyEndpoint endpoint;
     endpoint.requestedType = proxy->type();
-    endpoint.type          = proxyType(proxy->type());
-    endpoint.host          = proxy->hostName().toUtf8();
-    endpoint.port          = static_cast<long>(proxy->port());
+    if (endpoint.requestedType == QCNetworkProxyConfig::ProxyType::None) {
+        policy.proxy = std::move(endpoint);
+        return true;
+    }
+    endpoint.type = proxyType(proxy->type());
+    endpoint.host = proxy->hostName().toUtf8();
+    endpoint.port = static_cast<long>(proxy->port());
     if (!proxy->userName().isEmpty()) {
         endpoint.user = proxy->userName().toUtf8();
     }

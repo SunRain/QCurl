@@ -112,7 +112,9 @@ public:
     QCNetworkRequest &setSslConfig(const QCNetworkSslConfig &config);
     [[nodiscard]] QCNetworkSslConfig sslConfig() const;
 
+    /// 显式 None 强制直连；有效端点强制代理并忽略 NO_PROXY；无效配置发送前拒绝。
     QCNetworkRequest &setProxyConfig(const QCNetworkProxyConfig &config);
+    /// 未配置时为空，由 libcurl 处理环境代理；不继承 Qt/KDE 全局代理或 PAC。
     [[nodiscard]] std::optional<QCNetworkProxyConfig> proxyConfig() const;
 
     QCNetworkRequest &setTimeoutConfig(const QCNetworkTimeoutConfig &config);

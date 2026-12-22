@@ -72,6 +72,8 @@ public:
     QString errorString() const { return m_errorString; }
     /// 开启有界 HTTP 响应，供配置选项的真实正负控制观测。
     void setHttpResponseEnabled(bool enabled) { m_httpResponseEnabled = enabled; }
+    /// 为成功响应添加普通字段，用于区分 CONNECT 与目标响应。
+    void setHttpResponseHeaders(const QByteArray &headers) { m_httpResponseHeaders = headers; }
     /// 在握手前限定协议、cipher 或客户端证书校验。
     void setTlsConfiguration(const QSslConfiguration &configuration)
     {
@@ -140,8 +142,8 @@ private:
                     socket->disconnectFromHost();
                 } else if (pending->contains("\r\n\r\n")) {
                     m_requests.append(*pending);
-                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n"
-                                  "Connection: close\r\n\r\ntls-ok");
+                    socket->write("HTTP/1.1 200 OK\r\n" + m_httpResponseHeaders
+                                  + "Content-Length: 6\r\nConnection: close\r\n\r\ntls-ok");
                     socket->disconnectFromHost();
                 }
             });
@@ -156,6 +158,7 @@ private:
     std::optional<QSslKey> m_privateKey;
     std::optional<QSslConfiguration> m_tlsConfiguration;
     QList<QByteArray> m_requests;
+    QByteArray m_httpResponseHeaders;
     bool m_httpResponseEnabled = false;
     int m_connectionCount      = 0;
     bool m_plaintext           = false;

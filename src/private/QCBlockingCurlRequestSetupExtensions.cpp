@@ -6,12 +6,38 @@
 
 namespace QCurl::Internal {
 
-bool configureProxyOptions(CURL *handle, const RequestPolicy &policy, RequestOptionStorage *storage)
+namespace {
+
+bool restoreProxyDefaults(CURL *handle, bool direct, RequestOptionStorage *storage)
 {
-    if (!policy.proxy) {
-        return applyBlockingRequestOption(handle, storage, QCURL_CURL_OPTION(CURLOPT_PROXY), "");
-    }
-    const auto &proxy = *policy.proxy;
+    // nullptr 恢复 fresh easy 的环境默认；None 的空串则明确禁用代理。
+    const char *endpoint = direct ? "" : nullptr;
+    const char *unset    = nullptr;
+    return applyBlockingRequestOption(handle, storage, QCURL_CURL_OPTION(CURLOPT_PROXY), endpoint)
+           && applyBlockingRequestOption(handle, storage, QCURL_CURL_OPTION(CURLOPT_NOPROXY), unset)
+           && applyBlockingRequestOption(handle, storage, QCURL_CURL_OPTION(CURLOPT_PROXYPORT), 0L)
+           && applyBlockingRequestOption(handle,
+                                         storage,
+                                         QCURL_CURL_OPTION(CURLOPT_PROXYTYPE),
+                                         static_cast<long>(CURLPROXY_HTTP))
+           && applyBlockingRequestOption(handle,
+                                         storage,
+                                         QCURL_CURL_OPTION(CURLOPT_PROXYUSERNAME),
+                                         unset)
+           && applyBlockingRequestOption(handle,
+                                         storage,
+                                         QCURL_CURL_OPTION(CURLOPT_PROXYPASSWORD),
+                                         unset)
+           && applyBlockingRequestOption(handle,
+                                         storage,
+                                         QCURL_CURL_OPTION(CURLOPT_PROXYAUTH),
+                                         static_cast<long>(CURLAUTH_BASIC));
+}
+
+bool configureProxyEndpoint(CURL *handle,
+                            const RequestProxyEndpoint &proxy,
+                            RequestOptionStorage *storage)
+{
     return applyBlockingRequestOption(handle,
                                       storage,
                                       QCURL_CURL_OPTION(CURLOPT_PROXY),
@@ -25,21 +51,30 @@ bool configureProxyOptions(CURL *handle, const RequestPolicy &policy, RequestOpt
                                          QCURL_CURL_OPTION(CURLOPT_PROXYTYPE),
                                          proxy.type)
            && applyBlockingRequestOption(handle, storage, QCURL_CURL_OPTION(CURLOPT_NOPROXY), "")
-           && (!proxy.user
-               || applyBlockingRequestOption(handle,
-                                             storage,
-                                             QCURL_CURL_OPTION(CURLOPT_PROXYUSERNAME),
-                                             proxy.user->constData()))
-           && (!proxy.password
-               || applyBlockingRequestOption(handle,
-                                             storage,
-                                             QCURL_CURL_OPTION(CURLOPT_PROXYPASSWORD),
-                                             proxy.password->constData()))
+           && applyBlockingRequestOption(handle,
+                                         storage,
+                                         QCURL_CURL_OPTION(CURLOPT_PROXYUSERNAME),
+                                         proxy.user ? proxy.user->constData() : nullptr)
+           && applyBlockingRequestOption(handle,
+                                         storage,
+                                         QCURL_CURL_OPTION(CURLOPT_PROXYPASSWORD),
+                                         proxy.password ? proxy.password->constData() : nullptr)
            && (!proxy.negotiateHttpAuth
                || applyBlockingRequestOption(handle,
                                              storage,
                                              QCURL_CURL_OPTION(CURLOPT_PROXYAUTH),
                                              static_cast<long>(CURLAUTH_ANY)));
+}
+
+} // namespace
+
+bool configureProxyOptions(CURL *handle, const RequestPolicy &policy, RequestOptionStorage *storage)
+{
+    const auto &proxy = policy.proxy;
+    if (!proxy || proxy->requestedType == QCNetworkProxyConfig::ProxyType::None) {
+        return restoreProxyDefaults(handle, proxy.has_value(), storage);
+    }
+    return configureProxyEndpoint(handle, *proxy, storage);
 }
 
 bool configureTransferOptions(CURL *handle,

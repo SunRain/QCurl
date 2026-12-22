@@ -76,16 +76,14 @@ bool QCReplyCurlConfiguration::configureProxyCredentials(CURL *easy,
                                                          const RequestProxyEndpoint &proxy,
                                                          ReplyCurlConfigurationResult &result) const
 {
-    return (!proxy.user
-            || requiredOption(easy,
-                              QCURL_CURL_OPTION(CURLOPT_PROXYUSERNAME),
-                              proxy.user->constData(),
-                              result))
-           && (!proxy.password
-               || requiredOption(easy,
-                                 QCURL_CURL_OPTION(CURLOPT_PROXYPASSWORD),
-                                 proxy.password->constData(),
-                                 result))
+    return requiredOption(easy,
+                          QCURL_CURL_OPTION(CURLOPT_PROXYUSERNAME),
+                          proxy.user ? proxy.user->constData() : nullptr,
+                          result)
+           && requiredOption(easy,
+                             QCURL_CURL_OPTION(CURLOPT_PROXYPASSWORD),
+                             proxy.password ? proxy.password->constData() : nullptr,
+                             result)
            && (!proxy.negotiateHttpAuth
                || requiredOption(easy,
                                  QCURL_CURL_OPTION(CURLOPT_PROXYAUTH),
@@ -98,8 +96,23 @@ bool QCReplyCurlConfiguration::configureProxy(CURL *easy,
                                               ReplyCurlConfigurationResult &result) const
 {
     const auto &proxy = requestPolicy().proxy;
-    if (!proxy) {
-        return requiredOption(easy, QCURL_CURL_OPTION(CURLOPT_PROXY), "", result);
+    if (!proxy || proxy->requestedType == QCNetworkProxyConfig::ProxyType::None) {
+        // nullptr 撤销上次显式配置，由 libcurl 重新采用环境；空串仅用于强制直连。
+        const char *endpoint = proxy ? "" : nullptr;
+        const char *unset    = nullptr;
+        return requiredOption(easy, QCURL_CURL_OPTION(CURLOPT_PROXY), endpoint, result)
+               && requiredOption(easy, QCURL_CURL_OPTION(CURLOPT_NOPROXY), unset, result)
+               && requiredOption(easy, QCURL_CURL_OPTION(CURLOPT_PROXYPORT), 0L, result)
+               && requiredOption(easy,
+                                 QCURL_CURL_OPTION(CURLOPT_PROXYTYPE),
+                                 static_cast<long>(CURLPROXY_HTTP),
+                                 result)
+               && requiredOption(easy, QCURL_CURL_OPTION(CURLOPT_PROXYUSERNAME), unset, result)
+               && requiredOption(easy, QCURL_CURL_OPTION(CURLOPT_PROXYPASSWORD), unset, result)
+               && requiredOption(easy,
+                                 QCURL_CURL_OPTION(CURLOPT_PROXYAUTH),
+                                 static_cast<long>(CURLAUTH_BASIC),
+                                 result);
     }
     if (!configureProxyEndpoint(easy, *proxy, result)
         || !configureProxyCredentials(easy, *proxy, result)) {

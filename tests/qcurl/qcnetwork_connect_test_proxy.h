@@ -50,6 +50,8 @@ public:
     quint16 port() const { return m_tlsEnabled ? m_tlsServer.serverPort() : m_server.serverPort(); }
     QList<QByteArray> requests() const { return m_requests; }
     QString errorString() const { return m_errorString; }
+    /// 仅为 CONNECT 成功段追加字段，不改写隧道内的目标字节。
+    void setResponseHeaders(const QByteArray &headers) { m_responseHeaders = headers; }
 
 private:
     Q_DISABLE_COPY_MOVE(ConnectTestProxy)
@@ -71,8 +73,8 @@ private:
     void forward(QTcpSocket *client, const QSharedPointer<QByteArray> &pending, qsizetype end)
     {
         auto *upstream = new QTcpSocket(client);
-        connect(upstream, &QTcpSocket::connected, client, [client, upstream, pending, end] {
-            client->write("HTTP/1.1 200 Connection established\r\n\r\n");
+        connect(upstream, &QTcpSocket::connected, client, [this, client, upstream, pending, end] {
+            client->write("HTTP/1.1 200 Connection established\r\n" + m_responseHeaders + "\r\n");
             upstream->write(pending->sliced(end + 4));
             upstream->write(client->readAll());
             connect(client, &QTcpSocket::readyRead, upstream, [client, upstream] {
@@ -130,6 +132,7 @@ private:
     bool m_tlsEnabled = false;
     quint16 m_upstreamPort;
     QList<QByteArray> m_requests;
+    QByteArray m_responseHeaders;
     QString m_errorString;
 };
 

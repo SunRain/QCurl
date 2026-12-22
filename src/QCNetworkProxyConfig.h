@@ -23,6 +23,10 @@ class QCNetworkProxyTlsConfigData;
  * @brief 代理配置类
  *
  * 用于配置 HTTP/SOCKS 代理，支持多种代理类型和认证。
+ * HTTP 请求未配置本对象时，沿用 libcurl 的环境代理与绕过规则。
+ * 显式 None 强制直连；显式有效代理强制使用指定端点，不受环境 NO_PROXY 绕过。
+ * 无效显式配置在发送前拒绝，不回退到环境代理或直连。
+ * 环境代理不等同于 Qt/KDE 全局代理或 PAC，本配置不提供桌面代理桥接。
  *
  * @par 示例：HTTP 代理
  * @code
@@ -52,9 +56,9 @@ public:
      * @brief 代理类型枚举
      */
     enum class ProxyType {
-        None,           ///< 无代理（直连）
+        None,           ///< 显式强制直连，忽略环境代理
         Http,           ///< HTTP 代理
-        Https,          ///< HTTPS 代理（通过 CONNECT 方法）
+        Https,          ///< 到代理使用 TLS；是否 CONNECT 取决于目标协议和隧道配置
         Socks4,         ///< SOCKS4 代理
         Socks4A,        ///< SOCKS4A 代理（支持域名解析）
         Socks5,         ///< SOCKS5 代理
@@ -148,7 +152,7 @@ public:
      *
      * 验证规则：
      * - type == None 时始终有效，执行请求时直连并忽略其他代理字段。
-     * - 其他类型要求 port > 0，hostName 是 DNS 名、IPv4 或 IPv6 地址。
+     * - 未知类型无效。已支持的代理类型要求 port > 0，hostName 是 DNS 名、IPv4 或 IPv6 地址。
      *   IPv6 可带或不带方括号。主机字段不接受 URL、端口、用户信息、路径、查询或片段。
      * - 代理协议由 type 决定，端口与认证信息分别来自 port、userName 和 password 字段。
      *

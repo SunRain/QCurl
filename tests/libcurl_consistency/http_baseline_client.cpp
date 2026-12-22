@@ -1224,18 +1224,12 @@ int main(int argc, char **argv)
 
     if (!args.proxy.empty()) {
         curl_easy_setopt(curl, CURLOPT_PROXY, args.proxy.c_str());
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, "");
         long proxyType = CURLPROXY_HTTP;
         if (args.proxyType == "http") {
             proxyType = CURLPROXY_HTTP;
         } else if (args.proxyType == "https") {
-#ifdef CURLPROXY_HTTPS
             proxyType = CURLPROXY_HTTPS;
-#else
-            std::cerr << "unsupported proxy type (no CURLPROXY_HTTPS): " << args.proxyType << "\n";
-            curl_easy_cleanup(curl);
-            curl_global_cleanup();
-            return 6;
-#endif
         } else if (args.proxyType == "socks4") {
             proxyType = CURLPROXY_SOCKS4;
         } else if (args.proxyType == "socks4a") {

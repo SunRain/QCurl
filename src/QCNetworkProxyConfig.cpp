@@ -248,7 +248,18 @@ void QCNetworkProxyConfig::clearTlsConfig()
 
 bool QCNetworkProxyConfig::isValid() const noexcept
 {
-    return d->type == ProxyType::None || (d->hasValidHost && d->port > 0);
+    switch (d->type) {
+        case ProxyType::None:
+            return true;
+        case ProxyType::Http:
+        case ProxyType::Https:
+        case ProxyType::Socks4:
+        case ProxyType::Socks4A:
+        case ProxyType::Socks5:
+        case ProxyType::Socks5Hostname:
+            return d->hasValidHost && d->port > 0;
+    }
+    return false;
 }
 
 } // namespace QCurl

@@ -37,8 +37,8 @@
 
 代理默认行为：
 
-- 未设置 `setProxyConfig(...)` 或显式设置 `QCNetworkProxyConfig::ProxyType::None` 时，请求不会继承 libcurl 的 `HTTP_PROXY` / `HTTPS_PROXY` 等环境代理。
-- 需要代理时，必须显式设置非 None 类型、非空主机名和非零端口；无效显式代理在发送前以 `InvalidRequest` 拒绝，不回退直连。
+- 未设置 `setProxyConfig(...)` 时，由 libcurl 使用环境代理及绕过规则（例如 `http_proxy`、`HTTPS_PROXY`、`NO_PROXY`）；不自行解析环境。显式 `QCNetworkProxyConfig::ProxyType::None` 通过空 `CURLOPT_PROXY` 强制直连。
+- 显式有效代理需要非 None 类型、非空主机名和非零端口；无效显式代理在发送前以 `InvalidRequest` 拒绝，零联网，不回退环境或直连。
 - 显式代理不受 `no_proxy` / `NO_PROXY` 绕过列表影响（包括 `*`）。带凭据的 HTTP/HTTPS 代理使用 libcurl 原生 `CURLAUTH_ANY` 挑战协商；无凭据不设置认证选项，SOCKS 保留其原生认证语义。
 
 重复字段逐项校验，中间的非法值不会因末项合法而被隐藏。重复 `Host` 或不一致的
@@ -267,7 +267,7 @@ HTTP/3 不一定更快，首次握手、UDP 可达性和服务端实现都会影
 
 默认保持证书链与主机名验证。空 CA 路径沿用 libcurl/TLS backend 的默认信任源，不扫描硬编码系统 CA 文件；显式 CA 路径覆盖 CAINFO。通过 `QCNetworkSslConfig` 设置 CA、客户端证书与 TLS 范围，再交给 `request.setSslConfig()`；不要用关闭校验作为生产修复。Blocking Extras 共用 endpoint verify/CA 子集，当前不因此获得客户端凭据、pin、TLS 范围/cipher 或代理 TLS 配置能力。
 
-代理通过 `QCNetworkProxyConfig` 显式设置，支持 HTTP/HTTPS/SOCKS；HTTPS proxy 的 TLS 配置与目标站点 TLS 配置分开，清除代理 TLS 使用 `clearTlsConfig()`。默认 None 禁止隐式环境代理。
+代理通过 `QCNetworkProxyConfig` 显式设置，支持 HTTP/HTTPS/SOCKS；HTTPS proxy 的 TLS 配置与目标站点 TLS 配置分开，清除代理 TLS 使用 `clearTlsConfig()`。未配置时继承 libcurl 环境策略，显式 None 才强制直连。环境代理不等于 Qt 全局代理、KDE 桌面代理或 PAC，本库不提供桥接。
 
 已确认 libcurl 8.14.1/OpenSSL 在 HTTPS 代理返回 `407` 并关闭连接后，原生认证重连可能以 `CURLE_SEND_ERROR (55)` 失败；同一连接内的挑战/重发可正常完成。QCurl 保留原生传输错误，不回退明文代理，也不为该依赖限制增加另一条认证执行路径。
 

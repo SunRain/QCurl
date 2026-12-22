@@ -62,7 +62,7 @@ struct RequestPolicyDiagnostics
     bool basicOverHttp    = false;
 };
 
-/// 已校验的显式代理；字符串由 adapter 的既有 backing 持有。
+/// 已校验的显式代理意图；None 强制直连，其余类型携带有效端点。
 struct RequestProxyEndpoint
 {
     QCNetworkProxyConfig::ProxyType requestedType = QCNetworkProxyConfig::ProxyType::Http;
@@ -129,7 +129,7 @@ struct RequestPolicy
     RequestProtocolPolicy protocols;
     RequestRedirectPolicy redirect;
     RequestHeaderPolicy headers;
-    // 无 endpoint 明确表示直连；执行器须禁用环境代理。
+    // 空值沿用 libcurl 环境代理；显式 None 与显式有效端点不得合并。
     std::optional<RequestProxyEndpoint> proxy;
     RequestEndpointTlsPolicy endpointTls;
     RequestTimeoutPolicy timeout;

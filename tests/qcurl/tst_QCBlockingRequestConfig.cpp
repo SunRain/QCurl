@@ -4,20 +4,31 @@
  */
 
 #include "QCBlockingNetworkClient.h"
+#include "QCCurlHandleManager.h"
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkError.h"
 #include "QCNetworkProxyConfig.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
 #include "QCNetworkTimeoutConfig.h"
+#include "private/QCBlockingCurlRequestSetup_p.h"
+#include "private/QCReplyCurlConfiguration_p.h"
 #include "qcblocking_upload_echo_server.h"
 #include "qcurl_http_script_server.h"
 
+#include <QByteArrayView>
 #include <QCoreApplication>
+#include <QHostAddress>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QScopeGuard>
+#include <QTcpServer>
 #include <QtTest/QtTest>
 
+#include <chrono>
 #include <curl/curl.h>
 #include <future>
+#include <optional>
 
 using namespace QCurl;
 
@@ -31,19 +42,22 @@ public:
         , m_hadValue(qEnvironmentVariableIsSet(name))
         , m_oldValue(qgetenv(name))
     {
-        qputenv(m_name, value);
+        if (!qputenv(m_name, value)) {
+            QTest::qFail("无法设置故障注入变量", __FILE__, __LINE__);
+        }
     }
 
     ~ScopedEnvVar()
     {
-        if (m_hadValue) {
-            qputenv(m_name, m_oldValue);
-        } else {
-            qunsetenv(m_name);
+        const bool restored = m_hadValue ? qputenv(m_name, m_oldValue) : qunsetenv(m_name);
+        if (!restored) {
+            QTest::qFail("无法恢复故障注入变量", __FILE__, __LINE__);
         }
     }
 
 private:
+    Q_DISABLE_COPY_MOVE(ScopedEnvVar)
+
     const char *m_name = nullptr;
     bool m_hadValue    = false;
     QByteArray m_oldValue;
@@ -61,6 +75,10 @@ QCNetworkRequest makeRequest(const QUrl &url)
 {
     QCNetworkRequest request(url);
     request.setRawHeader(QByteArrayLiteral("Expect"), QByteArray());
+    // 非代理配置测试明确直连，不能因默认环境策略改变而误走开发机代理。
+    QCNetworkProxyConfig proxy;
+    proxy.setType(QCNetworkProxyConfig::ProxyType::None);
+    request.setProxyConfig(proxy);
     return request;
 }
 
@@ -72,6 +90,297 @@ QByteArray headerValue(const UploadEchoServer::RequestRecord &request, const QBy
         }
     }
     return {};
+}
+
+constexpr char kProxyPolicyChild[]   = "QCURL_T11_POLICY_CHILD";
+constexpr const char *kReuseBodies[] = {"origin", "environment", "explicit", "alternate"};
+
+QProcessEnvironment isolatedPolicyEnvironment()
+{
+    auto environment = QProcessEnvironment::systemEnvironment();
+    for (const auto &key : environment.keys()) {
+        if (key.endsWith(QStringLiteral("_proxy"), Qt::CaseInsensitive)
+            || key.startsWith(QStringLiteral("QCURL_TEST_FORCE_"))) {
+            environment.remove(key);
+        }
+    }
+    environment.insert(QString::fromLatin1(kProxyPolicyChild), QStringLiteral("1"));
+    return environment;
+}
+
+void runPolicyChild(const QProcessEnvironment &environment)
+{
+    QProcess child;
+    child.setProcessChannelMode(QProcess::MergedChannels);
+    child.setProcessEnvironment(environment);
+    const auto stopChild = qScopeGuard([&child] {
+        if (child.state() != QProcess::NotRunning) {
+            child.kill();
+            if (!child.waitForFinished(3000)) {
+                QTest::qFail("代理测试子进程未能退出", __FILE__, __LINE__);
+            }
+        }
+    });
+    const auto selector  = QString::fromLatin1(QTest::currentTestFunction()) + QLatin1Char(':')
+                           + QString::fromLatin1(QTest::currentDataTag());
+    child.start(QCoreApplication::applicationFilePath(), {selector, QStringLiteral("-v1")});
+    QVERIFY2(child.waitForStarted(3000), qPrintable(child.errorString()));
+    // 真实复用请求依赖父进程的四个本地端点，等待时必须继续处理事件。
+    QTRY_VERIFY_WITH_TIMEOUT(child.state() == QProcess::NotRunning, 10000);
+    const auto output = child.readAll();
+    qInfo().noquote() << selector << output;
+    QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+    QVERIFY2(child.exitCode() == 0, output.constData());
+}
+
+struct ProxyReuseStep
+{
+    const char *path;
+    const char *mode;
+    int destination;
+    CURLcode nativeCode = CURLE_OK;
+};
+
+QList<ProxyReuseStep> proxyReuseSteps(bool bypass)
+{
+    const int environment = bypass ? 0 : 1;
+    return {{"/authenticated", "credentials", 2},
+            {"/anonymous", "anonymous", 2},
+            {"/environment", "implicit", environment},
+            {"/direct", "none", 0},
+            {"/after-direct", "implicit", environment},
+            {"/switched", "alternate", 3},
+            {"/after-switched", "implicit", environment},
+            {"/forced-again", "anonymous", 2},
+            {"/after-explicit", "none", 0},
+            {"/failed-socks", "socks", -1, CURLE_COULDNT_CONNECT},
+            {"/after-socks", "implicit", environment}};
+}
+
+QCNetworkRequest proxyPolicyRequest(const QUrl &url, QByteArrayView mode, const QUrl &endpoint)
+{
+    QCNetworkRequest request(url);
+    request.setTimeout(std::chrono::seconds(3));
+    if (mode == "implicit") {
+        return request;
+    }
+    QCNetworkProxyConfig proxy;
+    proxy.setType(mode == "none"    ? QCNetworkProxyConfig::ProxyType::None
+                  : mode == "socks" ? QCNetworkProxyConfig::ProxyType::Socks5Hostname
+                                    : QCNetworkProxyConfig::ProxyType::Http);
+    proxy.setHostName(endpoint.host());
+    proxy.setPort(quint16(endpoint.port()));
+    if (mode == "credentials") {
+        proxy.setUserName(QStringLiteral("fixture-user"));
+        proxy.setPassword(QStringLiteral("fixture-pass"));
+    }
+    request.setProxyConfig(proxy);
+    return request;
+}
+
+size_t appendReuseBody(char *data, size_t size, size_t count, void *output)
+{
+    const auto bytes = size * count;
+    static_cast<QByteArray *>(output)->append(data, static_cast<qsizetype>(bytes));
+    return bytes;
+}
+
+void applyNativeReuseProxy(CURL *easy, const QCNetworkRequest &request)
+{
+    const auto proxy            = request.proxyConfig();
+    const bool explicitEndpoint = proxy && proxy->type() != QCNetworkProxyConfig::ProxyType::None;
+    const auto host             = explicitEndpoint ? proxy->hostName().toUtf8() : QByteArray{};
+    const auto user             = explicitEndpoint ? proxy->userName().toUtf8() : QByteArray{};
+    const auto password         = explicitEndpoint ? proxy->password().toUtf8() : QByteArray{};
+    const char *endpoint        = explicitEndpoint ? host.constData() : proxy ? "" : nullptr;
+    const char *bypass          = explicitEndpoint ? "" : nullptr;
+    // 原生对照不调用 QCurl 的策略编译或 adapter；每次按公开原生选项独立设置。
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_PROXY, endpoint), CURLE_OK);
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_NOPROXY, bypass), CURLE_OK);
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_PROXYPORT, explicitEndpoint ? long(proxy->port()) : 0L),
+             CURLE_OK);
+    const auto type = proxy && proxy->type() == QCNetworkProxyConfig::ProxyType::Socks5Hostname
+                          ? CURLPROXY_SOCKS5_HOSTNAME
+                          : CURLPROXY_HTTP;
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_PROXYTYPE, static_cast<long>(type)), CURLE_OK);
+    QCOMPARE(curl_easy_setopt(easy,
+                              CURLOPT_PROXYUSERNAME,
+                              user.isEmpty() ? nullptr : user.constData()),
+             CURLE_OK);
+    QCOMPARE(curl_easy_setopt(easy,
+                              CURLOPT_PROXYPASSWORD,
+                              password.isEmpty() ? nullptr : password.constData()),
+             CURLE_OK);
+    if (!explicitEndpoint) {
+        QCOMPARE(curl_easy_setopt(easy, CURLOPT_PROXYAUTH, static_cast<long>(CURLAUTH_BASIC)),
+                 CURLE_OK);
+    } else if (!user.isEmpty()) {
+        QCOMPARE(curl_easy_setopt(easy, CURLOPT_PROXYAUTH, static_cast<long>(CURLAUTH_ANY)),
+                 CURLE_OK);
+    }
+}
+
+void applyReuseProxy(CURL *easy, const QCNetworkRequest &request, QByteArrayView adapter)
+{
+    if (adapter == "native") {
+        applyNativeReuseProxy(easy, request);
+        return;
+    }
+    if (adapter == "blocking") {
+        const auto compiled = Internal::compileRequestPolicy(request);
+        QVERIFY2(compiled.policy, qPrintable(compiled.failure));
+        Internal::RequestOptionStorage storage;
+        QVERIFY2(Internal::configureProxyOptions(easy, *compiled.policy, &storage),
+                 qPrintable(storage.failureMessage));
+        return;
+    }
+    Internal::CurlPlan plan;
+    plan.normalized.request = request;
+    Internal::QCReplyCurlConfiguration configuration(std::move(plan));
+    QVERIFY(!configuration.validationResult().failure);
+    std::optional<Internal::ProxyTlsInput> tls;
+    const auto result = configuration.applyAuthenticationAndProxy(easy, tls);
+    QVERIFY2(!result.failure, qPrintable(result.failure.value_or(QString{})));
+    const auto proxy            = request.proxyConfig();
+    const bool explicitEndpoint = proxy && proxy->type() != QCNetworkProxyConfig::ProxyType::None;
+    QCOMPARE(tls.has_value(), explicitEndpoint);
+    if (tls) {
+        QCOMPARE(tls->requestedType, proxy->type());
+    }
+}
+
+void executeReuseStep(CURL *easy,
+                      QByteArray &body,
+                      const ProxyReuseStep &step,
+                      QByteArrayView adapter)
+{
+    QUrl url(qEnvironmentVariable("QCURL_T11_REUSE_ORIGIN"));
+    url.setPath(QString::fromLatin1(step.path));
+    const QByteArrayView mode(step.mode);
+    const char *endpointName = mode == "alternate" ? "QCURL_T11_REUSE_ALTERNATE"
+                               : mode == "socks"   ? "QCURL_T11_REUSE_CLOSED"
+                                                   : "QCURL_T11_REUSE_EXPLICIT";
+    const QUrl endpoint(qEnvironmentVariable(endpointName));
+    const auto request = proxyPolicyRequest(url, step.mode, endpoint);
+    applyReuseProxy(easy, request, adapter);
+    if (QTest::currentTestFailed()) {
+        return;
+    }
+    body.clear();
+    const auto encoded = url.toEncoded();
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_URL, encoded.constData()), CURLE_OK);
+    const auto code = curl_easy_perform(easy);
+    long status     = 0;
+    QCOMPARE(curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status), CURLE_OK);
+    qInfo().noquote() << "T11 reuse adapter=" << adapter.toByteArray() << "step=" << step.path
+                      << "HTTP=" << status << "native=" << int(code) << "body=" << body;
+    QCOMPARE(code, step.nativeCode);
+    QCOMPARE(status, step.nativeCode == CURLE_OK ? 200L : 0L);
+    const auto expectedBody = step.destination >= 0 ? QByteArray(kReuseBodies[step.destination])
+                                                    : QByteArray{};
+    QCOMPARE(body, expectedBody);
+}
+
+void verifyReuseChild(QByteArrayView adapter, bool bypass)
+{
+    QByteArray body;
+    Internal::CurlOptions::CurlSlistOwner headers(
+        curl_slist_append(nullptr, "X-T11-Reuse: local-only"));
+    QVERIFY(headers);
+    // 本用例只创建这一个 easy，整个序列不 reset、cleanup 或重新创建。
+    QCCurlHandleManager owner;
+    QVERIFY2(owner.isValid(), qPrintable(owner.initializationError()));
+    auto *const easy = owner.handle();
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, appendReuseBody), CURLE_OK);
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_WRITEDATA, &body), CURLE_OK);
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 3000L), CURLE_OK);
+    QCOMPARE(curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers.get()), CURLE_OK);
+    for (const auto &step : proxyReuseSteps(bypass)) {
+        QCOMPARE(owner.handle(), easy);
+        executeReuseStep(easy, body, step, adapter);
+        if (QTest::currentTestFailed()) {
+            return;
+        }
+    }
+}
+
+struct ProxyReuseServers
+{
+    HttpScriptServer origin{{HttpScriptServer::response(200, "origin")}};
+    HttpScriptServer environment{{HttpScriptServer::response(200, "environment")}};
+    HttpScriptServer explicitProxy{
+        {HttpScriptServer::response(407, "", "Proxy-Authenticate: Basic realm=\"reuse\"\r\n"),
+         HttpScriptServer::response(200, "explicit")}};
+    HttpScriptServer alternate{{HttpScriptServer::response(200, "alternate")}};
+};
+
+void verifyReuseRequests(const HttpScriptServer &server,
+                         int destination,
+                         const QUrl &origin,
+                         bool bypass)
+{
+    const auto requests = server.requests();
+    qsizetype index     = 0;
+    for (const auto &step : proxyReuseSteps(bypass)) {
+        if (step.destination != destination) {
+            continue;
+        }
+        QUrl target = origin;
+        target.setPath(QString::fromLatin1(step.path));
+        const auto requestTarget = destination == 0 ? QByteArray(step.path) : target.toEncoded();
+        const bool authenticate  = QByteArrayView(step.mode) == "credentials";
+        for (int attempt = 0; attempt < (authenticate ? 2 : 1); ++attempt) {
+            QVERIFY(index < requests.size());
+            const auto &wire = requests.at(index++);
+            QVERIFY2(wire.startsWith("GET " + requestTarget + " HTTP/1.1\r\n"), wire.constData());
+            QVERIFY(wire.contains("\r\nX-T11-Reuse: local-only\r\n"));
+            const bool authorized = authenticate && attempt == 1;
+            QCOMPARE(wire.toLower().contains("\r\nproxy-authorization:"), authorized);
+            if (authorized) {
+                QVERIFY(wire.contains("Proxy-Authorization: Basic "
+                                      + QByteArray("fixture-user:fixture-pass").toBase64()));
+            }
+            qInfo().noquote() << "T11 reuse server=" << kReuseBodies[destination]
+                              << "request=" << wire.first(wire.indexOf("\r\n"))
+                              << "proxyAuthorization=" << authorized;
+        }
+    }
+    QCOMPARE(index, requests.size());
+    QCOMPARE(server.connectionCount(), requests.size());
+}
+
+void verifyReuseParent(bool bypass)
+{
+    ProxyReuseServers servers;
+    QVERIFY(servers.origin.start());
+    QVERIFY(servers.environment.start());
+    QVERIFY(servers.explicitProxy.start());
+    QVERIFY(servers.alternate.start());
+    QTcpServer closedEndpoint;
+    QVERIFY(closedEndpoint.listen(QHostAddress::LocalHost, 0));
+    QUrl closedUrl = servers.origin.url();
+    closedUrl.setPort(closedEndpoint.serverPort());
+    closedEndpoint.close();
+    auto environment = isolatedPolicyEnvironment();
+    // 不带 scheme 的原生环境端点可暴露上一次 SOCKS 类型没有被清除的错误。
+    environment.insert(QStringLiteral("http_proxy"), servers.environment.url().authority());
+    environment.insert(QStringLiteral("QCURL_T11_REUSE_CLOSED"), closedUrl.toString());
+    environment.insert(QStringLiteral("no_proxy"), bypass ? QStringLiteral("127.0.0.1") : QString{});
+    environment.insert(QStringLiteral("QCURL_T11_REUSE_ORIGIN"), servers.origin.url().toString());
+    environment.insert(QStringLiteral("QCURL_T11_REUSE_EXPLICIT"),
+                       servers.explicitProxy.url().toString());
+    environment.insert(QStringLiteral("QCURL_T11_REUSE_ALTERNATE"),
+                       servers.alternate.url().toString());
+    qInfo().noquote() << "T11 reuse http_proxy=" << environment.value(QStringLiteral("http_proxy"))
+                      << "no_proxy=" << environment.value(QStringLiteral("no_proxy"));
+    runPolicyChild(environment);
+    if (QTest::currentTestFailed()) {
+        return;
+    }
+    verifyReuseRequests(servers.origin, 0, servers.origin.url(), bypass);
+    verifyReuseRequests(servers.environment, 1, servers.origin.url(), bypass);
+    verifyReuseRequests(servers.explicitProxy, 2, servers.origin.url(), bypass);
+    verifyReuseRequests(servers.alternate, 3, servers.origin.url(), bypass);
 }
 
 } // namespace
@@ -100,6 +409,8 @@ private Q_SLOTS:
     void rejectsRequiredSetoptFailure();
     void commonNativePolicy_data();
     void commonNativePolicy();
+    void proxyEasyReuse_data();
+    void proxyEasyReuse();
     void lowSpeedValidation_data();
     void lowSpeedValidation();
 
@@ -377,13 +688,6 @@ QCNetworkRequest nativePolicyRequest(const QUrl &url, const QByteArray &option, 
     request.setRange(1, 3);
     request.setRawHeader("Authorization", "private-marker");
     request.setAllowUnrestrictedSensitiveHeadersOnRedirect(true);
-    if (option == "CURLOPT_NOPROXY") {
-        QCNetworkProxyConfig proxy;
-        proxy.setType(QCNetworkProxyConfig::ProxyType::Http);
-        proxy.setHostName(QStringLiteral("127.0.0.1"));
-        proxy.setPort(quint16(url.port()));
-        request.setProxyConfig(proxy);
-    }
     if (option == "CURLOPT_CAINFO") {
         auto tls = request.sslConfig();
         tls.setCaCertPath(QStringLiteral("private-marker"));
@@ -391,16 +695,10 @@ QCNetworkRequest nativePolicyRequest(const QUrl &url, const QByteArray &option, 
     }
     return request;
 }
-} // namespace
 
-void tst_QCBlockingRequestConfig::commonNativePolicy_data()
+void addCommonOptionRows()
 {
-    QTest::addColumn<QByteArray>("option");
-    QTest::addColumn<bool>("effective");
-    QTest::addColumn<bool>("capability");
-    const QList<QByteArray> required = {"CURLOPT_PROXY",
-                                        "CURLOPT_NOPROXY",
-                                        "CURLOPT_PROTOCOLS_STR",
+    const QList<QByteArray> required = {"CURLOPT_PROTOCOLS_STR",
                                         "CURLOPT_REDIR_PROTOCOLS_STR",
                                         "CURLOPT_FOLLOWLOCATION",
                                         "CURLOPT_MAXREDIRS",
@@ -420,7 +718,7 @@ void tst_QCBlockingRequestConfig::commonNativePolicy_data()
     for (const auto &option : required) {
         for (bool capability : {false, true}) {
             QTest::newRow(option + (capability ? "-capability" : "-argument"))
-                << option << true << capability;
+                << option << true << capability << QByteArray{};
         }
     }
     for (const auto &option : {"CURLOPT_HTTP_VERSION",
@@ -434,8 +732,86 @@ void tst_QCBlockingRequestConfig::commonNativePolicy_data()
                                "CURLOPT_USERNAME",
                                "CURLOPT_HTTPAUTH",
                                "CURLOPT_UNRESTRICTED_AUTH"}) {
-        QTest::newRow(QByteArray(option) + "-inactive") << QByteArray(option) << false << false;
+        QTest::newRow(QByteArray(option) + "-inactive")
+            << QByteArray(option) << false << false << QByteArray{};
     }
+}
+
+void addProxyOptionRows()
+{
+    for (const auto mode : {"implicit", "none", "anonymous", "credentials"}) {
+        for (const auto option : {"CURLOPT_PROXY",
+                                  "CURLOPT_NOPROXY",
+                                  "CURLOPT_PROXYPORT",
+                                  "CURLOPT_PROXYTYPE",
+                                  "CURLOPT_PROXYUSERNAME",
+                                  "CURLOPT_PROXYPASSWORD",
+                                  "CURLOPT_PROXYAUTH"}) {
+            const bool effective = QByteArray(mode) != "anonymous"
+                                   || QByteArray(option) != "CURLOPT_PROXYAUTH";
+            for (bool capability : {false, true}) {
+                auto name = QByteArray(option) + '-' + mode
+                            + (capability ? "-capability" : "-argument");
+                QTest::newRow(name)
+                    << QByteArray(option) << effective << capability << QByteArray(mode);
+            }
+        }
+    }
+}
+
+void verifyOptionFailure(const QCBlockingNetworkResult &result,
+                         const QCNetworkReply *reply,
+                         const QByteArray &option,
+                         bool capability)
+{
+    const bool protocol = option == "CURLOPT_PROTOCOLS_STR"
+                          || option == "CURLOPT_REDIR_PROTOCOLS_STR";
+    QCOMPARE(result.error(),
+             capability && protocol ? NetworkError::UnsupportedCapability
+                                    : NetworkError::InvalidRequest);
+    QCOMPARE(reply->error(), NetworkError::InvalidRequest);
+    QVERIFY2(result.errorMessage().contains(QString::fromLatin1(option)),
+             qPrintable(result.errorMessage()));
+    QVERIFY2(reply->errorString().contains(QString::fromLatin1(option)),
+             qPrintable(reply->errorString()));
+    QVERIFY(!result.errorMessage().contains(QStringLiteral("private-")));
+    QVERIFY(!reply->errorString().contains(QStringLiteral("private-")));
+    QCOMPARE(result.statusCode(), 0);
+    QCOMPARE(reply->httpStatusCode(), 0);
+    QCOMPARE(result.diagnosticCurlCode(), std::optional<int>{});
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>{});
+}
+
+void verifyInactiveOption(const QCBlockingNetworkResult &result,
+                          QCNetworkReply *reply,
+                          const HttpScriptServer &server)
+{
+    QCOMPARE(result.statusCode(), 200);
+    QCOMPARE(reply->httpStatusCode(), 200);
+    QCOMPARE(result.diagnosticCurlCode(), std::optional<int>{CURLE_OK});
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>{CURLE_OK});
+    QCOMPARE(result.body(), QByteArray("ok"));
+    QCOMPARE(reply->readAll().value_or(QByteArray{}), QByteArray("ok"));
+    QCOMPARE(server.connectionCount(), 2);
+    QCOMPARE(server.requests().size(), 2);
+    for (const auto &wire : server.requests()) {
+        QVERIFY(!wire.toLower().contains("\r\nreferer:"));
+        QVERIFY(!wire.toLower().contains("\r\naccept-encoding:"));
+        QVERIFY(!wire.toLower().contains("\r\nauthorization:"));
+        QVERIFY(!wire.toLower().contains("\r\nproxy-authorization:"));
+    }
+}
+
+} // namespace
+
+void tst_QCBlockingRequestConfig::commonNativePolicy_data()
+{
+    QTest::addColumn<QByteArray>("option");
+    QTest::addColumn<bool>("effective");
+    QTest::addColumn<bool>("capability");
+    QTest::addColumn<QByteArray>("proxyMode");
+    addCommonOptionRows();
+    addProxyOptionRows();
 }
 
 void tst_QCBlockingRequestConfig::commonNativePolicy()
@@ -443,43 +819,58 @@ void tst_QCBlockingRequestConfig::commonNativePolicy()
     QFETCH(QByteArray, option);
     QFETCH(bool, effective);
     QFETCH(bool, capability);
+    QFETCH(QByteArray, proxyMode);
+    if (!qEnvironmentVariableIsSet(kProxyPolicyChild)) {
+        runPolicyChild(isolatedPolicyEnvironment());
+        return;
+    }
     ScopedEnvVar forced(capability ? "QCURL_TEST_FORCE_CAPABILITY_ERROR"
                                    : "QCURL_TEST_FORCE_SETOPT_ERROR",
                         option);
     HttpScriptServer server({HttpScriptServer::response(200, "ok")});
     QVERIFY(server.start());
-    const auto request = nativePolicyRequest(server.url(), option, effective);
+    const auto request = proxyMode.isEmpty()
+                             ? nativePolicyRequest(server.url(), option, effective)
+                             : proxyPolicyRequest(server.url(), proxyMode, server.url());
     auto pending       = std::async(std::launch::async,
                                     [request]() { return QCBlockingNetworkClient().get(request); });
     QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
     const auto result = pending.get();
     QCNetworkAccessManager manager;
     auto *reply = manager.get(request);
-    QSignalSpy done(reply, &QCNetworkReply::finished);
-    QVERIFY(done.wait());
+    QVERIFY(reply);
+    QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
     QCOMPARE(result.isSuccess(), !effective);
     QCOMPARE(reply->error() == NetworkError::NoError, !effective);
     if (effective) {
-        const bool protocol = option == "CURLOPT_PROTOCOLS_STR"
-                              || option == "CURLOPT_REDIR_PROTOCOLS_STR";
-        QCOMPARE(result.error(),
-                 capability && protocol ? NetworkError::UnsupportedCapability
-                                        : NetworkError::InvalidRequest);
-        QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-        QVERIFY2(result.errorMessage().contains(QString::fromLatin1(option)),
-                 qPrintable(result.errorMessage()));
-        QVERIFY2(reply->errorString().contains(QString::fromLatin1(option)),
-                 qPrintable(reply->errorString()));
-        QVERIFY(!result.errorMessage().contains(QStringLiteral("private-")));
-        QVERIFY(!reply->errorString().contains(QStringLiteral("private-")));
+        verifyOptionFailure(result, reply, option, capability);
         QCOMPARE(server.connectionCount(), 0);
+        QCOMPARE(server.requests().size(), 0);
     } else {
-        QCOMPARE(server.requests().size(), 2);
-        for (const auto &wire : server.requests()) {
-            QVERIFY(!wire.toLower().contains("\r\nreferer:"));
-            QVERIFY(!wire.toLower().contains("\r\naccept-encoding:"));
-            QVERIFY(!wire.toLower().contains("\r\nauthorization:"));
+        verifyInactiveOption(result, reply, server);
+    }
+}
+
+void tst_QCBlockingRequestConfig::proxyEasyReuse_data()
+{
+    QTest::addColumn<QByteArray>("adapter");
+    QTest::addColumn<bool>("bypass");
+    for (const auto adapter : {"native", "core", "blocking"}) {
+        for (const bool bypass : {false, true}) {
+            QTest::newRow(QByteArray(adapter) + (bypass ? "-bypass" : "-environment"))
+                << QByteArray(adapter) << bypass;
         }
+    }
+}
+
+void tst_QCBlockingRequestConfig::proxyEasyReuse()
+{
+    QFETCH(QByteArray, adapter);
+    QFETCH(bool, bypass);
+    if (qEnvironmentVariableIsSet(kProxyPolicyChild)) {
+        verifyReuseChild(adapter, bypass);
+    } else {
+        verifyReuseParent(bypass);
     }
 }
 
@@ -501,7 +892,7 @@ void tst_QCBlockingRequestConfig::lowSpeedValidation()
     QFETCH(bool, valid);
     HttpScriptServer server({HttpScriptServer::response(200, "ok")});
     QVERIFY(server.start());
-    QCNetworkRequest request(server.url());
+    auto request = makeRequest(server.url());
     auto timeout = request.timeoutConfig();
     if (seconds != -2) {
         timeout.setLowSpeedTime(std::chrono::seconds(seconds));

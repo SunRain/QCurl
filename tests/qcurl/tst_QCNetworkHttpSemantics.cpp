@@ -64,6 +64,7 @@ private Q_SLOTS:
     void headSemantics();
     void httpStatusMapping_data();
     void httpStatusMapping();
+    void invalidProxyType();
     void rangeAndRawHeaderBytes_data();
     void rangeAndRawHeaderBytes();
     void orderedRawHeaders_data();
@@ -210,6 +211,37 @@ void tst_QCNetworkHttpSemantics::httpStatusMapping()
     QCOMPARE(reply->httpStatusCode(), status);
     QCOMPARE(reply->error(), expected);
     QCOMPARE(reply->state(), status == 200 ? ReplyState::Finished : ReplyState::Error);
+}
+
+void tst_QCNetworkHttpSemantics::invalidProxyType()
+{
+    HttpScriptServer server({HttpScriptServer::response(200, "ok")});
+    QVERIFY(server.start());
+    using Type = QCNetworkProxyConfig::ProxyType;
+    QCNetworkProxyConfig proxy;
+    QVERIFY(proxy.isValid());
+    proxy.setHostName(server.url().host());
+    proxy.setPort(static_cast<quint16>(server.url().port()));
+    for (const auto type :
+         {Type::Http, Type::Https, Type::Socks4, Type::Socks4A, Type::Socks5, Type::Socks5Hostname}) {
+        proxy.setType(type);
+        QVERIFY(proxy.isValid());
+    }
+    proxy.setType(static_cast<Type>(999));
+    QCNetworkRequest request(server.url());
+    request.setProxyConfig(proxy);
+    request.setTimeout(std::chrono::milliseconds(3000));
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(request);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(reply->isFinished() || done.wait());
+    auto pending = std::async(std::launch::async,
+                              [request] { return QCBlockingNetworkClient().get(request); });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    QCOMPARE(server.connectionCount(), 0);
+    QCOMPARE(reply->error(), NetworkError::InvalidRequest);
+    QCOMPARE(pending.get().error(), NetworkError::InvalidRequest);
+    QVERIFY(!proxy.isValid());
 }
 
 void tst_QCNetworkHttpSemantics::rangeAndRawHeaderBytes_data()
