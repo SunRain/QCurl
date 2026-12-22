@@ -30,7 +30,8 @@
 - raw-body `QIODevice *` 是借用对象，调用方持有所有权，并负责保持到 reply 结束。
 - device overload 必须从 manager 所在线程调用，且 `device->thread()` 必须与 manager/reply 线程一致；异步请求还需要该线程存在 Qt event loop。
 - raw-body 从调用时的当前 `pos()` 开始读；需要重定向、重试或认证协商重发 body 时，设备必须能 seek 回起点。
-- POST 未知长度只支持 HTTP/1.1 chunked raw-body；PUT 必须有已知长度或可从 seekable device 推导。
+- Core raw-body `POST` 的未知长度支持仍仅限 HTTP/1.1 chunked；`PUT` 仍须明确长度或由可 seek 设备推导。
+- Blocking `POST` 新增未知长度顺序设备的单次流式发送，HTTP/1.1 由 libcurl 使用 chunked，不预先缓存正文；其他方法不随之放宽。实际需要 rewind 且设备无法 seek 时返回 `ReplayNotSupported`，不改 Core 既有的不可重放错误合同。
 - async raw-body 可以通过 `readyRead()` 从 source-not-ready 恢复；sync raw-body 遇到 `read() == 0 && !atEnd()` 会失败。
 - Core `QCNetworkReply::bytesReceived()` 与 Blocking 结果的 `bytesReceived()` 计量网络正文传输字节，不是解压后的交付正文长度；因此 gzip 响应中两者可以不同。设备写入量/应用读取量应由调用方按各自实际交付记录。
 - `QCNetworkMultipartBody::fromSingleFileDevice(device, ...)` 在构造阶段只校验 source device、长度和 seek 能力；返回空值表示构造失败并通过 `error` 给出原因。发送阶段仍要求 source device、wrapper device、manager/reply 在同一线程，并拒绝 unknown-size/sequential source。

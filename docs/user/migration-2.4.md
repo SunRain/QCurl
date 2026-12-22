@@ -57,6 +57,11 @@ Blocking 的 HTTP 错误、截断和取消结果保留本次已收到且允许�
 统一表示网络正文传输字节，gzip 解压后的正文长度应另按交付统计。
 普通头查询不包含 Trailer；Core 原始 header 回调字节仍保留 Trailer 和各响应段。
 
+Blocking 未知长度顺序设备 POST 允许单次流式发送，HTTP/1.1 由 libcurl 使用 chunked framing；
+实际请求 rewind 且设备无法 seek 时才返回 `ReplayNotSupported`。其它方法未随之放宽，
+`read() == 0 && !atEnd()` 仍是同步输入不可用错误。Blocking 每次调用使用独立 easy，
+不提供跨调用连接复用，这仍是与共享 multi 的明确差异。
+
 ## 2. Reply 错误信号改为 `errorOccurred`
 
 `QCNetworkReply::error(NetworkError)` 信号删除，改用 `errorOccurred(NetworkError)`。无参 `error() const` 错误码查询保留；不要把查询代码一并替换。

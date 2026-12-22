@@ -73,7 +73,7 @@ size_t readDeviceBody(QCBlockingRequestBodyReadState &state, char *data, qint64 
     if (!device) {
         return failRead(state, QStringLiteral("Blocking Extras raw body device is missing"));
     }
-    if (!state.body.explicitSize && state.body.initialDeviceSize >= 0
+    if (!state.body.explicitSize && state.body.seekable && state.body.initialDeviceSize >= 0
         && device->size() != state.body.initialDeviceSize) {
         return failRead(state,
                         QStringLiteral(
@@ -86,6 +86,9 @@ size_t readDeviceBody(QCBlockingRequestBodyReadState &state, char *data, qint64 
                             "Blocking Extras raw body device read failed during upload"));
     }
     if (read == 0) {
+        if (device->atEnd() && state.body.sizeBytes < 0) {
+            return 0;
+        }
         return failRead(
             state,
             device->atEnd()
@@ -142,7 +145,15 @@ size_t readBlockingRequestBodyCallback(char *ptr, size_t size, size_t nmemb, voi
         return failRead(*state, QStringLiteral("Blocking Extras upload buffer is missing"));
     }
 
-    const auto capacity    = static_cast<qint64>(size * nmemb);
+    const auto capacity = static_cast<qint64>(size * nmemb);
+    if (state->body.sizeBytes < 0) {
+        if (state->body.kind != QCBlockingRequestBody::Kind::Device || capacity <= 0) {
+            return failRead(*state,
+                            QStringLiteral(
+                                "Blocking Extras unknown-length body must use a device"));
+        }
+        return readDeviceBody(*state, ptr, capacity);
+    }
     const qint64 remaining = state->body.sizeBytes - state->offset;
     const qint64 amount    = std::min(capacity, remaining);
     if (amount <= 0) {

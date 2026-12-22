@@ -46,12 +46,15 @@ public:
     [[nodiscard]] bool start(int expectedRequests);
     [[nodiscard]] QUrl url(const QString &path) const;
     [[nodiscard]] RequestRecord lastRequest() const;
+    /// 返回已完整接收的请求数；可跨线程查询。
+    [[nodiscard]] qsizetype requestCount() const;
 
 private:
     struct ParsedRequest
     {
         bool complete = false;
         qint64 contentLength = -1;
+        bool chunkedEncoding = false;
         QByteArray method;
         QByteArray path;
         QByteArray body;

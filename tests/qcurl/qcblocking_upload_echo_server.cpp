@@ -56,6 +56,12 @@ UploadEchoServer::RequestRecord UploadEchoServer::lastRequest() const
     return m_requests.constLast();
 }
 
+qsizetype UploadEchoServer::requestCount() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_requests.size();
+}
+
 void UploadEchoServer::run()
 {
     QTcpServer server;
@@ -127,15 +133,49 @@ void UploadEchoServer::parseHeaders(ParsedRequest *request, const QByteArray &he
         if (colon > 0) {
             request->headers.append({line.left(colon).trimmed(), line.mid(colon + 1).trimmed()});
         }
-        if (!line.toLower().startsWith(QByteArrayLiteral("content-length:"))) {
-            continue;
-        }
-        bool ok = false;
-        const qint64 value = headerValue(line, QByteArrayLiteral("content-length")).toLongLong(&ok);
-        if (ok && value >= 0) {
-            request->contentLength = value;
+        const QByteArray lower = line.toLower();
+        if (lower.startsWith(QByteArrayLiteral("transfer-encoding:"))) {
+            request->chunkedEncoding = headerValue(line, QByteArrayLiteral("transfer-encoding"))
+                                           .toLower()
+                                           .contains(QByteArrayLiteral("chunked"));
+        } else if (lower.startsWith(QByteArrayLiteral("content-length:"))) {
+            bool ok            = false;
+            const qint64 value = headerValue(line, QByteArrayLiteral("content-length"))
+                                     .toLongLong(&ok);
+            if (ok && value >= 0) {
+                request->contentLength = value;
+            }
         }
     }
+}
+
+static bool decodeChunkedBody(const QByteArray &wireBody, QByteArray *decoded)
+{
+    qsizetype position = 0;
+    while (position < wireBody.size()) {
+        const qsizetype lineEnd = wireBody.indexOf("\r\n", position);
+        if (lineEnd < 0) {
+            return false;
+        }
+        const QByteArray sizeText = wireBody.mid(position, lineEnd - position).split(';').first();
+        bool ok = false;
+        const qint64 chunkSize    = sizeText.trimmed().toLongLong(&ok, 16);
+        if (!ok || chunkSize < 0) {
+            return false;
+        }
+        position = lineEnd + 2;
+        if (chunkSize == 0) {
+            return wireBody.mid(position).startsWith("\r\n")
+                   || wireBody.indexOf("\r\n\r\n", position) >= 0;
+        }
+        if (chunkSize > wireBody.size() - position - 2
+            || wireBody.mid(position + chunkSize, 2) != "\r\n") {
+            return false;
+        }
+        decoded->append(wireBody.constData() + position, static_cast<qsizetype>(chunkSize));
+        position += static_cast<qsizetype>(chunkSize) + 2;
+    }
+    return false;
 }
 
 UploadEchoServer::ParsedRequest UploadEchoServer::readRequest(QTcpSocket *socket)
@@ -157,7 +197,17 @@ UploadEchoServer::ParsedRequest UploadEchoServer::readRequest(QTcpSocket *socket
                 parseHeaders(&request, buffer.left(headerEnd));
             }
         }
-        if (headerEnd >= 0 && request.contentLength < 0 && request.method != QByteArrayLiteral("POST")
+        if (headerEnd >= 0 && request.chunkedEncoding) {
+            QByteArray decodedBody;
+            if (decodeChunkedBody(buffer.mid(headerEnd + 4), &decodedBody)) {
+                request.body     = std::move(decodedBody);
+                request.complete = true;
+                return request;
+            }
+            continue;
+        }
+        if (headerEnd >= 0 && request.contentLength < 0
+            && request.method != QByteArrayLiteral("POST")
             && request.method != QByteArrayLiteral("PUT")
             && request.method != QByteArrayLiteral("PATCH")
             && request.method != QByteArrayLiteral("DELETE")) {

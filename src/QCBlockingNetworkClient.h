@@ -281,23 +281,23 @@ public:
                                                            QIODevice *output) const;
 
 private:
-    [[nodiscard]] QCBlockingNetworkResult perform(
+    [[nodiscard]] Q_DECL_HIDDEN QCBlockingNetworkResult perform(
         const QCNetworkRequest &request,
         HttpMethod method,
         const QByteArray &body,
         const QCBlockingRequestOptions &requestOptions) const;
-    [[nodiscard]] QCBlockingNetworkResult perform(
+    [[nodiscard]] Q_DECL_HIDDEN QCBlockingNetworkResult perform(
         const QCNetworkRequest &request,
         HttpMethod method,
         QIODevice *body,
         std::optional<qint64> sizeBytes,
         const QCBlockingRequestOptions &requestOptions) const;
-    [[nodiscard]] QCBlockingNetworkResult performCustom(
+    [[nodiscard]] Q_DECL_HIDDEN QCBlockingNetworkResult performCustom(
         const QCNetworkRequest &request,
         QByteArrayView method,
         const QByteArray &body,
         const QCBlockingRequestOptions &requestOptions) const;
-    [[nodiscard]] bool applicationThreadRejected() const;
+    [[nodiscard]] Q_DECL_HIDDEN bool applicationThreadRejected() const;
 
     QSharedDataPointer<QCBlockingNetworkClientData> d;
 };

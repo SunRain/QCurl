@@ -51,6 +51,7 @@ bool validateBlockingDevice(QIODevice *body, QCBlockingNetworkResult *failure)
 }
 
 bool resolveBlockingDeviceSize(QIODevice *body,
+                               HttpMethod method,
                                std::optional<qint64> sizeBytes,
                                qint64 *resolvedSize,
                                bool *explicitSize,
@@ -68,6 +69,10 @@ bool resolveBlockingDeviceSize(QIODevice *body,
     }
 
     if (body->isSequential()) {
+        if (method == HttpMethod::Post) {
+            *resolvedSize = -1;
+            return true;
+        }
         *failure = QCBlockingNetworkResult::failure(
             NetworkError::ReplayNotSupported,
             QStringLiteral(
@@ -350,7 +355,7 @@ QCBlockingNetworkResult QCBlockingNetworkClient::perform(
 
     qint64 resolvedSize = -1;
     bool explicitSize   = false;
-    if (!resolveBlockingDeviceSize(body, sizeBytes, &resolvedSize, &explicitSize, &failure)) {
+    if (!resolveBlockingDeviceSize(body, method, sizeBytes, &resolvedSize, &explicitSize, &failure)) {
         return failure;
     }
 

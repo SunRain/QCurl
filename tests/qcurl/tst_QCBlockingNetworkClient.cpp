@@ -19,6 +19,7 @@
 #include <QThread>
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <curl/curl.h>
@@ -204,6 +205,8 @@ class tst_QCBlockingNetworkClient : public QObject
 
 private Q_SLOTS:
     void postDeviceWithExplicitSize();
+    void postSequentialDeviceWithoutSize();
+    void postSequentialRedirectRejectsReplay();
     void bytesReceivedUsesCompressedTransferSize();
     void putDeviceWithInferredSeekableSize();
     void uploadReadFailures_data();
@@ -228,7 +231,7 @@ private Q_SLOTS:
     void rejectsInvalidDevice_data();
     void rejectsInvalidDevice();
     void rejectsCrossThreadDevice();
-    void rejectsSequentialDeviceWithoutExplicitSize();
+    void rejectsSequentialNonPostDeviceWithoutExplicitSize();
     void getRejectsBodyOverMemoryLimit_data();
     void getRejectsBodyOverMemoryLimit();
     void getReportsProgress();
@@ -266,6 +269,71 @@ void tst_QCBlockingNetworkClient::postDeviceWithExplicitSize()
     QCOMPARE(result.body(), payload);
     QCOMPARE(server.lastRequest().method, QByteArrayLiteral("POST"));
     QCOMPARE(server.lastRequest().body, payload);
+}
+
+void tst_QCBlockingNetworkClient::postSequentialDeviceWithoutSize()
+{
+    UploadEchoServer server;
+    QVERIFY(server.start());
+    const QByteArray payload(4096, 'p');
+    const QUrl url = server.url(QStringLiteral("/unknown-length-post"));
+    auto pending   = std::async(std::launch::async, [url, payload]() {
+        SequentialDevice source(payload);
+        source.open(QIODevice::ReadOnly);
+        return makeClient().post(makeRequest(url), &source);
+    });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
+    QCOMPARE(result.statusCode(), 200);
+    const auto received = server.lastRequest();
+    QCOMPARE(result.body().size(), payload.size());
+    QCOMPARE(result.body(), payload);
+    QCOMPARE(received.method, QByteArrayLiteral("POST"));
+    QCOMPARE(received.body, payload);
+    QVERIFY(std::none_of(received.headers.cbegin(), received.headers.cend(), [](const auto &header) {
+        return header.first.compare(QByteArrayLiteral("Content-Length"), Qt::CaseInsensitive) == 0;
+    }));
+    QVERIFY(std::any_of(received.headers.cbegin(), received.headers.cend(), [](const auto &header) {
+        return header.first.compare(QByteArrayLiteral("Transfer-Encoding"), Qt::CaseInsensitive)
+                   == 0
+               && header.second.compare(QByteArrayLiteral("chunked"), Qt::CaseInsensitive) == 0;
+    }));
+}
+
+void tst_QCBlockingNetworkClient::postSequentialRedirectRejectsReplay()
+{
+    HttpScriptServer target({HttpScriptServer::response(200, QByteArrayLiteral("should-not-run"))});
+    QVERIFY(target.start());
+    UploadEchoServer::ResponsePlan plan;
+    plan.statusLine = QByteArrayLiteral("HTTP/1.1 307 Temporary Redirect");
+    plan.body       = QByteArrayLiteral("redirect");
+    plan.extraHeaders.append("Location: " + target.url().toEncoded());
+    UploadEchoServer origin(plan);
+    QVERIFY(origin.start());
+
+    const QByteArray payload(4096, 'r');
+    auto request = makeRequest(origin.url(QStringLiteral("/redirect")));
+    request.setFollowLocation(true);
+    request.setTimeout(std::chrono::milliseconds(2000));
+    auto pending = std::async(std::launch::async, [request, payload]() {
+        SequentialDevice source(payload);
+        source.open(QIODevice::ReadOnly);
+        return makeClient().post(request, &source);
+    });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QVERIFY(!result.isSuccess());
+    QCOMPARE(result.error(), NetworkError::ReplayNotSupported);
+    QCOMPARE(result.statusCode(), 307);
+    QCOMPARE(result.diagnosticCurlCode(), 65);
+    QCOMPARE(origin.requestCount(), 1);
+    const auto received = origin.lastRequest();
+    QCOMPARE(received.method, QByteArrayLiteral("POST"));
+    QCOMPARE(received.path, QByteArrayLiteral("/redirect"));
+    QCOMPARE(received.body.size(), 4096);
+    QCOMPARE(received.body, payload);
+    QVERIFY(target.requests().isEmpty());
 }
 
 void tst_QCBlockingNetworkClient::bytesReceivedUsesCompressedTransferSize()
@@ -798,14 +866,14 @@ void tst_QCBlockingNetworkClient::rejectsCrossThreadDevice()
     QVERIFY(worker.wait(30000));
 }
 
-void tst_QCBlockingNetworkClient::rejectsSequentialDeviceWithoutExplicitSize()
+void tst_QCBlockingNetworkClient::rejectsSequentialNonPostDeviceWithoutExplicitSize()
 {
     SequentialDevice device(QByteArrayLiteral("body"));
     QVERIFY(device.open(QIODevice::ReadOnly));
 
-    const auto result = makeClient().post(makeRequest(
-                                              QUrl(QStringLiteral("http://127.0.0.1:1/post"))),
-                                          &device);
+    const auto result = makeClient().put(makeRequest(
+                                             QUrl(QStringLiteral("http://127.0.0.1:1/put"))),
+                                         &device);
     QVERIFY(!result.isSuccess());
     QCOMPARE(result.error(), NetworkError::ReplayNotSupported);
     QVERIFY(result.errorMessage().contains(QStringLiteral("requires explicit size")));
