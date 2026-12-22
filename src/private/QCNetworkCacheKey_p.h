@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Internal structured-cache identity helpers.
+ * @brief 结构化缓存的请求身份和变体准入规则。
  */
 
 #ifndef QCNETWORKCACHEKEY_P_H
@@ -9,6 +9,7 @@
 #include "QCNetworkCache.h"
 #include "QCNetworkCacheRequestKey.h"
 #include "private/QCHttpDate_p.h"
+#include "private/QCNetworkProtocolPolicy_p.h"
 
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 
 namespace QCurl::Internal {
 
@@ -33,6 +35,21 @@ namespace QCurl::Internal {
     QList<QByteArray> names(uniqueNames.cbegin(), uniqueNames.cend());
     std::sort(names.begin(), names.end());
     return names;
+}
+
+/// 显式维度只能增加限制，不能覆盖原始响应声明的维度。
+[[nodiscard]] inline QList<QByteArray> effectiveVaryHeaderNames(
+    const QCNetworkCacheMetadata &metadata)
+{
+    return normalizedVaryHeaderNames(metadata.varyHeaderNames()
+                                     + QCNetworkCache::varyHeaderNames(metadata.rawHeaders()));
+}
+
+[[nodiscard]] inline bool validVaryHeaderNames(const QList<QByteArray> &names)
+{
+    return std::all_of(names.cbegin(), names.cend(), [](const QByteArray &name) {
+        return name != "*" && QCNetworkProtocolPolicy::isValidHttpMethodToken(name);
+    });
 }
 
 [[nodiscard]] inline QByteArray digestCacheIdentity(const QByteArray &payload)
@@ -77,8 +94,18 @@ namespace QCurl::Internal {
     QByteArray payload;
     QDataStream stream(&payload, QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_6_0);
-    for (const QByteArray &name : normalizedVaryHeaderNames(varyHeaderNames)) {
-        stream << name << key.requestHeader(name);
+    const auto names = normalizedVaryHeaderNames(varyHeaderNames);
+    if (names.contains(QByteArrayLiteral("range"))) {
+        // 旧 v5 可能把类型化范围记作未发送。只隔离这些摘要，不改变其他变体的编码。
+        stream << QByteArrayLiteral("range:wire-v1");
+    }
+    for (const QByteArray &name : names) {
+        auto value = key.requestHeader(name);
+        if (value.isNull() && key.requestHeaders().contains(name)) {
+            // QDataStream 用空值编码已发送的空字段，保留 null 表示未发送。
+            value = QByteArrayLiteral("");
+        }
+        stream << name << value;
     }
     return digestCacheIdentity(payload);
 }
@@ -100,19 +127,34 @@ namespace QCurl::Internal {
            + QString::fromLatin1(cacheVariantDigest(key, varyHeaderNames).toHex());
 }
 
-[[nodiscard]] inline bool cacheEntryMayBeStored(const QCNetworkCacheRequestKey &key,
-                                                const QCNetworkCacheMetadata &metadata)
+/// 自动更新只移除旧维度对应的条目；普通 remove 仍按请求键匹配全部变体。
+class Q_DECL_HIDDEN CacheVariantRemoval
 {
-    if (key.method() != HttpMethod::Get || metadata.statusCode() != 200) {
-        return false;
+public:
+    /// 在请求键副本上限定原维度，不修改后续入库使用的键。
+    [[nodiscard]] static bool remove(QCNetworkCache *cache,
+                                     QCNetworkCacheRequestKey key,
+                                     const QList<QByteArray> &names);
+
+    /// 空维度只匹配通用项，不能与未指定删除限制混同。
+    [[nodiscard]] static bool matches(const QCNetworkCacheRequestKey &key,
+                                      const QList<QByteArray> &names);
+};
+
+/// 无法入库时返回 nullopt；空列表表示不按请求头区分变体。
+[[nodiscard]] inline std::optional<QList<QByteArray>> cacheStorageVaryHeaderNames(
+    const QCNetworkCacheRequestKey &key, const QCNetworkCacheMetadata &metadata)
+{
+    if (key.method() != HttpMethod::Get || metadata.statusCode() != 200
+        || (key.hasAuthenticationContext() && key.cachePartitionKey().isEmpty())
+        || !QCNetworkCache::isCacheable(metadata.rawHeaders())) {
+        return std::nullopt;
     }
-    if (key.hasAuthenticationContext() && key.cachePartitionKey().isEmpty()) {
-        return false;
+    auto names = effectiveVaryHeaderNames(metadata);
+    if (!validVaryHeaderNames(names) || !cacheVaryDimensionsAvailable(key, names)) {
+        return std::nullopt;
     }
-    if (!cacheVaryDimensionsAvailable(key, metadata.varyHeaderNames())) {
-        return false;
-    }
-    return QCNetworkCache::isCacheable(metadata.rawHeaders());
+    return names;
 }
 
 } // namespace QCurl::Internal

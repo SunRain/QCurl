@@ -28,7 +28,9 @@ class QCNetworkDiskCachePrivate;
  * @endcode
  * 每个 `.qce` 文件使用有界 v5 二进制 envelope 同时保存元数据与响应体。固定头携带
  * payload 长度和 SHA-256；字段在分配前执行长度与数量配额检查，并通过 QSaveFile 原子替换。
- * 单条响应体上限为 64 MiB，元数据上限为 1 MiB；超过配额的条目不会写入或读取。
+ * 单条响应体上限为 64 MiB，元数据上限为 1 MiB；无法编码的条目不会挤掉其他条目。
+ * 多条变体匹配时优先选择响应日期较新的条目，缺少有效日期则采用创建时间。
+ * 同一日期按创建时间和稳定标识决胜，读取刷新 LRU 不影响选择。
  *
  * @par 使用示例
  * @code
@@ -79,7 +81,9 @@ public:
                 const QByteArray &data,
                 const QCNetworkCacheMetadata &meta) override;
     [[nodiscard]] bool remove(const QCNetworkCacheRequestKey &key) override;
+    /// 首次枚举失败不删除；删除后无法复扫时保留实际删除数，残留字节数为 -1。
     [[nodiscard]] QCNetworkCacheClearResult clear() override;
+    /// 目录不存在或为空时返回 0，无法完整统计时返回 -1，恢复后重新统计。
     [[nodiscard]] qint64 cacheSize() const override;
     [[nodiscard]] qint64 maxCacheSize() const override;
     void setMaxCacheSize(qint64 size) override;

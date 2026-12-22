@@ -21,6 +21,26 @@ pkg-config --exists 'qcurl >= 2.4.0' 'qcurl < 2.5.0'
 
 Other Extras 对 `qcurl-other-extras` 使用相同范围，包内仍精确依赖同版 Core。Qt 6.10.3、libcurl 8.14.1、CMake 3.16 和 C++17/GCC 11 下限不变；HTTP/3 与 WebSocket 仍取决于实际依赖能力。Core 不新增 `Qt6::CorePrivate` 依赖。
 
+## 有序重复请求头与可观测结果
+
+请求头改为唯一的有序字段对列表，不再按名称排序。将只遍历名称的 `rawHeaderList()`
+调用改为遍历 `rawHeaders()` 的 `(name, value)`，不要按名称再次回查末值：
+
+```cpp
+request.appendRawHeader("X-Z", "a").appendRawHeader("X-A", "b").appendRawHeader("x-z", "c");
+// 替换所有 X-Z，保留首次出现的位置，结果为 x-Z:d、X-A:b。
+request.setRawHeader("x-Z", "d");
+for (const auto &[name, value] : request.rawHeaders()) {
+    consumeHeader(name, value);
+}
+```
+
+`appendRawHeader()` 保序追加；`setRawHeader()` 忽略名称大小写替换全部匹配项并采用新拼写，
+无匹配才追加；`rawHeader()` 取末项。相等判断现在包含字段次序和重复次数，名称仍忽略大小写。
+非法字段逐项拒绝，重复 Host 或不一致 Content-Length 视为配置冲突；空值仍是 libcurl
+自动字段抑制，不是通用的删头操作。缓存不能表示多值的 Vary 维度会拒绝命中和入库，
+重复幂等键不能开启非幂等请求重试，没有旧存储或旧遍历兼容层。
+
 ## 2. Reply 错误信号改为 `errorOccurred`
 
 `QCNetworkReply::error(NetworkError)` 信号删除，改用 `errorOccurred(NetworkError)`。无参 `error() const` 错误码查询保留；不要把查询代码一并替换。

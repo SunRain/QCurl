@@ -2,6 +2,7 @@
 #include "QCNetworkSslConfig.h"
 #include "private/QCHttpDate_p.h"
 #include "private/QCNetworkCacheIntegration_p.h"
+#include "private/QCNetworkCacheKey_p.h"
 #include "private/QCNetworkCachePolicyHelpers_p.h"
 #include "private/QCNetworkRequestPolicy_p.h"
 
@@ -69,10 +70,16 @@ namespace {
     return value;
 }
 
-[[nodiscard]] bool responseRequiresRevalidation(const ResponseHeaderIndex &headers)
+[[nodiscard]] bool responseRequiresRevalidation(const ResponseHeaderIndex &headers,
+                                                std::optional<qint64> &maxAge)
 {
-    for (const QString &directive : responseCacheControlDirectives(headers)) {
-        if (directive.trimmed().compare(QLatin1StringView("no-cache"), Qt::CaseInsensitive) == 0) {
+    const auto directives = responseCacheControlDirectives(headers);
+    if (!parseMaxAge(directives, maxAge) || maxAge == 0) {
+        return true;
+    }
+    for (const QString &directive : directives) {
+        const auto name = directive.section(QLatin1Char('='), 0, 0).trimmed();
+        if (name.compare(QLatin1StringView("no-cache"), Qt::CaseInsensitive) == 0) {
             return true;
         }
     }
@@ -111,11 +118,8 @@ namespace {
                                             const QDateTime &responseTime,
                                             qint64 correctedInitialAge)
 {
-    if (responseRequiresRevalidation(headers)) {
-        return responseTime;
-    }
     std::optional<qint64> maxAge;
-    if (!parseMaxAge(responseCacheControlDirectives(headers), maxAge)) {
+    if (responseRequiresRevalidation(headers, maxAge)) {
         return responseTime;
     }
     if (maxAge.has_value()) {
@@ -170,6 +174,19 @@ namespace {
 
 } // namespace
 
+bool cacheResponseRequiresRevalidation(const QList<RawHeaderPair> &headers)
+{
+    std::optional<qint64> maxAge;
+    return responseRequiresRevalidation(ResponseHeaderIndex(headers), maxAge);
+}
+
+QDateTime cacheExpirationAtReceipt(const QList<RawHeaderPair> &headers)
+{
+    const ResponseHeaderIndex index(headers);
+    const auto now = QDateTime::currentDateTimeUtc();
+    return cacheExpirationDate(index, now, correctedInitialAgeSeconds(index, now, now));
+}
+
 bool requestRequiresCacheRevalidation(const QCNetworkRequest &request)
 {
     if (requestCacheControlContains(request, QByteArrayView("no-cache"))
@@ -177,14 +194,34 @@ bool requestRequiresCacheRevalidation(const QCNetworkRequest &request)
         || requestCacheControlContains(request, QByteArrayView("max-age=0"))) {
         return true;
     }
-    return request.rawHeader(QCurl::httpheaders::kPragma.toByteArray())
-        .toLower()
-        .contains(QByteArrayLiteral("no-cache"));
+    for (const auto &[name, value] : request.rawHeaders()) {
+        if (name.compare("Pragma", Qt::CaseInsensitive) == 0
+            && value.toLower().contains(QByteArrayLiteral("no-cache"))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool requestForbidsCacheStorage(const QCNetworkRequest &request)
 {
     return requestCacheControlContains(request, QByteArrayView("no-store"));
+}
+
+bool requestHasEffectiveRange(const QCNetworkRequest &request)
+{
+    bool hasRawRange = false;
+    for (const auto &[name, value] : request.rawHeaders()) {
+        if (QByteArrayView(name).compare(httpheaders::kRange, Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        hasRawRange = true;
+        if (!value.trimmed().isEmpty()) {
+            return true;
+        }
+    }
+    // 原始空 Range 会抑制 CURLOPT_RANGE，不能退回派生范围判断条件是否生效。
+    return !hasRawRange && request.rangeStart() >= 0 && request.rangeEnd() >= request.rangeStart();
 }
 
 bool requestHasAuthenticationContext(const QCNetworkRequest &request, bool managerUsesCookies)
@@ -206,8 +243,25 @@ QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
     const auto policy = compileRequestPolicy(request);
     key.setResponseBodyDecodingEnabled(policy.policy
                                        && policy.policy->headers.acceptEncoding.has_value());
+    QSet<QByteArray> seenNames;
     for (const auto &[name, value] : request.rawHeaders()) {
+        const auto normalizedName = name.toLower();
+        if (seenNames.contains(normalizedName)) {
+            // 缓存键只表示单值；多行字段不能折成末值后误命中 Vary 变体。
+            key.markRequestHeaderUnavailable(name);
+            continue;
+        }
+        seenNames.insert(normalizedName);
+        if (normalizedName == "range" && value.trimmed().isEmpty()) {
+            continue; // libcurl 将空 Range 视为禁发，不能记作已发送的空字段。
+        }
         key.setRequestHeader(name, value);
+    }
+    const auto rangeName = httpheaders::kRange.toByteArray();
+    if (!policy.policy) {
+        key.markRequestHeaderUnavailable(rangeName);
+    } else if (policy.policy->transfer.range && !requestHasHeader(request, httpheaders::kRange)) {
+        key.setRequestHeader(rangeName, "bytes=" + *policy.policy->transfer.range);
     }
     // 编译器的 raw 字段覆盖判定包含显式空值。
     if (policy.policy && policy.policy->headers.referer) {
@@ -257,12 +311,14 @@ QCNetworkCacheMetadata buildRevalidatedCacheMetadata(const QCNetworkCacheRequest
             return QByteArrayView(header.first).compare("Age", Qt::CaseInsensitive) == 0;
         });
     }
-    return buildMetadata(key,
-                         cached.statusCode(),
-                         ResponseHeaderIndex(merged),
-                         validation,
-                         responseDelayMs,
-                         responseTime);
+    auto metadata = buildMetadata(key,
+                                  cached.statusCode(),
+                                  ResponseHeaderIndex(merged),
+                                  validation,
+                                  responseDelayMs,
+                                  responseTime);
+    metadata.setVaryHeaderNames(effectiveVaryHeaderNames(cached) + metadata.varyHeaderNames());
+    return metadata;
 }
 
 bool responseHeadersAreCacheable(const QList<RawHeaderPair> &rawResponseHeaders)
@@ -281,12 +337,12 @@ QCNetworkRequest requestWithCacheValidators(const QCNetworkRequest &request,
 {
     QCNetworkRequest conditioned = request;
     const QByteArray etag        = metadataHeader(metadata, QByteArrayView("etag"));
-    if (!etag.isEmpty()) {
-        conditioned.setRawHeader(QCurl::httpheaders::kIfNoneMatch.toByteArray(), etag);
+    if (!etag.isEmpty() && !requestHasHeader(request, httpheaders::kIfNoneMatch)) {
+        conditioned.appendRawHeader(httpheaders::kIfNoneMatch.toByteArray(), etag);
     }
     const QByteArray lastModified = metadataHeader(metadata, QByteArrayView("last-modified"));
-    if (!lastModified.isEmpty()) {
-        conditioned.setRawHeader(QCurl::httpheaders::kIfModifiedSince.toByteArray(), lastModified);
+    if (!lastModified.isEmpty() && !requestHasHeader(request, httpheaders::kIfModifiedSince)) {
+        conditioned.appendRawHeader(httpheaders::kIfModifiedSince.toByteArray(), lastModified);
     }
     return conditioned;
 }
@@ -294,10 +350,15 @@ QCNetworkRequest requestWithCacheValidators(const QCNetworkRequest &request,
 QList<RawHeaderPair> mergeRevalidatedRawHeaders(const QList<RawHeaderPair> &cachedHeaders,
                                                 const QList<RawHeaderPair> &validationHeaders)
 {
+    // 长度属于原表示，而非 304 的空消息，也不能从解码后的正文重新推算。
+    const auto canReplace = [](QByteArrayView name) {
+        return !isCacheSensitiveHeader(name)
+               && name.compare(httpheaders::kContentLength, Qt::CaseInsensitive) != 0;
+    };
     QSet<QByteArray> replacementNames;
     for (const auto &[name, value] : validationHeaders) {
         Q_UNUSED(value);
-        if (!isCacheSensitiveHeader(QByteArrayView(name))) {
+        if (canReplace(name)) {
             replacementNames.insert(name.toLower());
         }
     }
@@ -309,8 +370,7 @@ QList<RawHeaderPair> mergeRevalidatedRawHeaders(const QList<RawHeaderPair> &cach
             return;
         }
         for (const auto &header : validationHeaders) {
-            if (!isCacheSensitiveHeader(QByteArrayView(header.first))
-                && header.first.toLower() == normalizedName) {
+            if (header.first.toLower() == normalizedName) {
                 merged.append(header);
             }
         }
@@ -330,7 +390,7 @@ QList<RawHeaderPair> mergeRevalidatedRawHeaders(const QList<RawHeaderPair> &cach
     }
     for (const auto &[name, value] : validationHeaders) {
         Q_UNUSED(value);
-        if (!isCacheSensitiveHeader(QByteArrayView(name))) {
+        if (canReplace(name)) {
             appendValidationGroup(name.toLower());
         }
     }

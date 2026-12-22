@@ -83,7 +83,9 @@ public:
     [[nodiscard]] int statusCode() const noexcept;
     void setStatusCode(int statusCode);
 
+    /// 入库前返回显式维度；从内置缓存读回时返回含所有原始 Vary 字段的有效维度并集。
     [[nodiscard]] QList<QByteArray> varyHeaderNames() const;
+    /// 设置附加维度，与原始响应头独立；每项为一个字段名，忽略大小写、首尾空白和重复项。
     void setVaryHeaderNames(const QList<QByteArray> &headerNames);
 
     /**
@@ -204,6 +206,8 @@ public:
     [[nodiscard]] bool isSuccess() const noexcept;
     [[nodiscard]] qint64 removedCount() const noexcept;
     [[nodiscard]] qint64 failedCount() const noexcept;
+    /// 残留字节数。仅在清理失败或部分失败且目录不可用、无法统计时为 -1。
+    /// 0 表示残留字节为零，仍可能有零字节条目；应先检查 status() 和 errorCode()。
     [[nodiscard]] qint64 remainingBytes() const noexcept;
     [[nodiscard]] ErrorCode errorCode() const noexcept;
     [[nodiscard]] QString errorMessage() const;
@@ -251,6 +255,9 @@ public:
      * @param key 结构化请求键
      * @param data 响应数据
      * @param meta 元数据
+     * @note 内置缓存只保存可缓存的完整 GET 200，认证请求须指定分区。入库时合并所有
+     * 原始 Vary 行和显式维度，去重、转为小写并排序。任一维度为星号、非法字段名或
+     * 无法确定请求值时拒存。已知未发送的字段只能匹配未发送。仅覆盖同一变体。
      */
     virtual void insert(const QCNetworkCacheRequestKey &key,
                         const QByteArray &data,
@@ -271,7 +278,7 @@ public:
 
     /**
      * @brief 获取当前缓存大小
-     * @return 缓存大小（字节）
+     * @return 缓存大小（字节）；磁盘缓存无法完整统计时返回 -1，不可用于容量计算。
      */
     [[nodiscard]] virtual qint64 cacheSize() const = 0;
 

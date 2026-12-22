@@ -6,6 +6,7 @@
 #include "QCNetworkCachePolicy.h"
 #include "QCNetworkHttpHeaders.h"
 #include "private/QCNetworkCacheIntegration_p.h"
+#include "private/QCNetworkCacheKey_p.h"
 #include "private/QCNetworkReplyCache_p.h"
 
 #include <QDebug>
@@ -30,13 +31,34 @@ bool headMetadataMatchesCachedEntity(const QMap<QByteArray, QByteArray> &cached,
     });
 }
 
+void storeRefreshedEntry(const ReplyCacheStoreGuard &guard,
+                         const QCNetworkCacheRequestKey &key,
+                         const QCNetworkCacheLookupResult &existing,
+                         const QCNetworkCacheMetadata &metadata,
+                         const QList<RawHeaderPair> &headers)
+{
+    const auto oldNames = effectiveVaryHeaderNames(existing.metadata());
+    // 收紧维度后，即使新条目无法存储，旧的宽匹配也已不再适用。
+    if (oldNames != metadata.varyHeaderNames()) {
+        if (!CacheVariantRemoval::remove(guard.cache, key, oldNames)) {
+            qWarning("QCurl: cache variant invalidation failed");
+            return;
+        }
+        if (!guard.isAlive()) {
+            return;
+        }
+    }
+    if (responseHeadersAreCacheable(headers) && cacheStorageVaryHeaderNames(key, metadata)) {
+        guard.cache->insert(key, existing.body(), metadata);
+    }
+}
+
 } // namespace
 
 void QCReplyCache::storeGet(const ReplyCacheStoreGuard &guard,
                             const QCNetworkCacheRequestKey &key,
                             const ReplyCacheStoreFacts &facts) const
 {
-    const auto revalidated = m_revalidatedMetadata;
     if (!facts.candidateComplete || facts.status != 200
         || (key.hasAuthenticationContext() && key.cachePartitionKey().isEmpty())) {
         return;
@@ -45,16 +67,14 @@ void QCReplyCache::storeGet(const ReplyCacheStoreGuard &guard,
     if (!guard.isAlive() || facts.candidate.size() > limit) {
         return;
     }
-    const auto headers = revalidated ? revalidated->rawHeaders() : facts.rawHeaders;
-    if (!responseHeadersAreCacheable(headers)) {
+    if (!responseHeadersAreCacheable(facts.rawHeaders)) {
         return;
     }
-    const auto metadata = revalidated ? *revalidated
-                                      : buildCacheMetadata(key,
-                                                           facts.status,
-                                                           headers,
-                                                           facts.timing->responseDelayMs,
-                                                           facts.timing->responseTime);
+    const auto metadata = buildCacheMetadata(key,
+                                             facts.status,
+                                             facts.rawHeaders,
+                                             facts.timing->responseDelayMs,
+                                             facts.timing->responseTime);
     guard.cache->insert(key, facts.candidate, metadata);
 }
 
@@ -65,14 +85,6 @@ void QCReplyCache::updateGetFromHead(const ReplyCacheStoreGuard &guard,
     if (facts.status != 200) {
         return;
     }
-    // HEAD 重验证保留原 GET 正文；验证时已确定新元数据和年龄。
-    if (m_revalidatedMetadata) {
-        const auto metadata = *m_revalidatedMetadata;
-        if (responseHeadersAreCacheable(metadata.rawHeaders())) {
-            guard.cache->insert(key, m_staleEntry.body(), metadata);
-        }
-        return;
-    }
     auto existing = m_staleEntry;
     if (!existing.hit()) {
         existing = guard.cache->lookup(key, QCNetworkCacheReadMode::AllowStale);
@@ -81,23 +93,18 @@ void QCReplyCache::updateGetFromHead(const ReplyCacheStoreGuard &guard,
         return;
     }
     if (!headMetadataMatchesCachedEntity(existing.metadata().headers(), facts.rawHeaders)) {
-        if (!guard.cache->remove(key)) {
+        const auto oldNames = effectiveVaryHeaderNames(existing.metadata());
+        if (!CacheVariantRemoval::remove(guard.cache, key, oldNames)) {
             qWarning("QCurl: HEAD cache invalidation failed");
         }
         return;
     }
-    // 不可存储的 HEAD 响应仍能判定旧正文已失效。
-    if (!responseHeadersAreCacheable(facts.rawHeaders)) {
-        return;
-    }
-    const auto merged   = mergeRevalidatedRawHeaders(existing.metadata().rawHeaders(),
-                                                     facts.rawHeaders);
-    const auto metadata = buildCacheMetadata(key,
-                                             200,
-                                             merged,
-                                             facts.timing->responseDelayMs,
-                                             facts.timing->responseTime);
-    guard.cache->insert(key, existing.body(), metadata);
+    const auto metadata = buildRevalidatedCacheMetadata(key,
+                                                        existing.metadata(),
+                                                        facts.rawHeaders,
+                                                        facts.timing->responseDelayMs,
+                                                        facts.timing->responseTime);
+    storeRefreshedEntry(guard, key, existing, metadata, facts.rawHeaders);
 }
 
 void QCReplyCache::store(const QCNetworkRequest &request,
@@ -118,7 +125,9 @@ void QCReplyCache::store(const QCNetworkRequest &request,
         return;
     }
     const auto key = requestKey(request, method, managerUsesCookies);
-    if (method == HttpMethod::Get) {
+    if (m_revalidatedMetadata) {
+        storeRefreshedEntry(guard, key, m_staleEntry, *m_revalidatedMetadata, facts.rawHeaders);
+    } else if (method == HttpMethod::Get) {
         storeGet(guard, key, facts);
     } else if (method == HttpMethod::Head) {
         updateGetFromHead(guard, key, facts);

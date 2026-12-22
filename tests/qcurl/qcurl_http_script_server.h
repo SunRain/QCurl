@@ -51,11 +51,12 @@ public:
 
     static Response response(int status, const QByteArray &body, const QByteArray &headers = {})
     {
-        return {QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(status)
-                    + QByteArrayLiteral(" Test\r\nContent-Length: ")
-                    + QByteArray::number(body.size()) + QByteArrayLiteral("\r\n") + headers
-                    + QByteArrayLiteral("Connection: close\r\n\r\n"),
-                body};
+        QByteArray block = "HTTP/1.1 " + QByteArray::number(status) + " Test\r\n";
+        // 304 的长度描述被验证的表示，不能从空消息推算；需要时由用例显式给出。
+        if (status != 304) {
+            block += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+        }
+        return {block + headers + "Connection: close\r\n\r\n", body};
     }
 
 private:

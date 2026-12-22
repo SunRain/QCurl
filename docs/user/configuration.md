@@ -37,7 +37,8 @@
 - 显式代理不受 `no_proxy` / `NO_PROXY` 绕过列表影响（包括 `*`）。带凭据的 HTTP/HTTPS 代理使用 libcurl 原生 `CURLAUTH_ANY` 挑战协商；无凭据不设置认证选项，SOCKS 保留其原生认证语义。
 
 重复字段逐项校验，中间的非法值不会因末项合法而被隐藏。重复 `Host` 或不一致的
-`Content-Length` 在发送前以 `InvalidRequest` 拒绝。重复幂等键不授予自动重试资格。
+`Content-Length` 在发送前以 `InvalidRequest` 拒绝。多行 Cache-Control／Pragma 和认证字段
+都参与缓存限制；缓存单值键无法表示的重复 Vary 维度既不命中也不入库。重复幂等键不授予自动重试资格。
 
 ### 共同配置的生效与失败
 
@@ -333,11 +334,27 @@ job->start();
 将 `responseBodyDecodingEnabled()` 纳入身份。该值取自实际生效的 `CURLOPT_ACCEPT_ENCODING` 策略，显式 raw
 `Accept-Encoding` 优先时为 false。带认证身份但没有分区的响应不得存储。
 
-GET 200 可保存完整正文。HEAD 200 的 validator 或线缆长度冲突时，删除匹配的旧变体，即使 HEAD 带有 `no-store`。
-响应可缓存且验证字段匹配时，更新 GET 元数据并保留正文。删除失败时发布诊断。
-`no-store` 禁止存储，`no-cache` / `max-age=0` 必须先条件重验证。磁盘格式使用 v5，v4 条目
-失效重建，目录清理只处理可识别的缓存文件。`remove()` 只有实际删除匹配条目且无删除失败时返回 true。
-淘汰不足时拒绝新增，保留待替换旧条目。`clear()` 返回删除/失败计数及残留字节。
+**范围与变体。** 没有前置条件的范围请求可以命中完整的 `200`，缓存不切片或合成 `206`。需要源站
+处理范围时使用 `OnlyNetwork`，仍须准备接收完整 `200`。声明 `Vary: Range` 时按实际出站范围匹配，
+`setRange(1, 2)` 与 `Range: bytes=1-2` 等价，均不匹配无范围请求。旧 v5 中有歧义的范围索引失效。
+
+手工入库合并原始 `Vary` 和显式维度，任一来源包含 `*`、无效字段或无法确定的维度时拒存。
+HEAD 200 的验证字段或线缆长度冲突时删除匹配的旧变体，即使 HEAD 带有 `no-store`。匹配的 HEAD 200
+或自动验证的 GET 304 在更新元数据时保留旧正文及已有维度。新增限制会替换原通用条目，避免跨变体命中。
+
+**请求条件。** GET/HEAD 的 `If-None-Match`、`If-Modified-Since`、`If-Match`、`If-Unmodified-Since`
+及 GET 范围请求的 `If-Range` 由源站判断。库不补写验证头、不直接回放、断线不回退；`OnlyCache`
+仍不联网，按未命中处理。调用方条件得到的 `304` 保留空正文。只有库自动验证且实体匹配时才恢复原正文，
+明确冲突的 ETag 不更新原条目。请求 `no-store` 同样绕过缓存，且不保存响应。
+
+**重验证。** 请求或候选响应任一方指定 `no-cache` 或 `max-age=0`，必须先验证或获取新响应。
+`OnlyCache` 此时报告未命中，`PreferNetwork` 失败保留网络错误。对于没有这些限制的普通过期项，
+`AlwaysCache` 和 `OnlyCache` 仍可回放。`OnlyNetwork` 不读写缓存。
+
+**磁盘统计。** 磁盘格式使用 v5，v4 条目失效重建。清理只处理可识别的缓存文件。`remove()` 只有
+实际删除匹配条目且无删除失败时返回 true。无法完整统计目录时 `cacheSize()` 返回 `-1`，恢复统计前
+拒绝新增。`clear()` 返回删除和失败计数；先检查状态和错误码，`CacheDirectoryUnavailable` 且无法
+确认残留量时 `remainingBytes()` 为 `-1`。不要把未知值转为无符号数。确实不存在或为空的目录计为 0。
 
 内存缓存的零预算清空并拒绝所有条目。正预算按正文字节和 LRU 管理，最多保存 4,096 条。`cacheSize()` 统计正文字节。
 

@@ -17,6 +17,15 @@ namespace QCurl::Internal {
 /// 请求指令是否禁止存储本次网络响应。
 [[nodiscard]] bool requestForbidsCacheStorage(const QCNetworkRequest &request);
 
+/// 直接命中和断线回退都不能绕过响应的强制重验证指令。
+[[nodiscard]] bool cacheResponseRequiresRevalidation(const QList<RawHeaderPair> &headers);
+
+/// 没有传输计时的公开解析入口按零延迟计算剩余寿命。
+[[nodiscard]] QDateTime cacheExpirationAtReceipt(const QList<RawHeaderPair> &headers);
+
+/// 原始非空 Range 优先；显式空值抑制派生范围，多值不能借缓存键判断。
+[[nodiscard]] bool requestHasEffectiveRange(const QCNetworkRequest &request);
+
 [[nodiscard]] bool requestHasAuthenticationContext(const QCNetworkRequest &request,
                                                    bool managerUsesCookies);
 
@@ -32,7 +41,7 @@ buildCacheMetadata(const QCNetworkCacheRequestKey &key,
                    qint64 responseDelayMs        = 0,
                    const QDateTime &responseTime = QDateTime::currentDateTimeUtc());
 
-/// 304 更新表示字段，但年龄仅取本次验证交换。
+/// 匹配的 HEAD 和 304 沿用旧表示的维度，年龄仅取本次验证交换。
 [[nodiscard]] Q_DECL_HIDDEN QCNetworkCacheMetadata
 buildRevalidatedCacheMetadata(const QCNetworkCacheRequestKey &key,
                               const QCNetworkCacheMetadata &cached,

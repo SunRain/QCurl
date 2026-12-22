@@ -1,7 +1,11 @@
 #include "QCNetworkCacheRequestKey.h"
 
+#include "private/QCNetworkCacheKey_p.h"
+
 #include <QSet>
 #include <QSharedData>
+
+#include <optional>
 
 namespace QCurl {
 namespace {
@@ -38,10 +42,28 @@ public:
     QUrl normalizedUrl;
     QMap<QByteArray, QByteArray> requestHeaders;
     QSet<QByteArray> unavailableRequestHeaders;
+    std::optional<QList<QByteArray>> removalVaryNames;
     QByteArray cachePartitionKey;
     bool authenticationContext       = false;
     bool responseBodyDecodingEnabled = false;
 };
+
+bool Internal::CacheVariantRemoval::remove(QCNetworkCache *cache,
+                                           QCNetworkCacheRequestKey key,
+                                           const QList<QByteArray> &names)
+{
+    if (!key.d) {
+        return false;
+    }
+    key.d->removalVaryNames = names;
+    return cache->remove(key);
+}
+
+bool Internal::CacheVariantRemoval::matches(const QCNetworkCacheRequestKey &key,
+                                            const QList<QByteArray> &names)
+{
+    return !key.d || !key.d->removalVaryNames || *key.d->removalVaryNames == names;
+}
 
 QCNetworkCacheRequestKey::QCNetworkCacheRequestKey()
     : d(new QCNetworkCacheRequestKeyData)

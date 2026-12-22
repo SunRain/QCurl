@@ -130,24 +130,26 @@ void QCNetworkMemoryCache::insert(const QCNetworkCacheRequestKey &key,
                                   const QCNetworkCacheMetadata &meta)
 {
     QMutexLocker locker(&d_ptr->mutex);
-    if (d_ptr->maxSize == 0 || !Internal::cacheEntryMayBeStored(key, meta)
-        || data.size() > d_ptr->maxSize) {
+    if (d_ptr->maxSize == 0 || data.size() > d_ptr->maxSize) {
         return;
     }
 
-    const QList<QByteArray> varyNames = Internal::normalizedVaryHeaderNames(meta.varyHeaderNames());
-    const QString entryId             = Internal::cacheEntryId(key, varyNames);
+    const auto varyNames = Internal::cacheStorageVaryHeaderNames(key, meta);
+    if (!varyNames) {
+        return;
+    }
+    const QString entryId = Internal::cacheEntryId(key, *varyNames);
     d_ptr->removeEntry(entryId);
 
     auto entry             = QSharedPointer<QCNetworkMemoryCacheEntry>::create();
     entry->primaryDigest   = Internal::cachePrimaryDigest(key);
-    entry->variantDigest   = Internal::cacheVariantDigest(key, varyNames);
-    entry->varyHeaderNames = varyNames;
+    entry->variantDigest   = Internal::cacheVariantDigest(key, *varyNames);
+    entry->varyHeaderNames = *varyNames;
     entry->data            = data;
     entry->metadata        = meta;
     entry->metadata.setSize(data.size());
     entry->metadata.setCreationDate(QDateTime::currentDateTime());
-    entry->metadata.setVaryHeaderNames(varyNames);
+    entry->metadata.setVaryHeaderNames(*varyNames);
     entry->lastAccess     = ++d_ptr->accessSequence;
     entry->storedSequence = ++d_ptr->storeSequence;
 
@@ -164,6 +166,7 @@ bool QCNetworkMemoryCache::remove(const QCNetworkCacheRequestKey &key)
     for (auto it = d_ptr->entries.begin(); it != d_ptr->entries.end();) {
         const auto &entry = it.value();
         if (entry->primaryDigest == primary
+            && Internal::CacheVariantRemoval::matches(key, entry->varyHeaderNames)
             && Internal::cacheVaryDimensionsAvailable(key, entry->varyHeaderNames)
             && entry->variantDigest == Internal::cacheVariantDigest(key, entry->varyHeaderNames)) {
             d_ptr->currentSize -= entry->size();

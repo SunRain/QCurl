@@ -59,9 +59,25 @@ void appendI64(QByteArray &bytes, qint64 value)
     return dateTime.isValid() ? dateTime.toMSecsSinceEpoch() : kNullDateTime;
 }
 
-[[nodiscard]] QByteArray serializeMetadata(const QCNetworkDiskCacheEntry &entry)
+[[nodiscard]] bool writeAll(QIODevice &device, QByteArrayView bytes)
 {
-    if (entry.primaryDigest.size() != kDigestSize || entry.variantDigest.size() != kDigestSize
+    qsizetype written = 0;
+    while (written < bytes.size()) {
+        const qint64 count = device.write(bytes.data() + written, bytes.size() - written);
+        if (count <= 0) {
+            return false;
+        }
+        written += count;
+    }
+    return true;
+}
+
+} // namespace
+
+QByteArray encodeDiskCacheMetadata(const QCNetworkDiskCacheEntry &entry)
+{
+    if (entry.body.size() > qint64(kMaxBodyBytes) || entry.primaryDigest.size() != kDigestSize
+        || entry.variantDigest.size() != kDigestSize
         || entry.varyHeaderNames.size() > kMaxVaryHeaderCount
         || entry.metadata.rawHeaders().size() > kMaxRawHeaderCount) {
         return {};
@@ -102,49 +118,23 @@ void appendI64(QByteArray &bytes, qint64 value)
     return quint64(payload.size()) <= kMaxMetadataBytes ? payload : QByteArray();
 }
 
-[[nodiscard]] bool writeAll(QIODevice &device, QByteArrayView bytes)
+bool writeDiskCacheEntry(const QString &filePath, const QByteArray &metadata, const QByteArray &body)
 {
-    qsizetype written = 0;
-    while (written < bytes.size()) {
-        const qint64 count = device.write(bytes.data() + written, bytes.size() - written);
-        if (count <= 0) {
-            return false;
-        }
-        written += count;
-    }
-    return true;
-}
-
-} // namespace
-
-bool writeDiskCacheEntry(const QString &filePath, const QCNetworkDiskCacheEntry &entry)
-{
-    if (entry.body.size() > qint64(kMaxBodyBytes)) {
-        return false;
-    }
 #if defined(QCURL_ENABLE_TEST_HOOKS)
     if (qEnvironmentVariableIsSet("QCURL_TEST_DISK_CACHE_COMMIT_FAILURE")) {
         return false;
     }
 #endif
 
-    const QByteArray metadata = serializeMetadata(entry);
-    if (metadata.isEmpty()) {
-        return false;
-    }
-
     QByteArray bodyLengthBytes;
-    appendU64(bodyLengthBytes, quint64(entry.body.size()));
+    appendU64(bodyLengthBytes, quint64(body.size()));
     const quint64 payloadLength = quint64(metadata.size() + bodyLengthBytes.size())
-                                  + quint64(entry.body.size());
-    if (payloadLength > kMaxPayloadBytes) {
-        return false;
-    }
+                                  + quint64(body.size());
 
     QCryptographicHash hash(QCryptographicHash::Sha256);
     hash.addData(QByteArrayView(metadata));
     hash.addData(QByteArrayView(bodyLengthBytes));
-    hash.addData(QByteArrayView(entry.body));
+    hash.addData(QByteArrayView(body));
 
     QByteArray header;
     header.reserve(kEnvelopeHeaderSize);
@@ -161,7 +151,7 @@ bool writeDiskCacheEntry(const QString &filePath, const QCNetworkDiskCacheEntry 
     QSaveFile file(filePath);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || !writeAll(file, header) || !writeAll(file, metadata)
-        || !writeAll(file, bodyLengthBytes) || !writeAll(file, entry.body)) {
+        || !writeAll(file, bodyLengthBytes) || !writeAll(file, body)) {
         file.cancelWriting();
         return false;
     }

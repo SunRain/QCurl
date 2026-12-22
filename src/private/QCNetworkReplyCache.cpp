@@ -8,6 +8,30 @@
 #include "private/QCNetworkReplyCache_p.h"
 
 namespace QCurl::Internal {
+namespace {
+
+bool hasCallerConditions(const QCNetworkRequest &request, HttpMethod method)
+{
+    if (method != HttpMethod::Get && method != HttpMethod::Head) {
+        return false;
+    }
+    bool hasIfRange = false;
+    // 缓存键不能表示多值字段；条件是否存在必须检查原始行，显式空值也有效。
+    for (const auto &[name, value] : request.rawHeaders()) {
+        Q_UNUSED(value);
+        const QByteArrayView field(name);
+        if (field.compare("if-none-match", Qt::CaseInsensitive) == 0
+            || field.compare("if-modified-since", Qt::CaseInsensitive) == 0
+            || field.compare("if-match", Qt::CaseInsensitive) == 0
+            || field.compare("if-unmodified-since", Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+        hasIfRange = hasIfRange || field.compare("if-range", Qt::CaseInsensitive) == 0;
+    }
+    return method == HttpMethod::Get && hasIfRange && requestHasEffectiveRange(request);
+}
+
+} // namespace
 
 ReplyCachePreparation QCReplyCache::prepareRequest(const QCNetworkRequest &request,
                                                    HttpMethod method,
@@ -15,15 +39,20 @@ ReplyCachePreparation QCReplyCache::prepareRequest(const QCNetworkRequest &reque
                                                    QCNetworkCache *cache)
 {
     ReplyCachePreparation prepared{request, {}};
-    auto &context            = prepared.cache;
-    context.m_key            = buildCacheRequestKey(request, method, managerUsesCookies);
-    context.m_keyInitialized = true;
+    auto &context                 = prepared.cache;
+    context.m_key                 = buildCacheRequestKey(request, method, managerUsesCookies);
+    context.m_keyInitialized      = true;
+    context.m_hasCallerConditions = hasCallerConditions(request, method);
     if (cache && request.cachePolicy() == QCNetworkCachePolicy::PreferCache
+        && !context.m_hasCallerConditions && !requestForbidsCacheStorage(request)
         && (method == HttpMethod::Get || method == HttpMethod::Head)) {
         context.m_staleEntry = cache->lookup(context.m_key, QCNetworkCacheReadMode::AllowStale);
-        if (context.m_staleEntry.status() == QCNetworkCacheLookupStatus::StaleHit
-            && cacheMetadataHasValidator(context.m_staleEntry.metadata())) {
-            prepared.request = requestWithCacheValidators(request, context.m_staleEntry.metadata());
+        const auto metadata  = context.m_staleEntry.metadata();
+        if (context.m_staleEntry.hit() && cacheMetadataHasValidator(metadata)
+            && (context.m_staleEntry.status() == QCNetworkCacheLookupStatus::StaleHit
+                || requestRequiresCacheRevalidation(request)
+                || cacheResponseRequiresRevalidation(metadata.rawHeaders()))) {
+            prepared.request       = requestWithCacheValidators(request, metadata);
             context.m_revalidation = true;
         }
     }
@@ -40,25 +69,19 @@ QCNetworkCacheRequestKey QCReplyCache::requestKey(const QCNetworkRequest &reques
 ReplyCacheExecutionDecision QCReplyCache::lookupForExecution(const QCNetworkRequest &request,
                                                              bool cacheAvailable)
 {
-    if (!cacheAvailable) {
+    if (!cacheAvailable || m_hasCallerConditions || m_revalidation
+        || requestRequiresCacheRevalidation(request)) {
         return {std::nullopt, request.cachePolicy() == QCNetworkCachePolicy::OnlyCache};
     }
-    const bool requiresRevalidation = requestRequiresCacheRevalidation(request);
     switch (request.cachePolicy()) {
         case QCNetworkCachePolicy::OnlyNetwork:
             return {};
         case QCNetworkCachePolicy::OnlyCache:
-            return {requiresRevalidation ? std::nullopt
-                                         : std::optional(QCNetworkCacheReadMode::AllowStale),
-                    true};
+            return {QCNetworkCacheReadMode::AllowStale, true};
         case QCNetworkCachePolicy::PreferCache:
-            return {requiresRevalidation ? std::nullopt
-                                         : std::optional(QCNetworkCacheReadMode::FreshOnly),
-                    false};
+            return {QCNetworkCacheReadMode::FreshOnly, false};
         case QCNetworkCachePolicy::AlwaysCache:
-            return {requiresRevalidation ? std::nullopt
-                                         : std::optional(QCNetworkCacheReadMode::AllowStale),
-                    false};
+            return {QCNetworkCacheReadMode::AllowStale, false};
         case QCNetworkCachePolicy::PreferNetwork:
             m_fallback = true;
             return {};

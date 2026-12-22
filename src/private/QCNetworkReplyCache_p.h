@@ -79,6 +79,8 @@ public:
                                                               QCNetworkCache *cache);
     [[nodiscard]] ReplyCacheExecutionDecision lookupForExecution(const QCNetworkRequest &request,
                                                                  bool cacheAvailable);
+    /// 已发出自动条件时，合并 304 所需的计时不依赖后端是否仍挂接。
+    [[nodiscard]] bool isRevalidating() const { return m_revalidation; }
     [[nodiscard]] std::optional<ReplyCacheReplay> lookup(const QCNetworkRequest &request,
                                                          HttpMethod method,
                                                          bool managerUsesCookies,
@@ -115,9 +117,10 @@ private:
     QCNetworkCacheRequestKey m_key;
     QCNetworkCacheLookupResult m_staleEntry;
     std::optional<QCNetworkCacheMetadata> m_revalidatedMetadata;
-    bool m_keyInitialized = false;
-    bool m_revalidation   = false;
-    bool m_fallback       = false;
+    bool m_keyInitialized      = false;
+    bool m_hasCallerConditions = false;
+    bool m_revalidation        = false;
+    bool m_fallback            = false;
 };
 
 /** @brief 工厂的有效请求和单个请求级缓存上下文。 */

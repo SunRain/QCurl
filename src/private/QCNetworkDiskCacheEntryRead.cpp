@@ -1,3 +1,4 @@
+#include "private/QCNetworkCacheKey_p.h"
 #include "private/QCNetworkDiskCacheEntry_p.h"
 
 #include <QCryptographicHash>
@@ -184,6 +185,14 @@ struct ParsedHeaders
         || quint64(*declaredSize) != *bodyLength) {
         return std::nullopt;
     }
+    entry.metadata.setRawHeaders(parsedHeaders->rawHeaders);
+    entry.metadata.setVaryHeaderNames(entry.varyHeaderNames);
+    // 旧 v5 只记下显式维度时，不能用当前请求猜测写入时缺失的字段值。
+    if (checksum
+        && (!validVaryHeaderNames(entry.varyHeaderNames)
+            || effectiveVaryHeaderNames(entry.metadata) != entry.varyHeaderNames)) {
+        return std::nullopt;
+    }
     if (checksum) {
         const auto body = reader.readBody(*bodyLength);
         if (!body.has_value() || reader.remaining() != 0) {
@@ -193,7 +202,6 @@ struct ParsedHeaders
     }
 
     entry.metadata.setUrl(QUrl::fromEncoded(parsedHeaders->encodedUrl));
-    entry.metadata.setRawHeaders(parsedHeaders->rawHeaders);
     entry.metadata.setExpirationDate(deserializeDateTime(*expirationDate));
     entry.metadata.setLastModified(deserializeDateTime(*lastModified));
     entry.metadata.setCreationDate(deserializeDateTime(*creationDate));
@@ -202,7 +210,6 @@ struct ParsedHeaders
     entry.metadata.setCorrectedInitialAgeSeconds(*correctedAge);
     entry.metadata.setSize(*declaredSize);
     entry.metadata.setStatusCode(qint32(*statusCode));
-    entry.metadata.setVaryHeaderNames(entry.varyHeaderNames);
     return entry;
 }
 

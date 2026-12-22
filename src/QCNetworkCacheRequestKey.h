@@ -18,6 +18,10 @@ namespace QCurl {
 
 class QCNetworkCacheRequestKeyData;
 
+namespace Internal {
+class CacheVariantRemoval;
+}
+
 /**
  * @brief 描述缓存查询所需的请求身份与 Vary 上下文。
  *
@@ -70,6 +74,7 @@ public:
     void setAuthenticationContext(bool authenticated);
 
 private:
+    friend class Internal::CacheVariantRemoval;
     QSharedDataPointer<QCNetworkCacheRequestKeyData> d;
 };
 

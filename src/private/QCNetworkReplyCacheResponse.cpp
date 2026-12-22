@@ -21,6 +21,25 @@ bool cacheReplayHeaderIsForbidden(const QByteArray &name)
            || trimmed.compare(httpheaders::kProxyAuthorization, Qt::CaseInsensitive) == 0;
 }
 
+bool conflictsWithValidator(const QCNetworkCacheMetadata &cached,
+                            const QList<RawHeaderPair> &validationHeaders)
+{
+    const auto headers = cached.headers();
+    const auto etag    = headers.value("etag");
+    // 304 可省略验证器，但不能用另一实体的标签刷新旧正文。
+    for (const auto &[name, value] : validationHeaders) {
+        if (!etag.isEmpty() && name.compare("etag", Qt::CaseInsensitive) == 0
+            && value.trimmed() != etag) {
+            return true;
+        }
+        if (etag.isEmpty() && name.compare("last-modified", Qt::CaseInsensitive) == 0
+            && value.trimmed() != headers.value("last-modified")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QByteArray cacheResponseHeaderBlock(const QCNetworkCacheMetadata &metadata, QByteArrayView reason)
 {
     QByteArray block = QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(metadata.statusCode())
@@ -61,6 +80,9 @@ std::optional<ReplyCacheReplay> QCReplyCache::lookup(const QCNetworkRequest &req
         return std::nullopt;
     }
     const auto metadata = cached.metadata();
+    if (cacheResponseRequiresRevalidation(metadata.rawHeaders())) {
+        return std::nullopt;
+    }
     return ReplyCacheReplay{metadata.statusCode(),
                             cacheResponseHeaderBlock(metadata, "Cached"),
                             method == HttpMethod::Head ? QByteArray() : cached.body()};
@@ -72,7 +94,8 @@ std::optional<ReplyCacheReplay> QCReplyCache::revalidate(
     const QList<RawHeaderPair> &validationHeaders,
     const std::optional<ReplyResponseTiming> &timing)
 {
-    if (!m_revalidation || status != 304 || !m_staleEntry.hit()) {
+    if (!m_revalidation || status != 304 || !m_staleEntry.hit()
+        || conflictsWithValidator(m_staleEntry.metadata(), validationHeaders)) {
         return std::nullopt;
     }
     if (!timing) {

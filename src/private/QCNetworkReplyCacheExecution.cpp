@@ -50,7 +50,7 @@ void Internal::QCNetworkReplyExecution::prepareCacheCollection(QCNetworkReply *r
                                    || d->httpMethod == HttpMethod::Head)
                                && d->request.cachePolicy() != QCNetworkCachePolicy::OnlyNetwork
                                && !requestForbidsCacheStorage(d->request);
-    d->transferState->response.collectExchangeTiming(collectTiming);
+    d->transferState->response.collectExchangeTiming(collectTiming || d->cache.isRevalidating());
 }
 
 bool Internal::QCNetworkReplyExecution::completeFromCache(QCNetworkReply *reply,

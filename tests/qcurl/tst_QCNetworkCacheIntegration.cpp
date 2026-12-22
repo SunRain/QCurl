@@ -60,6 +60,17 @@ QCNetworkCacheRequestKey requestKeyFor(const QUrl &url)
     return QCNetworkCacheRequestKey(HttpMethod::Get, url);
 }
 
+QCNetworkCacheMetadata englishMetadata(const QCNetworkCacheRequestKey &key, bool stale)
+{
+    return Internal::buildCacheMetadata(key,
+                                        200,
+                                        {{"Cache-Control", "max-age=60"},
+                                         {"ETag", "\"one\""},
+                                         {"Last-Modified", "Sun, 06 Nov 1994 08:49:37 GMT"},
+                                         {"Content-Length", "7"},
+                                         {"Age", stale ? "120" : "0"}});
+}
+
 class CacheContractServer final : public QObject
 {
     Q_OBJECT
@@ -105,6 +116,13 @@ public:
     }
 
     int requestCount() const { return m_requests.size(); }
+
+    int lastResponseStatus() const { return m_lastResponseStatus; }
+
+    QByteArray lastIfNoneMatch() const
+    {
+        return m_requests.constLast().headers.value("if-none-match");
+    }
 
     QList<QByteArray> lastCookieLines() const
     {
@@ -369,7 +387,7 @@ private:
             response += QByteArrayLiteral("Content-Encoding: gzip\r\n");
         }
         if (route == QByteArrayLiteral("/raw-headers")) {
-            response += QByteArrayLiteral("X-Dupe: first\r\nx-dupe: second\r\n");
+            response += QByteArrayLiteral("X-Test: visible\r\nX-Dupe: first\r\nx-dupe: second\r\n");
         }
         if (route == QByteArrayLiteral("/revalidate-raw")) {
             if (notModified) {
@@ -387,6 +405,7 @@ private:
         }
         response += QByteArrayLiteral("Content-Length: ") + QByteArray::number(body.size())
                     + QByteArrayLiteral("\r\nConnection: close\r\n\r\n") + responseBody;
+        m_lastResponseStatus = status;
         socket->write(response);
         socket->disconnectFromHost();
     }
@@ -394,6 +413,7 @@ private:
     QTcpServer m_server;
     QHash<QTcpSocket *, QByteArray> m_buffers;
     QList<Request> m_requests;
+    int m_lastResponseStatus   = 0;
     bool m_headChanged         = false;
     bool m_headMismatchNoStore = false;
 };
@@ -521,16 +541,25 @@ private Q_SLOTS:
     void testCacheHitUpdatesObservableAgeHeader();            // 命中更新可观测 Age
     void testPreferNetworkFallsBackBeforeResponseIsVisible(); // 前置网络失败回退缓存
     void testPreferNetworkDoesNotFallbackAfterPartialBody();  // partial body 后禁止混入缓存
-    void testNoCacheResponseIsRevalidated();                  // no-cache 条件重验证
-    void testRequestNoCacheBypassesFreshHit();                // 请求 no-cache 强制访问网络
-    void testRequestNoStorePreventsResponseStorage();         // 请求 no-store 禁止写入
-    void testStreamingReadDoesNotTruncateCachedBody();        // 应用 drain 与缓存 body 解耦
-    void testCachedResponsePreservesOrderedRawHeaders();      // raw header 重复项与顺序
-    void testSensitiveResponseIsNotStored();                  // 敏感响应整体不可存储
-    void testEarlierNoStoreLinePreventsStorage();             // 多行 Cache-Control 全量生效
-    void testDuplicateDateAgePreventsStorage();               // 冲突单值字段拒绝存储
-    void testVaryUsesConfiguredReferer();                     // Vary 使用实际 CURLOPT_REFERER
-    void testVaryUsesConfiguredAcceptEncoding();              // Vary 使用 CURLOPT_ACCEPT_ENCODING
+    void expirationUsesCurrentAge_data();
+    void expirationUsesCurrentAge();
+    void rangeVariants_data();
+    void rangeVariants();
+    void completeResponseForRange();
+    void refreshedVariants_data();
+    void refreshedVariants();
+    void testNoCacheResponseIsRevalidated();   // no-cache 条件重验证
+    void testRequestNoCacheBypassesFreshHit(); // 请求 no-cache 强制访问网络
+    void repeatedRequestFields_data();
+    void repeatedRequestFields();
+    void testRequestNoStorePreventsResponseStorage();    // 请求 no-store 禁止写入
+    void testStreamingReadDoesNotTruncateCachedBody();   // 应用 drain 与缓存 body 解耦
+    void testCachedResponsePreservesOrderedRawHeaders(); // raw header 重复项与顺序
+    void testSensitiveResponseIsNotStored();             // 敏感响应整体不可存储
+    void testEarlierNoStoreLinePreventsStorage();        // 多行 Cache-Control 全量生效
+    void testDuplicateDateAgePreventsStorage();          // 冲突单值字段拒绝存储
+    void testVaryUsesConfiguredReferer();                // Vary 使用实际 CURLOPT_REFERER
+    void testVaryUsesConfiguredAcceptEncoding();         // Vary 使用 CURLOPT_ACCEPT_ENCODING
     void testEmptyRawHeaderOverridesConfiguredVary_data();
     void testEmptyRawHeaderOverridesConfiguredVary();
     void testUnknownAutoAcceptEncodingVaryIsNotStored();      // 无法重现的 Vary 维度 fail closed
@@ -560,6 +589,7 @@ private:
 
     bool waitForFinished(QCNetworkReply *reply, int timeout = 5000);
     bool isHttpbinAvailable();
+    void verifyRangeReads(const HttpScriptServer &server, bool ranged);
     void verifyCacheHitSignalContract(QCNetworkCachePolicy policy,
                                       const QUrl &url,
                                       const QByteArray &cachedData,
@@ -599,6 +629,9 @@ void TestQCNetworkCacheIntegration::cleanup()
 
 bool TestQCNetworkCacheIntegration::waitForFinished(QCNetworkReply *reply, int timeout)
 {
+    if (reply->isFinished()) {
+        return true;
+    }
     QEventLoop loop;
     QTimer timer;
     timer.setSingleShot(true);
@@ -1716,6 +1749,8 @@ void TestQCNetworkCacheIntegration::testNoCacheResponseIsRevalidated()
     secondReply->deleteLater();
 
     QCOMPARE(server.requestCount(), 2);
+    QCOMPARE(server.lastIfNoneMatch(), QByteArray("\"nocache-v1\""));
+    QCOMPARE(server.lastResponseStatus(), 304);
 }
 
 void TestQCNetworkCacheIntegration::testRequestNoCacheBypassesFreshHit()
@@ -1734,12 +1769,75 @@ void TestQCNetworkCacheIntegration::testRequestNoCacheBypassesFreshHit()
 
     QCNetworkRequest revalidate(initial.url());
     revalidate.setCachePolicy(QCNetworkCachePolicy::PreferCache);
-    revalidate.setRawHeader(QByteArrayLiteral("Cache-Control"), QByteArrayLiteral("no-cache"));
+    revalidate.appendRawHeader("Cache-Control", "no-cache")
+        .appendRawHeader("cache-control", "max-age=60");
     auto *revalidateReply = m_manager->get(revalidate);
     QVERIFY(waitForFinished(revalidateReply));
     QCOMPARE(revalidateReply->error(), NetworkError::NoError);
     QCOMPARE(server.requestCount(), 2);
     revalidateReply->deleteLater();
+}
+
+void TestQCNetworkCacheIntegration::repeatedRequestFields_data()
+{
+    QTest::addColumn<QList<RawHeaderPair>>("fields");
+    QTest::addColumn<QByteArray>("vary");
+    QTest::addColumn<bool>("stored");
+    QTest::newRow("no-store") << QList<RawHeaderPair>{{"Cache-Control", "no-store"},
+                                                      {"cache-control", "max-age=60"}}
+                              << QByteArray() << false;
+    QTest::newRow("authorization")
+        << QList<RawHeaderPair>{{"Authorization", "synthetic"}, {"authorization", {}}}
+        << QByteArray() << false;
+    QTest::newRow("vary-duplicate")
+        << QList<RawHeaderPair>{{"X-Edition", "one"}, {"x-edition", "two"}}
+        << QByteArray("X-Edition") << false;
+    QTest::newRow("vary-single") << QList<RawHeaderPair>{{"X-Edition", "two"}}
+                                 << QByteArray("X-Edition") << true;
+    QTest::newRow("duplicate-unrelated-to-vary")
+        << QList<RawHeaderPair>{{"X-Edition", "one"}, {"x-edition", "two"}} << QByteArray() << true;
+}
+
+void TestQCNetworkCacheIntegration::repeatedRequestFields()
+{
+    QFETCH(QList<RawHeaderPair>, fields);
+    QFETCH(QByteArray, vary);
+    QFETCH(bool, stored);
+    const auto headers = QByteArray("Cache-Control: max-age=60\r\n")
+                         + (vary.isEmpty() ? QByteArray() : "Vary: " + vary + "\r\n");
+    HttpScriptServer server({HttpScriptServer::response(200, "network", headers)});
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(server.url());
+    for (const auto &[name, value] : fields) {
+        request.appendRawHeader(name, value);
+    }
+    auto *network = m_manager->get(request);
+    QVERIFY(waitForFinished(network));
+    QCOMPARE(network->error(), NetworkError::NoError);
+    // 多值维度既不能入库，也不能误命中已经存在的单值变体。
+    QCNetworkRequest single(server.url());
+    if (!vary.isEmpty()) {
+        single.setRawHeader(vary, "two");
+    }
+    single.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    auto *cached = m_manager->get(single);
+    QVERIFY(waitForFinished(cached));
+    QCOMPARE(cached->error(), stored ? NetworkError::NoError : NetworkError::InvalidRequest);
+    if (!vary.isEmpty()) {
+        const auto key = requestKeyFor(single);
+        m_cache->insert(key,
+                        "single",
+                        Internal::buildCacheMetadata(key,
+                                                     200,
+                                                     {{"Cache-Control", "max-age=60"},
+                                                      {"Vary", vary}}));
+        request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+        auto *duplicate = m_manager->get(request);
+        QVERIFY(waitForFinished(duplicate));
+        QCOMPARE(duplicate->error(), stored ? NetworkError::NoError : NetworkError::InvalidRequest);
+    }
+    QCOMPARE(server.requests().size(), 1);
 }
 
 void TestQCNetworkCacheIntegration::testRequestNoStorePreventsResponseStorage()
@@ -2195,7 +2293,7 @@ void TestQCNetworkCacheIntegration::testCacheExpiration()
 
 void TestQCNetworkCacheIntegration::testNoCacheHeader()
 {
-    // no-cache 响应头不应被写入缓存。
+    // no-cache 可以存储，但不能直接作为新鲜条目使用。
     m_manager->setCache(m_cache);
 
     QUrl url(m_httpbinBaseUrl + "/response-headers?Cache-Control=no-cache");
@@ -2321,6 +2419,267 @@ void TestQCNetworkCacheIntegration::testHeadUsesFinalResponseFields()
     if (retained) {
         QCOMPARE(result.body(), QByteArray("abc"));
         QCOMPARE(result.metadata().headers().value("x-head"), QByteArray("final"));
+    }
+}
+
+void TestQCNetworkCacheIntegration::expirationUsesCurrentAge_data()
+{
+    QTest::addColumn<QByteArray>("age");
+    QTest::addColumn<int>("dateAge");
+    QTest::addColumn<int>("remaining");
+    QTest::newRow("expired") << QByteArray("120") << 0 << 0;
+    QTest::newRow("old-date") << QByteArray("10") << 120 << 0;
+    QTest::newRow("remaining") << QByteArray("17") << 10 << 43;
+    QTest::newRow("saturated") << QByteArray::number(std::numeric_limits<qint64>::max()) << 0 << 0;
+    QTest::newRow("overflow") << QByteArray("9223372036854775808") << 0 << 0;
+}
+
+void TestQCNetworkCacheIntegration::expirationUsesCurrentAge()
+{
+    QFETCH(QByteArray, age);
+    QFETCH(int, dateAge);
+    QFETCH(int, remaining);
+    const auto now = QDateTime::currentDateTimeUtc();
+    const QList<RawHeaderPair> headers{{"Age", age},
+                                       {"Date",
+                                        now.addSecs(-dateAge).toString(Qt::RFC2822Date).toLatin1()},
+                                       {"Cache-Control", "max-age=60"}};
+    const auto parsed = QCNetworkCache::parseExpirationDate(headers);
+    const auto meta   = Internal::buildCacheMetadata(requestKeyFor(QUrl("http://localhost/age")),
+                                                     200,
+                                                     headers,
+                                                     0,
+                                                     now);
+    QCOMPARE(meta.expirationDate(), now.addSecs(remaining));
+    QVERIFY(parsed >= meta.expirationDate());
+    QVERIFY(parsed <= QDateTime::currentDateTimeUtc().addSecs(remaining));
+}
+
+void TestQCNetworkCacheIntegration::rangeVariants_data()
+{
+    QTest::addColumn<QByteArray>("source");
+    QTest::addColumn<bool>("disk");
+    for (const auto *source : {"plain", "typed", "raw", "both", "suppressed"}) {
+        QTest::addRow("memory-%s", source) << QByteArray(source) << false;
+        QTest::addRow("disk-%s", source) << QByteArray(source) << true;
+    }
+}
+
+void TestQCNetworkCacheIntegration::verifyRangeReads(const HttpScriptServer &server, bool ranged)
+{
+    QCNetworkRequest plain(server.url());
+    plain.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    auto typed = plain;
+    typed.setRange(1, 2);
+    auto raw = plain;
+    raw.setRawHeader("Range", "bytes=1-2");
+    for (const auto &read : {plain, typed, raw}) {
+        auto *reply = m_manager->get(read);
+        QVERIFY(waitForFinished(reply));
+        const bool hit = (read == plain) != ranged;
+        QCOMPARE(reply->error(), hit ? NetworkError::NoError : NetworkError::InvalidRequest);
+        QCOMPARE(reply->readAll().value(), hit ? QByteArray("abcdef") : QByteArray());
+    }
+    QCOMPARE(server.requests().size(), 1);
+}
+
+void TestQCNetworkCacheIntegration::rangeVariants()
+{
+    QFETCH(QByteArray, source);
+    QFETCH(bool, disk);
+    HttpScriptServer server({HttpScriptServer::response(200, "abcdef", "Vary: Range\r\n")});
+    QVERIFY(server.start());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QCNetworkRequest request(server.url());
+    if (source == "typed" || source == "suppressed") {
+        request.setRange(1, 2);
+    } else if (source == "both") {
+        request.setRange(3, 4);
+    }
+    if (source == "raw" || source == "both") {
+        request.setRawHeader("rAnGe", "bytes=1-2");
+    } else if (source == "suppressed") {
+        request.setRawHeader("Range", {});
+    }
+    const bool ranged = source != "plain" && source != "suppressed";
+    {
+        QCNetworkDiskCache cache;
+        cache.setCacheDirectory(dir.path());
+        m_manager->setCache(disk ? static_cast<QCNetworkCache *>(&cache) : m_cache);
+        auto *reply = m_manager->get(request);
+        QVERIFY(waitForFinished(reply));
+        QCOMPARE(reply->httpStatusCode(), 200);
+        QCOMPARE(server.requests().size(), 1);
+        const auto wire = server.requests().first().toLower();
+        QCOMPARE(wire.count("\r\nrange:"), ranged ? 1 : 0);
+        QCOMPARE(wire.contains("\r\nrange: bytes=1-2\r\n"), ranged);
+        verifyRangeReads(server, ranged);
+    }
+    if (disk) {
+        QCNetworkDiskCache reopened;
+        reopened.setCacheDirectory(dir.path());
+        m_manager->setCache(&reopened);
+        verifyRangeReads(server, ranged);
+    }
+}
+
+void TestQCNetworkCacheIntegration::completeResponseForRange()
+{
+    HttpScriptServer server(
+        {HttpScriptServer::response(206, "bc", "Content-Range: bytes 1-2/6\r\n")});
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(server.url());
+    m_cache->insert(requestKeyFor(request), "abcdef", QCNetworkCacheMetadata());
+    request.setRange(1, 2);
+    request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
+    auto *cached = m_manager->get(request);
+    QVERIFY(waitForFinished(cached));
+    QCOMPARE(cached->httpStatusCode(), 200);
+    QCOMPARE(cached->readAll().value(), QByteArray("abcdef"));
+    QCOMPARE(server.requests().size(), 0);
+    request.setCachePolicy(QCNetworkCachePolicy::OnlyNetwork);
+    auto *network = m_manager->get(request);
+    QVERIFY(waitForFinished(network));
+    QCOMPARE(network->httpStatusCode(), 206);
+    QCOMPARE(network->readAll().value(), QByteArray("bc"));
+    QCOMPARE(server.requests().size(), 1);
+    QVERIFY(server.requests().first().contains("Range: bytes=1-2\r\n"));
+}
+
+void TestQCNetworkCacheIntegration::refreshedVariants_data()
+{
+    QTest::addColumn<bool>("head");
+    QTest::addColumn<bool>("disk");
+    QTest::addColumn<QByteArray>("mode");
+    for (const bool head : {false, true}) {
+        for (const bool disk : {false, true}) {
+            for (const auto *mode : {"explicit",
+                                     "raw",
+                                     "tighten",
+                                     "sibling",
+                                     "sibling-absent",
+                                     "sibling-unavailable",
+                                     "sibling-subset",
+                                     "unknown"}) {
+                QTest::addRow("%s-%s-%s", head ? "head" : "get", disk ? "disk" : "memory", mode)
+                    << head << disk << QByteArray(mode);
+            }
+        }
+    }
+}
+
+namespace {
+
+void verifyRefreshedEntry(QCNetworkCache &cache,
+                          QCNetworkCacheRequestKey key,
+                          const QByteArray &mode)
+{
+    const bool unknown = mode == "unknown";
+    const bool sibling = mode.startsWith("sibling");
+    const auto entry   = cache.lookup(key, QCNetworkCacheReadMode::AllowStale);
+    QCOMPARE(entry.hit(), !unknown);
+    if (!unknown) {
+        QCOMPARE(entry.body(), QByteArray("English"));
+        const auto meta = entry.metadata();
+        QList<QByteArray> expectedNames{"accept-language"};
+        if (mode == "sibling-subset") {
+            expectedNames.append("x-edition");
+        }
+        QCOMPARE(meta.varyHeaderNames(), expectedNames);
+        QVERIFY(meta.isValid());
+        const int expectedAge = mode == "raw" ? 17 : 0;
+        QVERIFY(meta.correctedInitialAgeSeconds() >= expectedAge);
+        QVERIFY(meta.correctedInitialAgeSeconds() < expectedAge + 2);
+        QCOMPARE(meta.headers().contains("age"), mode == "raw");
+    }
+    QCOMPARE(cache.cacheSize(), unknown ? 0 : (sibling ? 11 : 7));
+    key.setRequestHeader("Accept-Language", "fr");
+    if (sibling) {
+        QCOMPARE(cache.lookup(key, QCNetworkCacheReadMode::AllowStale).body(), QByteArray("keep"));
+    }
+    if (mode == "sibling-subset") {
+        return; // 旧的通用项不属于本次按版本更新的条目，仍适用于其他请求。
+    }
+    key.setRequestHeader("X-Edition", "other");
+    key.setRequestHeader("Referer", "https://example.test/");
+    QVERIFY(!cache.lookup(key, QCNetworkCacheReadMode::AllowStale).hit());
+}
+
+void seedVariant(QCNetworkCache &cache, const QCNetworkCacheRequestKey &key, const QByteArray &mode)
+{
+    auto meta = englishMetadata(key, true);
+    if (mode == "explicit" || mode == "raw") {
+        meta.setVaryHeaderNames({"Accept-Language"});
+    }
+    if (mode == "raw") {
+        meta.setHeader("Vary", "Accept-Language");
+    } else if (mode.startsWith("sibling")) {
+        // 独立变体可按已发送或未发送的字段匹配；自动 Referer 的实际值则不可确定。
+        auto sibling = meta;
+        if (mode == "sibling-subset") {
+            meta.setVaryHeaderNames({"X-Edition"});
+        } else {
+            sibling.setVaryHeaderNames({mode == "sibling-unavailable" ? "Referer" : "X-Edition"});
+        }
+        sibling.setHeader("Content-Length", "4");
+        sibling.setHeader("ETag", "\"other\"");
+        sibling.setHeader("Date", "Sun, 06 Nov 1994 08:49:37 GMT");
+        cache.insert(key, "keep", sibling);
+    }
+    cache.insert(key, "English", meta);
+}
+
+} // namespace
+
+void TestQCNetworkCacheIntegration::refreshedVariants()
+{
+    QFETCH(bool, head);
+    QFETCH(bool, disk);
+    QFETCH(QByteArray, mode);
+    QByteArray fields = "Cache-Control: max-age=60\r\nETag: \"one\"\r\n";
+    if (mode == "tighten" || mode.startsWith("sibling")) {
+        fields += "Vary: Accept-Language\r\n";
+    } else if (mode == "unknown") {
+        fields += "Vary: Referer\r\n";
+    } else if (mode == "raw") {
+        fields += "Age: 17\r\n";
+    }
+    auto response = HttpScriptServer::response(head ? 200 : 304, head ? "English" : "", fields);
+    response.body.clear(); // HEAD 只发送对应 GET 的长度。
+    response.stampDate = true;
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    request.setRawHeader("Accept-Language", "en");
+    if (mode != "sibling-absent") {
+        request.setRawHeader("X-Edition", "print");
+    }
+    request.setFollowLocation(true);
+    request.setAutoRefererEnabled(true);
+    const auto key = requestKeyFor(request);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    {
+        QCNetworkDiskCache backend;
+        backend.setCacheDirectory(dir.path());
+        m_manager->setCache(disk ? static_cast<QCNetworkCache *>(&backend) : m_cache);
+        auto &cache = *m_manager->cache();
+        seedVariant(cache, key, mode);
+        auto *reply = head ? m_manager->head(request) : m_manager->get(request);
+        QVERIFY(waitForFinished(reply));
+        QCOMPARE(server.requests().size(), 1);
+        QVERIFY(server.requests().first().toLower().contains("\r\nif-none-match: \"one\"\r\n"));
+        QCOMPARE(reply->httpStatusCode(), 200);
+        QCOMPARE(reply->readAll().value(), head ? QByteArray() : QByteArray("English"));
+        verifyRefreshedEntry(cache, key, mode);
+    }
+    if (disk) {
+        QCNetworkDiskCache reopened;
+        reopened.setCacheDirectory(dir.path());
+        verifyRefreshedEntry(reopened, key, mode);
     }
 }
 

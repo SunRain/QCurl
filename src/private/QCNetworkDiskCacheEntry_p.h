@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Internal versioned disk-cache envelope.
+ * @brief 磁盘缓存条目的版本化封装。
  */
 
 #ifndef QCNETWORKDISKCACHEENTRY_P_H
@@ -30,7 +30,7 @@ inline constexpr qint64 kNullDateTime         = std::numeric_limits<qint64>::min
 inline constexpr qsizetype kDigestSize        = 32;
 } // namespace DiskCacheEnvelope
 
-/// Identify cache-owned entries by their envelope or structured digest filename.
+/// 通过文件名或封装标识区分缓存条目和同目录的其他文件。
 [[nodiscard]] bool isDiskCacheEntryFile(const QString &filePath);
 
 struct QCNetworkDiskCacheEntry
@@ -42,8 +42,13 @@ struct QCNetworkDiskCacheEntry
     QByteArray body;
 };
 
+/// 淘汰前检查正文及元数据配额，无法编码时返回空字节串。
+[[nodiscard]] QByteArray encodeDiskCacheMetadata(const QCNetworkDiskCacheEntry &entry);
+
+/// 将已编码的元数据与同一条目的正文原子写入一个文件。
 [[nodiscard]] bool writeDiskCacheEntry(const QString &filePath,
-                                       const QCNetworkDiskCacheEntry &entry);
+                                       const QByteArray &metadata,
+                                       const QByteArray &body);
 
 [[nodiscard]] std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntry(const QString &filePath);
 
@@ -51,7 +56,7 @@ struct QCNetworkDiskCacheEntry
 [[nodiscard]] std::optional<QCNetworkDiskCacheEntry> readDiskCacheEntryMetadata(
     const QString &filePath);
 
-/// Removes one cache file while honoring deterministic test failure injection.
+/// 删除单个缓存文件，测试构建可模拟删除失败。
 [[nodiscard]] bool removeDiskCacheFile(const QString &filePath);
 
 } // namespace QCurl::Internal

@@ -2,6 +2,7 @@
 
 #include "QCNetworkTypes.h"
 #include "private/QCHttpDate_p.h"
+#include "private/QCNetworkCacheIntegration_p.h"
 #include "private/QCNetworkCachePolicyHelpers_p.h"
 
 #include <QSharedData>
@@ -341,36 +342,7 @@ bool QCNetworkCacheMetadata::isValid() const
 
 QDateTime QCNetworkCache::parseExpirationDate(const QList<RawHeaderPair> &headers)
 {
-    const QDateTime now = QDateTime::currentDateTimeUtc();
-    const ResponseHeaderIndex index(headers);
-    const QStringList directives = Internal::responseCacheControlDirectives(index);
-    if (containsDirective(directives, QLatin1StringView("no-cache"))) {
-        return now;
-    }
-    std::optional<qint64> maxAge;
-    if (!Internal::parseMaxAge(directives, maxAge)) {
-        return now;
-    }
-    if (maxAge.has_value()) {
-        return Internal::saturatedDateAddSecs(now, *maxAge);
-    }
-
-    const auto expiresValues = index.values(QByteArrayView("expires"));
-    if (expiresValues.size() == 1) {
-        const QDateTime expiresDate = Internal::parseHttpDate(expiresValues.constFirst());
-        if (expiresDate.isValid()) {
-            return expiresDate.toUTC();
-        }
-    } else if (!expiresValues.isEmpty()) {
-        return now;
-    }
-
-    if (index.joined("pragma").toLower().contains("no-cache")) {
-        return now;
-    }
-
-    // 未提供显式新鲜度时保守地立即进入 stale 状态，等待 validator 重验证。
-    return now;
+    return Internal::cacheExpirationAtReceipt(headers);
 }
 
 bool QCNetworkCache::isCacheable(const QList<RawHeaderPair> &headers)

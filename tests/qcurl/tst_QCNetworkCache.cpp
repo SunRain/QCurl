@@ -24,6 +24,7 @@
 #include "private/QCNetworkCacheKey_p.h"
 
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QLocale>
@@ -34,6 +35,7 @@
 #include <QtTest/QtTest>
 
 #include <algorithm>
+#include <filesystem>
 #include <limits>
 #include <utility>
 
@@ -218,6 +220,40 @@ QByteArray minimalPayload(const QByteArray &primaryDigest,
     return payload;
 }
 
+// 按旧 v5 的字段顺序和摘要编码构造条目，不能用待测写入路径重算索引。
+void writeV5Variant(const QString &dir,
+                    const QCNetworkCacheRequestKey &key,
+                    const QList<QByteArray> &index,
+                    const QList<RawHeaderPair> &headers,
+                    const QByteArray &body,
+                    qint64 created = 0)
+{
+    QByteArray identity;
+    QDataStream names(&identity, QIODevice::WriteOnly);
+    names.setVersion(QDataStream::Qt_6_0);
+    for (const auto &name : index) {
+        names << name << key.requestHeader(name);
+    }
+    const auto primary = Internal::cachePrimaryDigest(key);
+    const auto variant = QCryptographicHash::hash(identity, QCryptographicHash::Sha256);
+    QByteArray payload = primary + variant;
+    QDataStream fields(&payload, QIODevice::Append);
+    fields.setVersion(QDataStream::Qt_6_0);
+    constexpr auto kNullTime = std::numeric_limits<qint64>::min();
+    fields << index << key.normalizedUrl().toEncoded() << headers << kNullTime << kNullTime
+           << created << kNullTime << kNullTime << qint64(0) << qint64(body.size()) << qint32(200)
+           << quint64(body.size());
+    QCOMPARE(fields.status(), QDataStream::Ok);
+    const auto bytes = envelopeFor(payload + body);
+    const auto id    = QString::fromLatin1(primary.toHex() + '-' + variant.toHex());
+    QFile file(QDir(dir).filePath(id + QStringLiteral(".qce")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), bytes.size());
+    QVERIFY(file.flush());
+    QVERIFY(file.setFileTime(QDateTime::fromMSecsSinceEpoch(created + 100000),
+                             QFileDevice::FileModificationTime));
+}
+
 class LookupOnlyCache final : public QCNetworkCache
 {
 public:
@@ -273,6 +309,10 @@ private Q_SLOTS:
     void testMetadataHeaderReplacement();
     void testDuplicateMaxAgeParsing_data();
     void testDuplicateMaxAgeParsing();
+    void testManualVaryDimensions_data();
+    void testManualVaryDimensions();
+    void testRejectsInvalidVaryDimensions_data();
+    void testRejectsInvalidVaryDimensions();
 
     // ========== 内存缓存测试 ==========
     void testMemoryCacheInsertAndRetrieve();
@@ -300,6 +340,12 @@ private Q_SLOTS:
     void testDiskCacheRemove();
     void testDiskCacheClear();
     void testDiskCacheClearResult();
+    void testDiskCacheDirectoryUnavailable();
+    void testDiskCacheClearRescanFailure();
+    void testDiskCacheEncodingBeforeEviction_data();
+    void testDiskCacheEncodingBeforeEviction();
+    void testDiskCacheShrinkingReplacement_data();
+    void testDiskCacheShrinkingReplacement();
     void testDiskCacheSizeLimit();
     void testDiskCacheLookupZeroByteEntry();
     void testDiskCacheLookupHonorsReadModeForExpiredEntry();
@@ -307,6 +353,10 @@ private Q_SLOTS:
     void testDiskCacheLookupMissesWhenDataFileMissing();
     void testDiskCacheSeparatesVaryAndAuthenticationPartition();
     void testDiskCachePrefersMostRecentMatchingResponseDate();
+    void testDiskCacheStableDateTie_data();
+    void testDiskCacheStableDateTie();
+    void testDiskCacheOldV5Dimensions_data();
+    void testDiskCacheOldV5Dimensions();
     void testDiskCacheRejectsSensitiveResponseMetadata();
     void testDiskCacheAtomicReplacementPreservesPreviousEntry();
     void testDiskCacheCleansLegacyAndCorruptEntries();
@@ -526,6 +576,104 @@ void TestQCNetworkCache::testRequestCachePartitionKeyUsesValueSemantics()
 // ============================================================================
 // 内存缓存测试
 // ============================================================================
+
+void TestQCNetworkCache::testManualVaryDimensions_data()
+{
+    QTest::addColumn<bool>("raw");
+    QTest::addColumn<bool>("explicitNames");
+    QTest::addColumn<bool>("rawFirst");
+    QTest::newRow("raw-only") << true << false << true;
+    QTest::newRow("explicit-only") << false << true << false;
+    QTest::newRow("raw-first") << true << true << true;
+    QTest::newRow("explicit-first") << true << true << false;
+}
+
+void TestQCNetworkCache::testManualVaryDimensions()
+{
+    QFETCH(bool, raw);
+    QFETCH(bool, explicitNames);
+    QFETCH(bool, rawFirst);
+    const QUrl url(QStringLiteral("https://example.test/vary"));
+    auto meta = metadataFor(url, 60);
+    const QList<RawHeaderPair> headers{{"Vary", " Accept-Language , ACCEPT-LANGUAGE "},
+                                       {"vArY", "X-Optional"}};
+    if (raw && rawFirst) {
+        meta.setRawHeaders(headers);
+    }
+    if (explicitNames) {
+        meta.setVaryHeaderNames({" X-Edition ", "x-edition"});
+    }
+    if (raw && !rawFirst) {
+        meta.setRawHeaders(headers);
+    }
+    QList<QByteArray> expected = raw ? QList<QByteArray>{"accept-language", "x-optional"}
+                                     : QList<QByteArray>{};
+    if (explicitNames) {
+        expected.insert(raw ? 1 : 0, "x-edition");
+    }
+    const auto key   = requestKeyFor(url,
+                                     HttpMethod::Get,
+                                     {{"Accept-Language", "en"}, {"X-Edition", "one"}});
+    const auto check = [&](QCNetworkCache &cache) {
+        const auto hit = cache.lookup(key, QCNetworkCacheReadMode::FreshOnly);
+        QCOMPARE(hit.body(), QByteArray("English"));
+        QCOMPARE(hit.metadata().varyHeaderNames(), expected);
+        QCOMPARE(hit.metadata().rawHeaders(), meta.rawHeaders());
+        if (raw) {
+            auto emptyHeader = key;
+            emptyHeader.setRequestHeader("X-Optional", {});
+            QVERIFY(!cache.lookup(emptyHeader, QCNetworkCacheReadMode::AllowStale).hit());
+        }
+        for (const auto &name : expected) {
+            auto different = key;
+            different.setRequestHeader(name, name == "accept-language" ? "fr" : "two");
+            QVERIFY(!cache.lookup(different, QCNetworkCacheReadMode::AllowStale).hit());
+            different.markRequestHeaderUnavailable(name);
+            QVERIFY(!cache.lookup(different, QCNetworkCacheReadMode::AllowStale).hit());
+        }
+    };
+    QCNetworkMemoryCache memory;
+    QCNetworkDiskCache disk;
+    disk.setCacheDirectory(uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag())));
+    memory.insert(key, "English", meta);
+    disk.insert(key, "English", meta);
+    check(memory);
+    check(disk);
+    QCNetworkDiskCache reopened;
+    reopened.setCacheDirectory(disk.cacheDirectory());
+    check(reopened);
+}
+
+void TestQCNetworkCache::testRejectsInvalidVaryDimensions_data()
+{
+    QTest::addColumn<QByteArray>("raw");
+    QTest::addColumn<QByteArray>("explicitName");
+    QTest::newRow("raw-wildcard") << QByteArray("*") << QByteArray("ok");
+    QTest::newRow("explicit-wildcard") << QByteArray("ok") << QByteArray("*");
+    QTest::newRow("raw-invalid") << QByteArray("ok, bad name") << QByteArray("ok");
+    QTest::newRow("explicit-invalid") << QByteArray("ok") << QByteArray("bad:name");
+    QTest::newRow("raw-unknown") << QByteArray("Range") << QByteArray("ok");
+    QTest::newRow("explicit-unknown") << QByteArray("ok") << QByteArray("Range");
+}
+
+void TestQCNetworkCache::testRejectsInvalidVaryDimensions()
+{
+    QFETCH(QByteArray, raw);
+    QFETCH(QByteArray, explicitName);
+    const QUrl url(QStringLiteral("https://example.test/reject-vary"));
+    auto key = requestKeyFor(url);
+    key.markRequestHeaderUnavailable("range");
+    auto meta = metadataFor(url, 60);
+    meta.setRawHeaders({{"Vary", "ok"}, {"vArY", raw}});
+    meta.setVaryHeaderNames({explicitName});
+    QCNetworkMemoryCache memory;
+    QCNetworkDiskCache disk;
+    disk.setCacheDirectory(uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag())));
+    memory.insert(key, "invalid", meta);
+    disk.insert(key, "invalid", meta);
+    QCOMPARE(memory.cacheSize(), 0);
+    QCOMPARE(disk.cacheSize(), 0);
+}
 
 void TestQCNetworkCache::testMemoryCacheInsertAndRetrieve()
 {
@@ -891,6 +1039,131 @@ void TestQCNetworkCache::testDiskCacheClearResult()
     QCOMPARE(success.remainingBytes(), qint64(0));
 }
 
+void TestQCNetworkCache::testDiskCacheDirectoryUnavailable()
+{
+    using Clear    = QCNetworkCacheClearResult;
+    const auto dir = uniqueCacheDir(m_tempDir, QStringLiteral("disk-unreadable"));
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    cache.setMaxCacheSize(6);
+    const auto first  = requestKeyFor(QUrl("https://example.test/first"));
+    const auto second = requestKeyFor(QUrl("https://example.test/second"));
+    cache.insert(first, "abcdef", {});
+    QCOMPARE(cache.cacheSize(), 6);
+    const auto permissions = QFile::permissions(dir);
+    const auto restore     = qScopeGuard([&] {
+        if (!QFile::setPermissions(dir, permissions)) {
+            qFatal("无法恢复缓存目录权限");
+        }
+    });
+    // 仍能按已知文件名写入，不能把写入失败误当作容量保护。
+    QVERIFY(QFile::setPermissions(dir, QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    std::error_code error;
+    const std::filesystem::directory_iterator entries(QDir(dir).filesystemPath(), error);
+    QVERIFY(error == std::errc::permission_denied);
+    const auto result = cache.clear();
+    QCOMPARE(result.status(), Clear::Status::Failure);
+    QCOMPARE(result.removedCount(), 0);
+    QCOMPARE(result.errorCode(), Clear::ErrorCode::CacheDirectoryUnavailable);
+    QCOMPARE(result.remainingBytes(), -1);
+    QCOMPARE(cache.cacheSize(), -1);
+    cache.insert(second, "ghijkl", {});
+    QVERIFY(QFile::setPermissions(dir, permissions));
+    QCOMPARE(cache.lookup(first, QCNetworkCacheReadMode::FreshOnly).body(), QByteArray("abcdef"));
+    QVERIFY(!cache.lookup(second, QCNetworkCacheReadMode::AllowStale).hit());
+    cache.insert(second, "ghijkl", {});
+    QCNetworkDiskCache reopened;
+    reopened.setCacheDirectory(dir);
+    for (auto *backend : {&cache, &reopened}) {
+        QCOMPARE(backend->cacheSize(), 6);
+        QVERIFY(!backend->lookup(first, QCNetworkCacheReadMode::AllowStale).hit());
+        QCOMPARE(backend->lookup(second, QCNetworkCacheReadMode::FreshOnly).body(),
+                 QByteArray("ghijkl"));
+    }
+}
+
+void TestQCNetworkCache::testDiskCacheClearRescanFailure()
+{
+    using Clear    = QCNetworkCacheClearResult;
+    const auto dir = uniqueCacheDir(m_tempDir, QStringLiteral("disk-rescan"));
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    cache.insert(requestKeyFor(QUrl("https://example.test/one")), "one", {});
+    cache.insert(requestKeyFor(QUrl("https://example.test/two")), "two", {});
+    QCOMPARE(cache.cacheSize(), 6);
+    qputenv("QCURL_TEST_DISK_CACHE_RESCAN_FAILURE", "1");
+    const auto result = cache.clear();
+    qunsetenv("QCURL_TEST_DISK_CACHE_RESCAN_FAILURE");
+    QCOMPARE(result.status(), Clear::Status::PartialFailure);
+    QCOMPARE(result.errorCode(), Clear::ErrorCode::CacheDirectoryUnavailable);
+    QCOMPARE(result.removedCount(), 2);
+    QCOMPARE(result.remainingBytes(), -1);
+    QCOMPARE(cache.cacheSize(), 0);
+    QVERIFY(cache.clear().isSuccess());
+    QVERIFY(QDir().rmdir(dir));
+    const auto missing = cache.clear();
+    QVERIFY(missing.isSuccess());
+    QCOMPARE(missing.remainingBytes(), 0);
+    QCOMPARE(cache.cacheSize(), 0);
+    QCOMPARE(Clear::success(0, -1).remainingBytes(), 0);
+    QCOMPARE(Clear::failure(1, -1, Clear::ErrorCode::EntryRemovalFailed, {}).remainingBytes(), 0);
+}
+
+void TestQCNetworkCache::testDiskCacheEncodingBeforeEviction_data()
+{
+    QTest::addColumn<int>("bodySize");
+    QTest::addColumn<int>("capacity");
+    constexpr int kOversized = 64 * 1024 * 1024 + 1;
+    QTest::newRow("oversized-header") << 3 << 6;
+    QTest::newRow("oversized-body") << kOversized << kOversized;
+    QTest::newRow("oversized-with-room") << kOversized << kOversized + 6;
+}
+
+void TestQCNetworkCache::testDiskCacheEncodingBeforeEviction()
+{
+    QFETCH(int, bodySize);
+    QFETCH(int, capacity);
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag())));
+    cache.setMaxCacheSize(capacity);
+    const auto oldKey = requestKeyFor(QUrl("https://example.test/old"));
+    const auto newKey = requestKeyFor(QUrl("https://example.test/new"));
+    cache.insert(oldKey, "abcdef", {});
+    QCNetworkCacheMetadata meta;
+    if (bodySize == 3) {
+        meta.setHeader("X-Large", QByteArray(65537, 'v'));
+    }
+    cache.insert(newKey, QByteArray(bodySize, 'x'), meta);
+    QVERIFY(!cache.lookup(newKey, QCNetworkCacheReadMode::AllowStale).hit());
+    QCOMPARE(cache.lookup(oldKey, QCNetworkCacheReadMode::FreshOnly).body(), QByteArray("abcdef"));
+    QCOMPARE(cache.cacheSize(), 6);
+}
+
+void TestQCNetworkCache::testDiskCacheShrinkingReplacement_data()
+{
+    QTest::addColumn<qint64>("capacity");
+    QTest::newRow("max") << std::numeric_limits<qint64>::max();
+    QTest::newRow("max-minus-one") << std::numeric_limits<qint64>::max() - 1;
+}
+
+void TestQCNetworkCache::testDiskCacheShrinkingReplacement()
+{
+    QFETCH(qint64, capacity);
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag())));
+    cache.setMaxCacheSize(capacity);
+    const auto key   = requestKeyFor(QUrl("https://example.test/replace"));
+    const auto other = requestKeyFor(QUrl("https://example.test/keep"));
+    cache.insert(key, "ab", {});
+    cache.insert(other, "keep", {});
+    cache.insert(key, "a", {});
+    QCOMPARE(cache.lookup(key, QCNetworkCacheReadMode::FreshOnly).body(), QByteArray("a"));
+    QCOMPARE(cache.lookup(other, QCNetworkCacheReadMode::FreshOnly).body(), QByteArray("keep"));
+    QCOMPARE(cache.cacheSize(), 5);
+    cache.setMaxCacheSize(0);
+    QCOMPARE(cache.cacheSize(), 0);
+}
+
 void TestQCNetworkCache::testDiskCacheSizeLimit()
 {
     QCNetworkDiskCache cache;
@@ -1058,6 +1331,82 @@ void TestQCNetworkCache::testDiskCachePrefersMostRecentMatchingResponseDate()
 
     QCOMPARE(cache.lookup(englishKey, QCNetworkCacheReadMode::FreshOnly).body(),
              QByteArrayLiteral("english"));
+}
+
+void TestQCNetworkCache::testDiskCacheStableDateTie_data()
+{
+    QTest::addColumn<bool>("sameCreationTime");
+    QTest::newRow("newer-language") << false;
+    QTest::newRow("identical-creation") << true;
+}
+
+void TestQCNetworkCache::testDiskCacheStableDateTie()
+{
+    QFETCH(bool, sameCreationTime);
+    const auto dir = uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag()));
+    const auto en  = requestKeyFor(QUrl("https://example.test/tie"),
+                                   HttpMethod::Get,
+                                   {{"Accept-Language", "en"}});
+    auto fr        = en;
+    fr.setRequestHeader("Accept-Language", "fr");
+    const QList<RawHeaderPair> headers{{"Date", "Sun, 06 Nov 1994 08:49:37 GMT"}};
+    writeV5Variant(dir, en, {}, headers, "generic");
+    writeV5Variant(dir, en, {"accept-language"}, headers, "English", sameCreationTime ? 0 : 1000);
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    const auto mode  = QCNetworkCacheReadMode::FreshOnly;
+    const auto first = cache.lookup(en, mode).body();
+    QVERIFY(first == "English" || (sameCreationTime && first == "generic"));
+    QCOMPARE(cache.lookup(fr, mode).body(), QByteArray("generic"));
+    // 强制两种 mtime 次序，避免文件系统时间粒度掩盖错误的排序依据。
+    for (const auto &names : {QList<QByteArray>{}, QList<QByteArray>{"accept-language"}}) {
+        QFile file(QDir(dir).filePath(Internal::cacheEntryId(en, names) + ".qce"));
+        QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(60),
+                                 QFileDevice::FileModificationTime));
+        file.close();
+        QCOMPARE(cache.lookup(en, mode).body(), first);
+    }
+    QCNetworkDiskCache reopened;
+    reopened.setCacheDirectory(dir);
+    QCOMPARE(reopened.lookup(en, mode).body(), first);
+}
+
+void TestQCNetworkCache::testDiskCacheOldV5Dimensions_data()
+{
+    QTest::addColumn<QByteArray>("indexName");
+    QTest::addColumn<QByteArray>("rawName");
+    QTest::newRow("missing-language-index")
+        << QByteArray("x-edition") << QByteArray("Accept-Language");
+    QTest::newRow("ambiguous-range") << QByteArray("range") << QByteArray("Range");
+}
+
+void TestQCNetworkCache::testDiskCacheOldV5Dimensions()
+{
+    QFETCH(QByteArray, indexName);
+    QFETCH(QByteArray, rawName);
+    const auto dir   = uniqueCacheDir(m_tempDir, QString::fromLatin1(QTest::currentDataTag()));
+    const auto key   = requestKeyFor(QUrl("https://example.test/legacy"));
+    const auto other = requestKeyFor(QUrl("https://example.test/ordinary"));
+    writeV5Variant(dir, key, {indexName}, {{"Vary", rawName}}, "old");
+    writeV5Variant(dir, other, {"x-edition"}, {{"Vary", "X-Edition"}}, "keep");
+    auto changed = key;
+    changed.setRequestHeader(rawName, rawName == "Range" ? "bytes=1-2" : "en");
+    const auto mode = QCNetworkCacheReadMode::AllowStale;
+    QCNetworkDiskCache cache;
+    cache.setCacheDirectory(dir);
+    QCOMPARE(cache.lookup(other, mode).body(), QByteArray("keep"));
+    QVERIFY(!cache.lookup(key, mode).hit());
+    QVERIFY(!cache.lookup(changed, mode).hit());
+
+    QCNetworkCacheMetadata meta;
+    meta.setRawHeaders({{"Vary", rawName}});
+    cache.insert(changed, "new", meta);
+    QCNetworkDiskCache reopened;
+    reopened.setCacheDirectory(dir);
+    QCOMPARE(reopened.lookup(changed, mode).body(), QByteArray("new"));
+    QVERIFY(!reopened.lookup(key, mode).hit());
+    QCOMPARE(reopened.lookup(other, mode).body(), QByteArray("keep"));
 }
 
 void TestQCNetworkCache::testDiskCacheRejectsSensitiveResponseMetadata()

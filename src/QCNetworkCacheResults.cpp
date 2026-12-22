@@ -3,6 +3,17 @@
 #include <QSharedData>
 
 namespace QCurl {
+namespace {
+
+qint64 failureRemainingBytes(qint64 bytes, QCNetworkCacheClearResult::ErrorCode error)
+{
+    if (error == QCNetworkCacheClearResult::ErrorCode::CacheDirectoryUnavailable && bytes == -1) {
+        return -1;
+    }
+    return qMax<qint64>(0, bytes);
+}
+
+} // namespace
 
 /// 缓存查询结果的共享存储，status 负责区分未命中和空 body 命中。
 class QCNetworkCacheLookupResultData : public QSharedData
@@ -134,7 +145,7 @@ QCNetworkCacheClearResult QCNetworkCacheClearResult::partialFailure(qint64 remov
     result.d->status         = Status::PartialFailure;
     result.d->removedCount   = qMax<qint64>(0, removedCount);
     result.d->failedCount    = qMax<qint64>(1, failedCount);
-    result.d->remainingBytes = qMax<qint64>(0, remainingBytes);
+    result.d->remainingBytes = failureRemainingBytes(remainingBytes, errorCode);
     result.d->errorCode = errorCode == ErrorCode::None ? ErrorCode::EntryRemovalFailed : errorCode;
     result.d->errorMessage = errorMessage.isEmpty()
                                  ? QStringLiteral("one or more cache entries could not be removed")
@@ -150,7 +161,7 @@ QCNetworkCacheClearResult QCNetworkCacheClearResult::failure(qint64 failedCount,
     QCNetworkCacheClearResult result;
     result.d->status         = Status::Failure;
     result.d->failedCount    = qMax<qint64>(1, failedCount);
-    result.d->remainingBytes = qMax<qint64>(0, remainingBytes);
+    result.d->remainingBytes = failureRemainingBytes(remainingBytes, errorCode);
     result.d->errorCode = errorCode == ErrorCode::None ? ErrorCode::EntryRemovalFailed : errorCode;
     result.d->errorMessage = errorMessage.isEmpty()
                                  ? QStringLiteral("cache entries could not be removed")
