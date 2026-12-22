@@ -132,6 +132,10 @@ bool configureBlockingCurlMethod(CURL *handle,
                                  const QByteArray &customMethod,
                                  QCBlockingRequestBodyReadState *readState)
 {
+    if (method == HttpMethod::Custom && customMethod == "HEAD" && !isStreamingBody(readState->body)
+        && curlBodySize(readState->body) == 0) {
+        method = HttpMethod::Head;
+    }
     switch (method) {
         case HttpMethod::Head:
             return setBlockingCurlOption(handle,

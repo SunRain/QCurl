@@ -131,6 +131,9 @@ void TestQCNetworkError::testFromHttpCode()
     // 测试无效 HTTP 码（成功码应返回 NoError）
     NetworkError error200 = fromHttpCode(200);
     QCOMPARE(error200, NetworkError::NoError);
+    QCOMPARE(fromHttpCode(599), static_cast<NetworkError>(599));
+    QCOMPARE(fromHttpCode(600), NetworkError::Unknown);
+    QCOMPARE(fromHttpCode(999), NetworkError::Unknown);
 }
 
 void TestQCNetworkError::testIsHttpError()

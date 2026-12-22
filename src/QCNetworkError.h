@@ -86,7 +86,7 @@ enum class NetworkError {
  * @brief 从 HTTP 状态码转换为 NetworkError
  *
  * @param httpCode HTTP 状态码（如 404、500）
- * @return NetworkError 对应的网络错误枚举
+ * @return 小于 400 时返回 NoError，400～599 按原值映射，600 及以上返回 Unknown。
  */
 [[nodiscard]] QCURL_EXPORT NetworkError fromHttpCode(long httpCode) noexcept;
 

@@ -8,6 +8,24 @@ namespace QCurl::Internal {
 
 namespace {
 
+void configureCustomMethod(CurlPlan &plan)
+{
+    const auto &body = plan.normalized.body;
+    // 仅替换方法名不会改变响应体处理；有请求体时仍须按原样发送。
+    if (body.customMethod == "HEAD" && !body.hasBodySource() && body.inlineBytes.isEmpty()) {
+        plan.setNoBody = true;
+        return;
+    }
+    plan.customRequest = body.customMethod;
+    if (body.hasBodySource()) {
+        plan.transferMode  = CurlTransferMode::RequestBodySource;
+        plan.bodySizeBytes = body.sizeBytes;
+    } else if (body.hasInlineBytes()) {
+        plan.transferMode  = CurlTransferMode::InlineBytes;
+        plan.bodySizeBytes = body.inlineBytes.size();
+    }
+}
+
 #ifdef QCURL_ENABLE_TEST_HOOKS
 QString methodName(HttpMethod method)
 {
@@ -140,18 +158,11 @@ CurlPlan compileRequest(const NormalizedRequest &normalized)
             }
             break;
         case HttpMethod::Custom:
-            plan.customRequest = normalized.body.customMethod;
-            if (hasBodySource) {
-                plan.transferMode  = CurlTransferMode::RequestBodySource;
-                plan.bodySizeBytes = normalized.body.sizeBytes;
-            } else if (normalized.body.hasInlineBytes()) {
-                plan.transferMode  = CurlTransferMode::InlineBytes;
-                plan.bodySizeBytes = inlineBodySize;
-            }
+            configureCustomMethod(plan);
             break;
     }
 
-    plan.hasRequestBody = hasBodySource || normalized.body.hasInlineBytes();
+    plan.hasRequestBody = !plan.setNoBody && (hasBodySource || normalized.body.hasInlineBytes());
     return plan;
 }
 

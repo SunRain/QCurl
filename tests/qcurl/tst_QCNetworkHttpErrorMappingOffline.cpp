@@ -4,7 +4,7 @@
  *
  * 说明：
  * - 不启动任何本地服务端，不绑定端口。
- * - 仅验证 status>=400 时，QCNetworkReply 的 error/httpStatusCode/state 等可观测契约稳定。
+ * - 验证 HTTP 成功与失败时，QCNetworkReply 的 error/httpStatusCode/state 等可观测契约。
  */
 
 #include "QCNetworkAccessManager.h"
@@ -31,7 +31,7 @@ private Q_SLOTS:
 
 void TestQCNetworkHttpErrorMappingOffline::testHttpErrorMappingFromMockStatus()
 {
-    auto runCase = [](int statusCode) {
+    auto runCase = [](int statusCode, NetworkError expected) {
         QCNetworkAccessManager manager;
         QCNetworkMockHandler mock;
         QCurl::TestSupport::setMockHandler(manager, &mock);
@@ -44,13 +44,17 @@ void TestQCNetworkHttpErrorMappingOffline::testHttpErrorMappingFromMockStatus()
         QVERIFY(reply);
 
         QCOMPARE(reply->httpStatusCode(), statusCode);
-        QCOMPARE(reply->state(), ReplyState::Error);
-        QCOMPARE(reply->error(), fromHttpCode(statusCode));
+        QCOMPARE(reply->error(), expected);
+        QCOMPARE(reply->state(),
+                 expected == NetworkError::NoError ? ReplyState::Finished : ReplyState::Error);
     };
 
-    runCase(401);
-    runCase(404);
-    runCase(503);
+    runCase(200, NetworkError::NoError);
+    runCase(401, NetworkError::HttpUnauthorized);
+    runCase(404, NetworkError::HttpNotFound);
+    runCase(503, NetworkError::HttpServiceUnavailable);
+    runCase(599, static_cast<NetworkError>(599));
+    runCase(600, NetworkError::Unknown);
 }
 
 void TestQCNetworkHttpErrorMappingOffline::testHeadersRemainReadableAfterErrorFinalHeaderBlockArrives()

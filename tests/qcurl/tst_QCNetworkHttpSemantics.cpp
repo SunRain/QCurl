@@ -1,5 +1,6 @@
 #include "QCBlockingNetworkClient.h"
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkProxyConfig.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
 #include "QCNetworkTimeoutConfig.h"
@@ -8,6 +9,7 @@
 #include <QSignalSpy>
 #include <QtTest>
 
+#include <chrono>
 #include <curl/curl.h>
 #include <future>
 
@@ -49,6 +51,10 @@ public:
 private Q_SLOTS:
     void methodAndHeaders_data();
     void methodAndHeaders();
+    void headSemantics_data();
+    void headSemantics();
+    void httpStatusMapping_data();
+    void httpStatusMapping();
     void rangeAndRawHeaderBytes_data();
     void rangeAndRawHeaderBytes();
     void invalidRawHeaders_data();
@@ -64,6 +70,7 @@ void tst_QCNetworkHttpSemantics::methodAndHeaders_data()
     QTest::addColumn<QByteArray>("method");
     QTest::newRow("mixed-case") << QByteArray("mIxEd");
     QTest::newRow("lowercase-standard-name") << QByteArray("get");
+    QTest::newRow("lowercase-head") << QByteArray("head");
     QTest::newRow("extension-token") << QByteArray("X!TOKEN");
 }
 
@@ -108,6 +115,86 @@ void tst_QCNetworkHttpSemantics::methodAndHeaders()
         }
         QCOMPARE(headerCount, 1);
     }
+}
+
+void tst_QCNetworkHttpSemantics::headSemantics_data()
+{
+    QTest::addColumn<bool>("custom");
+    QTest::addColumn<QByteArray>("payload");
+    QTest::newRow("builtin") << false << QByteArray();
+    QTest::newRow("custom") << true << QByteArray();
+    QTest::newRow("custom-empty") << true << QByteArray("");
+    QTest::newRow("custom-payload") << true << QByteArray("request-body");
+}
+
+void tst_QCNetworkHttpSemantics::headSemantics()
+{
+    QFETCH(bool, custom);
+    QFETCH(QByteArray, payload);
+    // HEAD 的 Content-Length 描述 GET 时的正文长度，线上并不返回这些字节。
+    auto response = HttpScriptServer::response(200, payload.isEmpty() ? "abcdef" : "");
+    response.body.clear();
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.setTimeout(std::chrono::milliseconds(3000));
+    const auto send = [&](auto &client) {
+        if (!custom) {
+            return client.head(request);
+        }
+        return payload.isNull() ? client.sendCustomRequest(request, "HEAD")
+                                : client.sendCustomRequest(request, "HEAD", payload);
+    };
+    QCNetworkAccessManager manager;
+    auto *reply = send(manager);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait());
+    auto pending = std::async(std::launch::async, [&send] {
+        QCBlockingNetworkClient client;
+        return send(client);
+    });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QCOMPARE(server.requests().size(), 2);
+    for (const auto &wire : server.requests()) {
+        QVERIFY(wire.startsWith("HEAD "));
+        QCOMPARE(wire.mid(wire.indexOf("\r\n\r\n") + 4), payload);
+    }
+    QCOMPARE(reply->httpStatusCode(), 200);
+    QCOMPARE(result.statusCode(), 200);
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(result.error(), NetworkError::NoError);
+}
+
+void tst_QCNetworkHttpSemantics::httpStatusMapping_data()
+{
+    QTest::addColumn<int>("status");
+    QTest::addColumn<bool>("truncated");
+    QTest::addColumn<NetworkError>("expected");
+    QTest::newRow("success") << 200 << false << NetworkError::NoError;
+    QTest::newRow("last-server-error") << 599 << false << static_cast<NetworkError>(599);
+    QTest::newRow("out-of-range") << 600 << false << NetworkError::Unknown;
+    QTest::newRow("truncated") << 600 << true << fromCurlCode(CURLE_PARTIAL_FILE);
+}
+
+void tst_QCNetworkHttpSemantics::httpStatusMapping()
+{
+    QFETCH(int, status);
+    QFETCH(bool, truncated);
+    QFETCH(NetworkError, expected);
+    auto response = HttpScriptServer::response(status, "body");
+    if (truncated) {
+        response.body.chop(1);
+    }
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(QCNetworkRequest(server.url()));
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait());
+    QCOMPARE(reply->httpStatusCode(), status);
+    QCOMPARE(reply->error(), expected);
+    QCOMPARE(reply->state(), status == 200 ? ReplyState::Finished : ReplyState::Error);
 }
 
 void tst_QCNetworkHttpSemantics::rangeAndRawHeaderBytes_data()

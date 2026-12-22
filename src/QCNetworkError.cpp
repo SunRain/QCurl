@@ -119,7 +119,10 @@ NetworkError fromCurlCode(int codeValue) noexcept
 
 NetworkError fromHttpCode(long httpCode) noexcept
 {
-    if (httpCode >= 400 && httpCode < 600) {
+    if (httpCode >= 600) {
+        return NetworkError::Unknown;
+    }
+    if (httpCode >= 400) {
         return static_cast<NetworkError>(httpCode);
     }
     return NetworkError::NoError;
