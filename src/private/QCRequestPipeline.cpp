@@ -176,13 +176,12 @@ QByteArray buildCurlPlanDigestForTest(const CurlPlan &plan)
     parts << QStringLiteral("priority=%1").arg(static_cast<int>(normalized.request.priority()));
     parts << QStringLiteral("follow=%1").arg(normalized.request.followLocation() ? 1 : 0);
 
-    const auto headerNames = normalized.request.rawHeaderList();
+    const auto headers = normalized.request.rawHeaders();
     QStringList headerParts;
-    headerParts.reserve(headerNames.size());
-    for (const auto &name : headerNames) {
+    headerParts.reserve(headers.size());
+    for (const auto &[name, value] : headers) {
         headerParts << QStringLiteral("%1=%2").arg(QString::fromUtf8(name),
-                                                   QString::fromUtf8(
-                                                       normalized.request.rawHeader(name)));
+                                                   QString::fromUtf8(value));
     }
     parts << QStringLiteral("headers=%1").arg(headerParts.join(QStringLiteral(";")));
 

@@ -15,7 +15,7 @@ bool hasStableIdempotencyKey(const QCNetworkRequest &request)
 {
     QByteArray key;
     bool found = false;
-    for (const QByteArray &name : request.rawHeaderList()) {
+    for (const auto &[name, value] : request.rawHeaders()) {
         if (name.compare(httpheaders::kIdempotencyKey, Qt::CaseInsensitive) != 0) {
             continue;
         }
@@ -23,7 +23,7 @@ bool hasStableIdempotencyKey(const QCNetworkRequest &request)
             return false;
         }
         found = true;
-        key   = request.rawHeader(name).trimmed();
+        key   = value.trimmed();
     }
     return found && !key.isEmpty() && !key.contains('\r') && !key.contains('\n');
 }

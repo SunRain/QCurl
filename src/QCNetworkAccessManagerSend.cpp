@@ -16,10 +16,11 @@ namespace {
 
 bool hasContentTypeHeader(const QCurl::QCNetworkRequest &request)
 {
-    const QList<QByteArray> headerNames = request.rawHeaderList();
-    for (const auto &name : headerNames) {
-        if (QByteArrayView(name).trimmed().compare(QCurl::httpheaders::kContentType,
-                                                   Qt::CaseInsensitive)
+    const auto headers = request.rawHeaders();
+    for (const auto &header : headers) {
+        if (QByteArrayView(header.first)
+                .trimmed()
+                .compare(QCurl::httpheaders::kContentType, Qt::CaseInsensitive)
             == 0) {
             return true;
         }

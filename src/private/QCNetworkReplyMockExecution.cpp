@@ -48,9 +48,7 @@ void captureMockRequest(const QCNetworkMockProvider &provider,
     if (timeouts.totalTimeout().has_value()) {
         captured.totalTimeoutMs = timeouts.totalTimeout()->count();
     }
-    for (const auto &name : normalized.request.rawHeaderList()) {
-        captured.headers.append({name, normalized.request.rawHeader(name)});
-    }
+    captured.headers = normalized.request.rawHeaders();
 
     captured.bodySize      = body.hasKnownSize()
                                  ? static_cast<qsizetype>(qMax<qint64>(0, body.sizeBytes))

@@ -42,12 +42,12 @@ def _assert_raw_request_header_evidence(obs) -> None:
     assert obs.headers_raw_len > 0, "request raw header len missing"
     assert obs.headers_raw_sha256, "request raw header sha256 missing"
     assert lines == [
-        "Authorization: Basic <redacted>",
-        "X-QCurl-Case: Camel",
         "X-QCurl-One: alpha",
-        "X-QCurl-Override: second",
+        "X-QCurl-Override: first",
+        "X-QCurl-Case: Camel",
+        "x-qcurl-override: second",
+        "Authorization: Basic <redacted>",
     ]
-    assert "X-QCurl-Override: first" not in lines
     assert not any(line == "Authorization: Basic" for line in lines)
     assert not any("Basic dXN" in line or "passwd" in line for line in lines)
 
@@ -73,14 +73,11 @@ def test_p1_request_raw_headers_http_1_1(env, lc_logs, lc_observe_http):
     qcurl_url = _append_req_id(url, qcurl_req_id)
     resp_meta = {"status": 200, "http_version": proto, "headers": {}, "body": None}
     header_args = [
-        "--header",
-        "Authorization: Basic",
-        "--header",
-        "X-QCurl-Case: Camel",
-        "--header",
-        "X-QCurl-One: alpha",
-        "--header",
-        "X-QCurl-Override: second",
+        "--header", "X-QCurl-One: alpha",
+        "--header", "X-QCurl-Override: first",
+        "--header", "X-QCurl-Case: Camel",
+        "--header", "x-qcurl-override: second",
+        "--header", "Authorization: Basic",
     ]
 
     try:
@@ -97,7 +94,7 @@ def test_p1_request_raw_headers_http_1_1(env, lc_logs, lc_observe_http):
         )
         obs = observe_http_observed_for_id(observe_log, baseline_req_id)
         assert obs.headers.get("x-qcurl-one") == "alpha"
-        assert obs.headers.get("x-qcurl-override") == "second"
+        assert obs.headers.get("x-qcurl-override") == "first, second"
         assert obs.headers.get("x-qcurl-case") == "Camel"
         assert obs.headers.get("authorization") == "Basic"
         _assert_raw_request_header_evidence(obs)
@@ -125,7 +122,7 @@ def test_p1_request_raw_headers_http_1_1(env, lc_logs, lc_observe_http):
         )
         obs = observe_http_observed_for_id(observe_log, qcurl_req_id)
         assert obs.headers.get("x-qcurl-one") == "alpha"
-        assert obs.headers.get("x-qcurl-override") == "second"
+        assert obs.headers.get("x-qcurl-override") == "first, second"
         assert obs.headers.get("x-qcurl-case") == "Camel"
         assert obs.headers.get("authorization") == "Basic"
         _assert_raw_request_header_evidence(obs)

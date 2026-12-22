@@ -9,6 +9,7 @@
 #include "QCGlobal.h"
 #include "QCNetworkLaneKey.h"
 #include "QCNetworkRequestConfig.h"
+#include "QCNetworkTypes.h"
 
 #include <QByteArray>
 #include <QList>
@@ -50,7 +51,7 @@ public:
     /// 交换共享状态，不分离或分配数据。
     void swap(QCNetworkRequest &other) noexcept;
 
-    /// 比较请求身份字段；header 名忽略大小写，值保持大小写敏感，执行配置族不参与判定。
+    /// 比较请求身份字段及有序头字段对；名称忽略大小写，值区分大小写，执行配置族不参与。
     friend bool operator==(const QCNetworkRequest &lhs, const QCNetworkRequest &rhs)
     {
         return comparesEqual(lhs, rhs);
@@ -91,11 +92,14 @@ public:
     QCNetworkRequest &setAllowUnrestrictedSensitiveHeadersOnRedirect(bool enabled = true);
     [[nodiscard]] bool allowUnrestrictedSensitiveHeadersOnRedirect() const;
 
-    /// 按大小写无关的字段名替换已有值；同名字段只保留最后一次设置，不追加重复字段。
-    /// 执行前校验非空 token 名称及字段值，非法控制字符使请求以 InvalidRequest 结束。
+    /// 忽略名称大小写替换全部同名字段，保留首项位置并使用新名称拼写；不存在时追加到尾部。
+    /// 名称与值在发送前逐项校验；空值沿用 libcurl 的自动字段抑制语义，不删除配置项。
     QCNetworkRequest &setRawHeader(const QByteArray &headerName, const QByteArray &headerValue);
-    QList<QByteArray> rawHeaderList() const;
-    /// 按大小写无关的字段名查询；未设置时返回空数组。
+    /// 在尾部追加字段，保留名称拼写及重复值，不合并；校验与空值语义同 setRawHeader()。
+    QCNetworkRequest &appendRawHeader(const QByteArray &headerName, const QByteArray &headerValue);
+    /// 返回全部有序字段对，保留重复项及名称拼写；修改返回值不改变请求。
+    QList<RawHeaderPair> rawHeaders() const;
+    /// 忽略名称大小写查询最后一个匹配值；未设置和末项为空时均返回空数组。
     QByteArray rawHeader(const QByteArray &headerName) const;
 
     /// 设置 64 位闭区间字节范围；仅 start >= 0 且 end >= start 时生成 Range 策略。

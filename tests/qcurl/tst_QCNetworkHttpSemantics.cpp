@@ -4,6 +4,7 @@
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
 #include "QCNetworkTimeoutConfig.h"
+#include "qcnetwork_retry_policy_test_helper.h"
 #include "qcurl_http_script_server.h"
 
 #include <QSignalSpy>
@@ -16,14 +17,19 @@
 using namespace QCurl;
 
 namespace {
-bool nativeRequest(const QUrl &url, const QByteArray &method)
+bool nativeRequest(const QUrl &url,
+                   const QByteArray &method,
+                   const QList<RawHeaderPair> &fields = {{"accept", "second"}})
 {
     CURL *handle = curl_easy_init();
     if (!handle) {
         return false;
     }
     const QByteArray encoded = url.toEncoded();
-    curl_slist *headers      = curl_slist_append(nullptr, "accept: second");
+    curl_slist *headers      = nullptr;
+    for (const auto &[name, value] : fields) {
+        headers = curl_slist_append(headers, (name + ": " + value).constData());
+    }
     curl_easy_setopt(handle, CURLOPT_URL, encoded.constData());
     curl_easy_setopt(handle, CURLOPT_PROXY, "");
     curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, method.constData());
@@ -57,6 +63,8 @@ private Q_SLOTS:
     void httpStatusMapping();
     void rangeAndRawHeaderBytes_data();
     void rangeAndRawHeaderBytes();
+    void orderedRawHeaders_data();
+    void orderedRawHeaders();
     void invalidRawHeaders_data();
     void invalidRawHeaders();
     void lowSpeedValidation_data();
@@ -82,7 +90,7 @@ void tst_QCNetworkHttpSemantics::methodAndHeaders()
     QCNetworkRequest request(server.url());
     request.setRawHeader("Accept", "first");
     request.setRawHeader("accept", "second");
-    QCOMPARE(request.rawHeaderList().size(), 1);
+    QCOMPARE(request.rawHeaders().size(), 1);
     QCOMPARE(request.rawHeader("ACCEPT"), QByteArray("second"));
     QCNetworkAccessManager manager;
     auto *reply = manager.sendCustomRequest(request, method);
@@ -236,10 +244,79 @@ void tst_QCNetworkHttpSemantics::rangeAndRawHeaderBytes()
     reply->deleteLater();
 }
 
+void tst_QCNetworkHttpSemantics::orderedRawHeaders_data()
+{
+    QTest::addColumn<bool>("replace");
+    QTest::addColumn<bool>("retry");
+    QTest::addColumn<QList<QByteArray>>("expected");
+    QTest::newRow("append") << false << false
+                            << QList<QByteArray>{"X-Z: a\r", "X-A: b\r", "x-z: c\r"};
+    QTest::newRow("replace") << true << false << QList<QByteArray>{"x-Z: d\r", "X-A: b\r"};
+    QTest::newRow("append-retry-503-to-200")
+        << false << true << QList<QByteArray>{"X-Z: a\r", "X-A: b\r", "x-z: c\r"};
+}
+
+void tst_QCNetworkHttpSemantics::orderedRawHeaders()
+{
+    QFETCH(bool, replace);
+    QFETCH(bool, retry);
+    QFETCH(QList<QByteArray>, expected);
+    HttpScriptServer server({HttpScriptServer::response(retry ? 503 : 200, "ok"),
+                             HttpScriptServer::response(200, "ok")});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.appendRawHeader("X-Z", "a").appendRawHeader("X-A", "b").appendRawHeader("x-z", "c");
+    request.appendRawHeader("X-Empty", {});
+    if (replace) {
+        request.setRawHeader("x-Z", "d");
+    }
+    if (retry) {
+        request.setRetryPolicy(TestSupport::makeRetryPolicyOrFail(1, std::chrono::milliseconds{10}));
+    }
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(request);
+    QTRY_VERIFY(reply->isFinished());
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(reply->httpStatusCode(), 200);
+    QCOMPARE(reply->retryAttemptCount(), retry ? 1 : 0);
+    if (!retry) {
+        manager.enableRequestScheduler(true);
+        reply = manager.get(request);
+        QTRY_VERIFY(reply->isFinished());
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        auto blocking = std::async(std::launch::async,
+                                   [request] { return QCBlockingNetworkClient().get(request); });
+        QTRY_VERIFY(blocking.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+        QCOMPARE(blocking.get().error(), NetworkError::NoError);
+        const QList<RawHeaderPair> fields
+            = replace
+                  ? QList<RawHeaderPair>{{"x-Z", "d"}, {"X-A", "b"}, {"X-Empty", {}}}
+                  : QList<RawHeaderPair>{{"X-Z", "a"}, {"X-A", "b"}, {"x-z", "c"}, {"X-Empty", {}}};
+        auto native = std::async(std::launch::async, [url = server.url(), fields] {
+            return nativeRequest(url, "GET", fields);
+        });
+        QTRY_VERIFY(native.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+        QVERIFY(native.get());
+    }
+    QCOMPARE(server.requests().size(), retry ? 2 : 4);
+    // 重试行逐次核对服务端实收字节，不能用本地请求对象或按名回查代替。
+    for (const auto &wire : server.requests()) {
+        QList<QByteArray> actual;
+        for (const auto &line : wire.split('\n')) {
+            if (line.toLower().startsWith("x-")) {
+                actual.append(line);
+            }
+        }
+        QCOMPARE(actual, expected);
+    }
+}
+
 void tst_QCNetworkHttpSemantics::invalidRawHeaders_data()
 {
     QTest::addColumn<QByteArray>("name");
     QTest::addColumn<QByteArray>("value");
+    QTest::newRow("duplicate-host") << QByteArray("Host") << QByteArray("localhost");
+    QTest::newRow("conflicting-length") << QByteArray("Content-Length") << QByteArray("0");
     QTest::newRow("name-colon") << QByteArray("X:") << QByteArray("test");
     QTest::newRow("name-space") << QByteArray("X Bad") << QByteArray("test");
     QTest::newRow("name-empty") << QByteArray() << QByteArray("test");
@@ -257,7 +334,15 @@ void tst_QCNetworkHttpSemantics::invalidRawHeaders()
     HttpScriptServer server({HttpScriptServer::response(200, "ok")});
     QVERIFY(server.start());
     QCNetworkRequest request(server.url());
-    request.setRawHeader(name, value);
+    request.appendRawHeader(name, value);
+    if (name == "Host") {
+        request.appendRawHeader("host", value);
+    } else if (name == "Content-Length") {
+        request.appendRawHeader("content-length", "1");
+    } else {
+        // 末条合法也不能掩盖前面的无效值。
+        request.appendRawHeader("X-Test", "valid");
+    }
     QCNetworkAccessManager manager;
     auto *reply = manager.get(request);
     QSignalSpy done(reply, &QCNetworkReply::finished);

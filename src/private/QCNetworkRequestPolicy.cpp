@@ -29,8 +29,8 @@ struct HeaderFacts
 HeaderFacts headerFacts(const QCNetworkRequest &request)
 {
     HeaderFacts facts;
-    for (const auto &name : request.rawHeaderList()) {
-        const auto trimmed = QByteArrayView(name).trimmed();
+    for (const auto &header : request.rawHeaders()) {
+        const auto trimmed = QByteArrayView(header.first).trimmed();
         facts.authorization |= trimmed.compare(httpheaders::kAuthorization, Qt::CaseInsensitive)
                                == 0;
         facts.referer |= trimmed.compare(httpheaders::kReferer, Qt::CaseInsensitive) == 0;
@@ -260,14 +260,30 @@ bool validateHeaders(const QCNetworkRequest &request,
                      const RequestHeaderPolicy &policy,
                      QString &failure)
 {
-    for (const auto &name : request.rawHeaderList()) {
+    bool hasHost = false;
+    std::optional<QByteArray> contentLength;
+    for (const auto &[name, value] : request.rawHeaders()) {
         if (!QCNetworkProtocolPolicy::isValidHttpMethodToken(name)) {
             failure = QStringLiteral("请求配置无效：HTTP 字段名必须是非空 token");
             return false;
         }
-        if (!isValidHeaderValue(request.rawHeader(name))) {
+        if (!isValidHeaderValue(value)) {
             failure = QStringLiteral("请求配置无效：HTTP 字段值含非法控制字符");
             return false;
+        }
+        if (name.compare("Host", Qt::CaseInsensitive) == 0) {
+            if (hasHost) {
+                failure = QStringLiteral("请求配置无效：Host 不允许重复字段");
+                return false;
+            }
+            hasHost = true;
+        } else if (name.compare("Content-Length", Qt::CaseInsensitive) == 0) {
+            const auto length = value.trimmed();
+            if (contentLength && *contentLength != length) {
+                failure = QStringLiteral("请求配置无效：重复 Content-Length 值不一致");
+                return false;
+            }
+            contentLength = length;
         }
     }
     // 只校验优先级选择后会生效的派生字节，raw 空值覆盖也必须保留。

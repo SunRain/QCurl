@@ -12,7 +12,7 @@
 #include "QCNetworkTimeoutConfig.h"
 
 #include <QByteArray>
-#include <QMap>
+#include <QList>
 #include <QSharedData>
 #include <QString>
 #include <QStringList>
@@ -40,7 +40,7 @@ public:
 
     qint64 rangeStart = -1;
     qint64 rangeEnd   = -1;
-    QMap<QByteArray, QByteArray> rawHeaderMap;
+    QList<RawHeaderPair> rawHeaderPairs;
     QUrl requestUrl;
 
     QCNetworkRedirectConfig redirectConfig;

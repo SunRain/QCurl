@@ -48,8 +48,8 @@ QCNetworkCacheRequestKey requestKeyFor(const QCNetworkRequest &request,
                                        HttpMethod method = HttpMethod::Get)
 {
     QCNetworkCacheRequestKey key(method, request.url());
-    for (const QByteArray &name : request.rawHeaderList()) {
-        key.setRequestHeader(name, request.rawHeader(name));
+    for (const auto &[name, value] : request.rawHeaders()) {
+        key.setRequestHeader(name, value);
     }
     key.setCachePartitionKey(request.cachePartitionKey());
     return key;

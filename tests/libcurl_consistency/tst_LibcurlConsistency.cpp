@@ -1521,10 +1521,10 @@ void TestLibcurlConsistency::testCase()
                                    .arg(observeHttpPort)),
                           requestId));
         req.setHttpVersion(httpVersion);
-        req.setRawHeader(QByteArrayLiteral("X-QCurl-One"), QByteArrayLiteral("alpha"));
-        req.setRawHeader(QByteArrayLiteral("X-QCurl-Override"), QByteArrayLiteral("first"));
-        req.setRawHeader(QByteArrayLiteral("X-QCurl-Override"), QByteArrayLiteral("second"));
-        req.setRawHeader(QByteArrayLiteral("X-QCurl-Case"), QByteArrayLiteral("Camel"));
+        req.appendRawHeader(QByteArrayLiteral("X-QCurl-One"), QByteArrayLiteral("alpha"));
+        req.appendRawHeader(QByteArrayLiteral("X-QCurl-Override"), QByteArrayLiteral("first"));
+        req.appendRawHeader(QByteArrayLiteral("X-QCurl-Case"), QByteArrayLiteral("Camel"));
+        req.appendRawHeader(QByteArrayLiteral("x-qcurl-override"), QByteArrayLiteral("second"));
         req.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("Basic"));
 
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);

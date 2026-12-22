@@ -81,9 +81,9 @@ bool appendRequestHeaders(CURL *handle,
                           curl_slist **headers,
                           QString &error)
 {
-    const QList<QByteArray> names = request.rawHeaderList();
-    for (const QByteArray &name : names) {
-        const QByteArray line = name + QByteArrayLiteral(": ") + request.rawHeader(name);
+    const auto headerPairs = request.rawHeaders();
+    for (const auto &[name, value] : headerPairs) {
+        const QByteArray line = name + QByteArrayLiteral(": ") + value;
         if (Internal::CurlOptions::shouldForceSlistAppendFailure(
                 QCURL_CURL_OPTION(CURLOPT_HTTPHEADER).name)) {
             error = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败（测试故障注入）");

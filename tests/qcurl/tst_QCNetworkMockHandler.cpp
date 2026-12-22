@@ -451,6 +451,7 @@ void TestQCNetworkMockHandler::testRequestCapture()
     QCurl::TestSupport::setMockHandler(*m_manager, &handler);
 
     QCNetworkRequest request(url);
+    request.appendRawHeader("X-Z", "a").appendRawHeader("X-A", "b").appendRawHeader("x-z", "c");
     request.setRawHeader("X-Test", "1234");
     auto *reply = m_manager->post(request, QByteArray("abcdef"));
     QVERIFY(QSignalSpy(reply, &QCNetworkReply::finished).wait(1000));
@@ -462,14 +463,11 @@ void TestQCNetworkMockHandler::testRequestCapture()
     QCOMPARE(captured[0].bodySize(), 6);
     QCOMPARE(captured[0].bodyPreview(), QByteArray("abc"));
 
-    bool hasXTest = false;
-    for (const auto &h : captured[0].headers()) {
-        if (h.first == "X-Test" && h.second == "1234") {
-            hasXTest = true;
-            break;
-        }
-    }
-    QVERIFY(hasXTest);
+    const QList<RawHeaderPair> expectedHeaders{{"X-Z", "a"},
+                                               {"X-A", "b"},
+                                               {"x-z", "c"},
+                                               {"X-Test", "1234"}};
+    QCOMPARE(captured[0].headers(), expectedHeaders);
 
     reply->deleteLater();
 }

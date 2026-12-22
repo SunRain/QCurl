@@ -38,7 +38,8 @@ private Q_SLOTS:
     // Header 测试
     void testSetRawHeader();
     void testRawHeader();
-    void testRawHeaderList();
+    void testRawHeadersPreserveOrderAndDuplicates();
+    void testRawHeadersCopyOnWrite();
 
     // Range 测试
     void testSetRange_data();
@@ -134,16 +135,62 @@ void TestQCNetworkRequest::testRawHeader()
     QCOMPARE(request.rawHeader("Content-Type"), QByteArray("text/html"));
 }
 
-void TestQCNetworkRequest::testRawHeaderList()
+void TestQCNetworkRequest::testRawHeadersPreserveOrderAndDuplicates()
 {
     QCNetworkRequest request;
-    request.setRawHeader("Header1", "Value1");
-    request.setRawHeader("Header2", "Value2");
+    const QList<RawHeaderPair> appendedHeaders = {{"X-Before", "before"},
+                                                  {"X-Z", "first"},
+                                                  {"X-A", "middle"},
+                                                  {"x-z", "last"},
+                                                  {"X-End", "end"}};
+    for (const auto &[name, value] : appendedHeaders) {
+        QCOMPARE(&request.appendRawHeader(name, value), &request);
+    }
+    QCOMPARE(request.rawHeaders(), appendedHeaders);
+    QCOMPARE(request.rawHeader("X-Z"), QByteArrayLiteral("last"));
 
-    QList<QByteArray> headers = request.rawHeaderList();
-    QVERIFY(headers.contains("Header1"));
-    QVERIFY(headers.contains("Header2"));
-    QCOMPARE(headers.size(), 2);
+    QCOMPARE(&request.setRawHeader("x-Z", "replacement"), &request);
+    const QList<RawHeaderPair> replacedHeaders = {{"X-Before", "before"},
+                                                  {"x-Z", "replacement"},
+                                                  {"X-A", "middle"},
+                                                  {"X-End", "end"}};
+    QCOMPARE(request.rawHeaders(), replacedHeaders);
+    QCOMPARE(request.rawHeader("X-Z"), QByteArrayLiteral("replacement"));
+
+    request.setRawHeader("X-New", "new");
+    QCOMPARE(request.rawHeaders().last(), RawHeaderPair("X-New", "new"));
+    request.appendRawHeader("X-Z", {});
+    QVERIFY(request.rawHeader("x-z").isEmpty());
+    QCOMPARE(request.rawHeaders().size(), 6);
+}
+
+void TestQCNetworkRequest::testRawHeadersCopyOnWrite()
+{
+    QCNetworkRequest original;
+    original.appendRawHeader("X-Value", "one");
+    original.appendRawHeader("X-Value", "two");
+    QCNetworkRequest copy(original);
+
+    copy.setRawHeader("x-value", "changed");
+    copy.appendRawHeader("X-Other", "three");
+
+    QCOMPARE(original.rawHeaders().size(), 2);
+    QCOMPARE(original.rawHeaders().at(0), RawHeaderPair("X-Value", "one"));
+    QCOMPARE(original.rawHeaders().at(1), RawHeaderPair("X-Value", "two"));
+    QCOMPARE(copy.rawHeaders().size(), 2);
+    QCOMPARE(copy.rawHeaders().at(0), RawHeaderPair("x-value", "changed"));
+    QCOMPARE(copy.rawHeaders().at(1), RawHeaderPair("X-Other", "three"));
+
+    QCNetworkRequest assigned;
+    assigned = original;
+    assigned.appendRawHeader("X-Extra", "four");
+    QCOMPARE(assigned.rawHeaders().size(), 3);
+    QCOMPARE(original.rawHeaders().size(), 2);
+
+    auto headerSnapshot      = original.rawHeaders();
+    headerSnapshot[0].second = "snapshot-only";
+    QCOMPARE(original.rawHeader("X-Value"), QByteArrayLiteral("two"));
+    QCOMPARE(original.rawHeaders().at(0), RawHeaderPair("X-Value", "one"));
 }
 
 void TestQCNetworkRequest::testSetRange_data()
@@ -439,6 +486,10 @@ void TestQCNetworkRequest::testEqualityIgnoresHeaderNameCase()
     QVERIFY(rhs == lhs);
     QVERIFY(operator==(lhs, rhs));
 
+    rhs.appendRawHeader("x-z", "Different");
+    QVERIFY(lhs != rhs);
+    rhs.setRawHeader("x-z", "One");
+    QVERIFY(lhs == rhs);
     rhs.setRawHeader("x-z", "one");
     QVERIFY(lhs != rhs);
     QVERIFY(operator!=(lhs, rhs));
@@ -448,6 +499,17 @@ void TestQCNetworkRequest::testEqualityIgnoresHeaderNameCase()
     QCNetworkRequest different(url);
     different.setRawHeader("x-z", "One").setRawHeader("X-A", "Two").setRawHeader("X-Different", {});
     QVERIFY(lhs != different);
+
+    QCNetworkRequest differentOrder(url);
+    differentOrder.setRawHeader("X-A", "Two").setRawHeader("x-z", "One").setRawHeader("X-Empty", {});
+    QVERIFY(lhs != differentOrder);
+
+    QCNetworkRequest repeated(lhs);
+    lhs.appendRawHeader("X-Z", "One");
+    repeated.appendRawHeader("x-z", "One");
+    QVERIFY(lhs == repeated);
+    repeated.setRawHeader("X-Z", "One");
+    QVERIFY(lhs != repeated);
 }
 
 void TestQCNetworkRequest::testExpect100ContinueTimeoutDefaults()

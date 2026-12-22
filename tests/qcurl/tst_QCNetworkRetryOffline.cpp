@@ -47,6 +47,7 @@ private Q_SLOTS:
     void testNonIdempotentHttpErrorRequiresIdempotencyKey();
     void testNonIdempotentNetworkErrorRequiresIdempotencyKey();
     void testExplicitIdempotencyKeyAllowsHttpAndNetworkRetry();
+    void duplicateIdempotencyKeyDoesNotEnableRetry();
     void testCancelDuringRetryDelay();
     void retryClearsFlowWithReentrantSignals_data();
     void retryClearsFlowWithReentrantSignals();
@@ -458,6 +459,25 @@ void TestQCNetworkRetryOffline::testExplicitIdempotencyKeyAllowsHttpAndNetworkRe
 
     httpReply->deleteLater();
     networkReply->deleteLater();
+}
+
+void TestQCNetworkRetryOffline::duplicateIdempotencyKeyDoesNotEnableRetry()
+{
+    const QUrl url("http://example.com/offline/retry/duplicate_key");
+    m_mock.enqueueResponse(HttpMethod::Post, url, QByteArray("fail"), 503);
+    m_mock.enqueueResponse(HttpMethod::Post, url, QByteArray("unexpected"), 200);
+    QCNetworkRequest request(url);
+    request.appendRawHeader("Idempotency-Key", "one").appendRawHeader("idempotency-key", "one");
+    auto policy = TestSupport::makeRetryPolicyOrFail(1, std::chrono::milliseconds(1));
+    QCOMPARE(policy.setRetryMethodPolicy(QCNetworkRetryMethodPolicy::AllowExplicitIdempotencyKey),
+             QCNetworkRetryPolicy::UpdateResult::Applied);
+    request.setRetryPolicy(policy);
+    auto *reply = m_manager->post(request, QByteArray("payload"));
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    QVERIFY(reply->isFinished() || finished.wait(2000));
+    QCOMPARE(reply->error(), NetworkError::HttpServiceUnavailable);
+    QCOMPARE(reply->retryAttemptCount(), 0);
+    QCOMPARE(m_mock.capturedRequests().size(), 1);
 }
 
 void TestQCNetworkRetryOffline::testCancelDuringRetryDelay()

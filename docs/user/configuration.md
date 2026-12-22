@@ -6,8 +6,10 @@
 
 `QCNetworkRequest` 是当前唯一的 public request 配置入口，覆盖常用请求参数配置（详见 `src/QCNetworkRequest.h`）：
 
-- 请求头：`setRawHeader(...)` 按大小写无关字段名替换，`rawHeader(...)` 也忽略字段名大小写；
-  多次设置同名字段只保留最后一个值，不表达有序重复字段。
+- 请求头：仅保存一份有序字段对，`appendRawHeader(...)` 追加到尾部；`setRawHeader(...)`
+  忽略名称大小写替换全部同名字段，保留首项位置并使用新名称拼写，不存在则追加。
+  `rawHeader(...)` 取最后一个匹配值；`rawHeaders()` 按配置次序返回全部字段对，保留重复项。
+  旧的名称列表接口 `rawHeaderList()` 已删除。空值仍表示抑制 libcurl 的自动字段，不是发送空字段。
 - 超时：`setTimeout(...)` / `setTimeoutConfig(...)`
 - 代理：`setProxyConfig(...)`
 - TLS/SSL：`setSslConfig(...)`
@@ -33,6 +35,9 @@
 - 未设置 `setProxyConfig(...)` 或显式设置 `QCNetworkProxyConfig::ProxyType::None` 时，请求不会继承 libcurl 的 `HTTP_PROXY` / `HTTPS_PROXY` 等环境代理。
 - 需要代理时，必须显式设置非 None 类型、非空主机名和非零端口；无效显式代理在发送前以 `InvalidRequest` 拒绝，不回退直连。
 - 显式代理不受 `no_proxy` / `NO_PROXY` 绕过列表影响（包括 `*`）。带凭据的 HTTP/HTTPS 代理使用 libcurl 原生 `CURLAUTH_ANY` 挑战协商；无凭据不设置认证选项，SOCKS 保留其原生认证语义。
+
+重复字段逐项校验，中间的非法值不会因末项合法而被隐藏。重复 `Host` 或不一致的
+`Content-Length` 在发送前以 `InvalidRequest` 拒绝。重复幂等键不授予自动重试资格。
 
 ### 共同配置的生效与失败
 
@@ -114,7 +119,7 @@ auto *uploadReply = manager.post(request, body.data());
 ### 值语义与 `operator==`
 
 - `QCNetworkRequest` 是值语义配置对象，但 `operator==` 当前只比较 URL、follow redirect、raw headers、Range、HTTP version 与 `lane`。
-- raw header 的字段名比较忽略大小写，字段值仍区分大小写；运算符通过 hidden friend 提供，调用方使用 `lhs == rhs` / `lhs != rhs`。
+- raw header 按有序字段对比较，字段名忽略大小写、值区分大小写；顺序或重复次数不同也不相等。运算符通过 hidden friend 提供，调用方使用 `lhs == rhs` / `lhs != rhs`。
 - `sslConfig()` / `proxyConfig()` / `timeoutConfig()` / `retryPolicy()` / `httpAuth()` / `diagnosticQueryPolicy()` 以及 `priority`、cache 等执行配置族 **不参与** `operator==`。
 - 如果你需要判断“完整执行配置是否一致”，请分别读取这些 config family，而不要把 `operator==` 当作全量 diff。
 

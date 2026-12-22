@@ -16,11 +16,14 @@ namespace {
 [[nodiscard]] bool requestCacheControlContains(const QCNetworkRequest &request,
                                                QByteArrayView wantedDirective)
 {
-    const QByteArray cacheControl = request.rawHeader(
-        QCurl::httpheaders::kCacheControl.toByteArray());
-    for (const QByteArray &part : cacheControl.split(',')) {
-        if (QByteArrayView(part.trimmed()).compare(wantedDirective, Qt::CaseInsensitive) == 0) {
-            return true;
+    for (const auto &[name, value] : request.rawHeaders()) {
+        if (QByteArrayView(name).compare(httpheaders::kCacheControl, Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        for (const QByteArray &part : value.split(',')) {
+            if (QByteArrayView(part.trimmed()).compare(wantedDirective, Qt::CaseInsensitive) == 0) {
+                return true;
+            }
         }
     }
     return false;
@@ -28,8 +31,8 @@ namespace {
 
 [[nodiscard]] bool requestHasHeader(const QCNetworkRequest &request, QByteArrayView wantedName)
 {
-    for (const QByteArray &name : request.rawHeaderList()) {
-        if (QByteArrayView(name.trimmed()).compare(wantedName, Qt::CaseInsensitive) == 0) {
+    for (const auto &header : request.rawHeaders()) {
+        if (QByteArrayView(header.first.trimmed()).compare(wantedName, Qt::CaseInsensitive) == 0) {
             return true;
         }
     }
@@ -39,9 +42,9 @@ namespace {
 [[nodiscard]] bool requestHasNonEmptyHeader(const QCNetworkRequest &request,
                                             QByteArrayView wantedName)
 {
-    for (const QByteArray &name : request.rawHeaderList()) {
+    for (const auto &[name, value] : request.rawHeaders()) {
         if (QByteArrayView(name.trimmed()).compare(wantedName, Qt::CaseInsensitive) == 0
-            && !request.rawHeader(name).isEmpty()) {
+            && !value.isEmpty()) {
             return true;
         }
     }
@@ -203,8 +206,8 @@ QCNetworkCacheRequestKey buildCacheRequestKey(const QCNetworkRequest &request,
     const auto policy = compileRequestPolicy(request);
     key.setResponseBodyDecodingEnabled(policy.policy
                                        && policy.policy->headers.acceptEncoding.has_value());
-    for (const QByteArray &name : request.rawHeaderList()) {
-        key.setRequestHeader(name, request.rawHeader(name));
+    for (const auto &[name, value] : request.rawHeaders()) {
+        key.setRequestHeader(name, value);
     }
     // 编译器的 raw 字段覆盖判定包含显式空值。
     if (policy.policy && policy.policy->headers.referer) {

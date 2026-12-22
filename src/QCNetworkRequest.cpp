@@ -14,20 +14,16 @@ namespace QCurl {
 
 namespace {
 
-bool rawHeadersEqual(const QMap<QByteArray, QByteArray> &lhs,
-                     const QMap<QByteArray, QByteArray> &rhs)
+bool rawHeadersEqual(const QList<RawHeaderPair> &lhs, const QList<RawHeaderPair> &rhs)
 {
     if (lhs.size() != rhs.size()) {
         return false;
     }
-    for (auto left = lhs.cbegin(); left != lhs.cend(); ++left) {
-        auto right = rhs.cbegin();
-        for (; right != rhs.cend(); ++right) {
-            if (QByteArrayView(left.key()).compare(right.key(), Qt::CaseInsensitive) == 0) {
-                break;
-            }
-        }
-        if (right == rhs.cend() || left.value() != right.value()) {
+    for (qsizetype index = 0; index < lhs.size(); ++index) {
+        const auto &left  = lhs.at(index);
+        const auto &right = rhs.at(index);
+        if (left.first.compare(right.first, Qt::CaseInsensitive) != 0
+            || left.second != right.second) {
             return false;
         }
     }
@@ -80,7 +76,7 @@ bool comparesEqual(const QCNetworkRequest &left, const QCNetworkRequest &right)
     return lhs->redirectConfig.followLocation() == rhs->redirectConfig.followLocation()
            && lhs->requestUrl == rhs->requestUrl && lhs->rangeStart == rhs->rangeStart
            && lhs->rangeEnd == rhs->rangeEnd && lhs->httpVersion == rhs->httpVersion
-           && lhs->lane == rhs->lane && rawHeadersEqual(lhs->rawHeaderMap, rhs->rawHeaderMap);
+           && lhs->lane == rhs->lane && rawHeadersEqual(lhs->rawHeaderPairs, rhs->rawHeaderPairs);
 }
 
 QUrl QCNetworkRequest::url() const
@@ -165,28 +161,43 @@ bool QCNetworkRequest::allowUnrestrictedSensitiveHeadersOnRedirect() const
 QCNetworkRequest &QCNetworkRequest::setRawHeader(const QByteArray &headerName,
                                                  const QByteArray &headerValue)
 {
-    auto &headers = d.data()->rawHeaderMap;
-    for (auto it = headers.begin(); it != headers.end(); ++it) {
-        if (it.key().compare(headerName, Qt::CaseInsensitive) == 0) {
-            headers.erase(it);
-            break;
+    auto &headers = d.data()->rawHeaderPairs;
+    bool replaced = false;
+    for (auto it = headers.begin(); it != headers.end();) {
+        if (it->first.compare(headerName, Qt::CaseInsensitive) != 0) {
+            ++it;
+        } else if (replaced) {
+            it = headers.erase(it);
+        } else {
+            *it      = {headerName, headerValue};
+            replaced = true;
+            ++it;
         }
     }
-    headers.insert(headerName, headerValue);
+    if (!replaced) {
+        headers.append({headerName, headerValue});
+    }
     return *this;
 }
 
-QList<QByteArray> QCNetworkRequest::rawHeaderList() const
+QCNetworkRequest &QCNetworkRequest::appendRawHeader(const QByteArray &headerName,
+                                                    const QByteArray &headerValue)
 {
-    return d.constData()->rawHeaderMap.keys();
+    d.data()->rawHeaderPairs.append({headerName, headerValue});
+    return *this;
+}
+
+QList<RawHeaderPair> QCNetworkRequest::rawHeaders() const
+{
+    return d.constData()->rawHeaderPairs;
 }
 
 QByteArray QCNetworkRequest::rawHeader(const QByteArray &headerName) const
 {
-    const auto &headers = d.constData()->rawHeaderMap;
-    for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
-        if (it.key().compare(headerName, Qt::CaseInsensitive) == 0) {
-            return it.value();
+    const auto &headers = d.constData()->rawHeaderPairs;
+    for (auto it = headers.crbegin(); it != headers.crend(); ++it) {
+        if (it->first.compare(headerName, Qt::CaseInsensitive) == 0) {
+            return it->second;
         }
     }
     return {};

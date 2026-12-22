@@ -47,7 +47,7 @@ void TestQCStringContracts::namedVocabulary()
     request.setRawHeader(httpheaders::kContentType.toByteArray(), "application/json");
     request.setRawHeader("CONTENT-TYPE", "text/plain");
     request.setRawHeader("X-Extension", "kept");
-    QCOMPARE(request.rawHeaderList().size(), 2);
+    QCOMPARE(request.rawHeaders().size(), 2);
     QCOMPARE(request.rawHeader("content-type"), QByteArray("text/plain"));
     QCOMPARE(request.rawHeader("x-extension"), QByteArray("kept"));
     QCOMPARE(httpheaders::kContentType, QByteArray("Content-Type"));

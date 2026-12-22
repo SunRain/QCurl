@@ -87,6 +87,26 @@ int securityConfigContract(QCurl::QCNetworkRequest &request,
     return 0;
 }
 
+int orderedRequestHeadersContract()
+{
+    QCurl::QCNetworkRequest request;
+    request.appendRawHeader("X-Order", "first");
+    request.appendRawHeader("X-Other", "middle");
+    request.appendRawHeader("x-order", "last");
+    if (request.rawHeader("X-Order") != QByteArrayLiteral("last")) {
+        return 9;
+    }
+
+    request.setRawHeader("X-ORDER", "replacement");
+    const auto headers = request.rawHeaders();
+    if (headers.size() != 2 || headers.at(0) != QCurl::RawHeaderPair("X-ORDER", "replacement")
+        || headers.at(1) != QCurl::RawHeaderPair("X-Other", "middle")) {
+        return 9;
+    }
+
+    return 0;
+}
+
 int timeoutAndRetryContract(QCurl::QCNetworkRequest &request)
 {
     QCurl::QCNetworkTimeoutConfig timeoutConfig;
@@ -160,6 +180,9 @@ int runRequestSetupProbe(QCurl::QCNetworkAccessManager &manager,
         return result;
     }
     if (const int result = securityConfigContract(request, proxyConfig); result != 0) {
+        return result;
+    }
+    if (const int result = orderedRequestHeadersContract(); result != 0) {
         return result;
     }
     if (const int result = timeoutAndRetryContract(request); result != 0) {

@@ -203,9 +203,9 @@ void tst_QCNetworkMiddlewareIntegration::testXsrfCookieToHeader_InMiddleware()
             }
 
             // 不覆盖用户显式设置的 header（大小写不敏感）
-            for (const QByteArray &name : request.rawHeaderList()) {
-                if (QString::fromLatin1(name).compare(QStringLiteral("X-XSRF-TOKEN"),
-                                                      Qt::CaseInsensitive)
+            for (const auto &header : request.rawHeaders()) {
+                if (QString::fromLatin1(header.first)
+                        .compare(QStringLiteral("X-XSRF-TOKEN"), Qt::CaseInsensitive)
                     == 0) {
                     return;
                 }
