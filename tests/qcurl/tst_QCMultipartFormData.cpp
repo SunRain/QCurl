@@ -325,13 +325,17 @@ void TestQCMultipartFormData::testAddFileFieldFromByteArray()
 void TestQCMultipartFormData::testFileFieldEncoding()
 {
     QCMultipartFormData form;
-    QByteArray fileData = "Binary\x00Data\xFF";
+    const QByteArray fileData = QByteArrayLiteral("Binary\0Data\xFF");
+    QCOMPARE(fileData.size(), 12);
+    QCOMPARE(fileData.at(6), '\0');
     form.addFileField("binary", "data.bin", fileData, "application/octet-stream");
 
     QByteArray encoded = form.toByteArray();
     QVERIFY(encoded.contains("filename=\"data.bin\""));
     QVERIFY(encoded.contains("Content-Type: application/octet-stream"));
-    QVERIFY(encoded.contains(fileData));
+    const auto headerEnd = encoded.indexOf("\r\n\r\n");
+    QVERIFY(headerEnd >= 0);
+    QCOMPARE(encoded.mid(headerEnd + 4), fileData + "\r\n--" + form.boundary().toUtf8() + "--\r\n");
 }
 
 void TestQCMultipartFormData::testMultipleFileFields()

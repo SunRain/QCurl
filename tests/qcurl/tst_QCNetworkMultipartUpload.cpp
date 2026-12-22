@@ -12,8 +12,10 @@
 #undef protected
 
 #include <QBuffer>
+#include <QChildEvent>
 #include <QHostAddress>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -27,6 +29,27 @@
 using namespace QCurl;
 
 namespace {
+
+class MultipartParent final : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+
+Q_SIGNALS:
+    void childAdded();
+
+private:
+    Q_DISABLE_COPY_MOVE(MultipartParent)
+
+    void childEvent(QChildEvent *event) override
+    {
+        if (event->added()) {
+            Q_EMIT childAdded();
+        }
+    }
+};
 
 class MultipartCaptureServer final : public QObject
 {
@@ -346,6 +369,9 @@ private Q_SLOTS:
     void testMultipartBodyTakeDeviceRejectsCrossThreadParent();
     void testMultipartBodyTakeDeviceReportsNonStreamingBody();
     void testMultipartBodyTakeDeviceReportsDuplicateTake();
+    void takeDeviceRejectsReentry();
+    void takeDeviceRejectsInvalidatedSource_data();
+    void takeDeviceRejectsInvalidatedSource();
     void testMultipartDeviceStartsReadingFromCurrentPosition();
     void testMultipartBodyDeviceDoesNotPrebufferWholeSource();
     void testMultipartBodyDeviceFailsWhenSourceEndsEarly();
@@ -727,6 +753,68 @@ void TestQCNetworkMultipartUpload::testMultipartBodyTakeDeviceReportsDuplicateTa
     error.clear();
 
     QCOMPARE(body->takeDevice(this, &error), nullptr);
+    QVERIFY(error.contains(QStringLiteral("已转移")));
+}
+
+void TestQCNetworkMultipartUpload::takeDeviceRejectsReentry()
+{
+    QBuffer source;
+    source.setData("payload");
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    auto body = QCNetworkMultipartBody::fromSingleFileDevice(&source, u"file", u"payload.bin");
+    QVERIFY(body);
+
+    QObject innerParent;
+    QString innerError;
+    MultipartParent parent;
+    connect(&parent, &MultipartParent::childAdded, &parent, [&]() {
+        QCOMPARE(body->takeDevice(&innerParent, &innerError), nullptr);
+        body.reset();
+    });
+    QString error;
+    auto *outer = body->takeDevice(&parent, &error);
+    QVERIFY2(outer, qPrintable(error));
+    QVERIFY(innerError.contains(QStringLiteral("已转移")));
+    QCOMPARE(outer->parent(), &parent);
+    QVERIFY(outer->readAll().contains("payload"));
+}
+
+void TestQCNetworkMultipartUpload::takeDeviceRejectsInvalidatedSource_data()
+{
+    QTest::addColumn<bool>("destroy");
+    QTest::newRow("destroyed") << true;
+    QTest::newRow("moved") << false;
+}
+
+void TestQCNetworkMultipartUpload::takeDeviceRejectsInvalidatedSource()
+{
+    QFETCH(bool, destroy);
+    auto source = std::make_unique<QBuffer>();
+    QVERIFY(source->open(QIODevice::ReadOnly));
+    auto body = QCNetworkMultipartBody::fromSingleFileDevice(source.get(), u"file", u"data.bin");
+    QVERIFY(body);
+
+    QThread worker;
+    const auto stop = qScopeGuard([&worker]() {
+        worker.quit();
+        worker.wait();
+    });
+    MultipartParent parent;
+    connect(&parent, &MultipartParent::childAdded, &parent, [&]() {
+        if (destroy) {
+            source.reset();
+        } else {
+            connect(&worker, &QThread::finished, source.get(), &QObject::deleteLater);
+            worker.start();
+            QVERIFY(source->moveToThread(&worker));
+            source.release();
+        }
+    });
+    QString error;
+    QCOMPARE(body->takeDevice(&parent, &error), nullptr);
+    QVERIFY(error.contains(destroy ? QStringLiteral("已析构") : QStringLiteral("已改变")));
+    QVERIFY(parent.children().isEmpty());
+    QCOMPARE(body->takeDevice(&parent, &error), nullptr);
     QVERIFY(error.contains(QStringLiteral("已转移")));
 }
 

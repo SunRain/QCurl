@@ -46,7 +46,7 @@ public:
      * @brief 围绕源设备创建 multipart 包装设备。
      * @param boundary 不带前导横线的 multipart boundary。
      * @param fieldName 写入 Content-Disposition 的字段名。
-     * @param sourceDevice 借用的可读、可 seek 源设备。
+     * @param sourceDevice 构造前已建立的源设备观察指针，跨越基类触发的同步子对象事件。
      * @param fileName 写入 Content-Disposition 的文件名。
      * @param mimeType 文件 part 的 MIME 类型。
      * @param sourceSizeBytes 需要暴露的源设备字节数。
@@ -55,11 +55,11 @@ public:
      * @param parent 包装设备的可选 QObject parent。
      *
      * 调用方必须已证明当前线程、sourceThread、sourceDevice 和非空 parent 的 thread affinity
-     * 相同。该设备仅通过 QPointer 借用 sourceDevice，不接管其生命周期。
+     * 相同。构造期间不访问源设备，调用方在交付前须复查源设备的存活和线程归属。
      */
     QCSingleFileMultipartBodyDevice(const QString &boundary,
                                     const QString &fieldName,
-                                    QIODevice *sourceDevice,
+                                    const QPointer<QIODevice> &sourceDevice,
                                     const QString &fileName,
                                     const QString &mimeType,
                                     qint64 sourceSizeBytes,

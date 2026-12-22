@@ -91,6 +91,9 @@ public:
      * 本函数必须在源设备的 owner thread 调用。返回值是 QCurl 生成的 wrapper device，不是调用方
      * 传入的 source device。非空 parent 通过构造函数立即取得 wrapper 所有权；parent 为空时，
      * 调用方负责在源设备线程完成后续 parent 移交或销毁。
+     *
+     * 前置校验失败可重试。开始构造包装设备后，重入或再次取用均被拒绝；若构造期间源设备
+     * 被销毁或迁移到其他线程，本次也返回 nullptr，不保留包装设备。
      */
     [[nodiscard]] QIODevice *takeDevice(QObject *parent = nullptr);
 
@@ -99,6 +102,7 @@ public:
      * @param parent 可选 QObject parent；非空时必须与源设备处于同一线程。
      * @param error 可选错误输出；返回 nullptr 时写入失败原因。
      * @return 已转移所有权的包装设备；source 已失效或 owner-thread 校验失败时返回 nullptr。
+     * @see takeDevice(QObject *) 的一次性取用与所有权约定。
      */
     [[nodiscard]] QIODevice *takeDevice(QObject *parent, QString *error);
 

@@ -87,15 +87,16 @@ std::optional<qint64> QCSingleFileMultipartBodyDevice::encodedSize(const QString
                               static_cast<qint64>(suffix.size()));
 }
 
-QCSingleFileMultipartBodyDevice::QCSingleFileMultipartBodyDevice(const QString &boundary,
-                                                                 const QString &fieldName,
-                                                                 QIODevice *sourceDevice,
-                                                                 const QString &fileName,
-                                                                 const QString &mimeType,
-                                                                 qint64 sourceSizeBytes,
-                                                                 qint64 sourceBasePos,
-                                                                 QThread *sourceThread,
-                                                                 QObject *parent)
+QCSingleFileMultipartBodyDevice::QCSingleFileMultipartBodyDevice(
+    const QString &boundary,
+    const QString &fieldName,
+    const QPointer<QIODevice> &sourceDevice,
+    const QString &fileName,
+    const QString &mimeType,
+    qint64 sourceSizeBytes,
+    qint64 sourceBasePos,
+    QThread *sourceThread,
+    QObject *parent)
     : QIODevice(parent)
     , m_sourceDevice(sourceDevice)
     , m_prefix(multipartPrefix(boundary, fieldName, fileName, mimeType))
@@ -108,11 +109,8 @@ QCSingleFileMultipartBodyDevice::QCSingleFileMultipartBodyDevice(const QString &
                                        static_cast<qint64>(m_suffix.size()))
                         .value_or(-1))
 {
-    Q_ASSERT(sourceDevice);
     Q_ASSERT(sourceThread);
     Q_ASSERT(QThread::currentThread() == sourceThread);
-    Q_ASSERT(sourceDevice->thread() == sourceThread);
-    Q_ASSERT(!parent || parent->thread() == sourceThread);
     Q_ASSERT(m_encodedSize >= 0);
     if (m_encodedSize < 0) {
         setErrorString(QStringLiteral("multipart encoded size exceeds qint64"));

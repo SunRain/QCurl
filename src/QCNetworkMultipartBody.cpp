@@ -46,6 +46,20 @@ void setError(QString *error, const QString &message)
     }
 }
 
+bool checkSource(const QCNetworkMultipartBodyPrivate &body, QString *error)
+{
+    if (!body.sourceDevice) {
+        setError(error, QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 已析构"));
+        return false;
+    }
+    if (body.sourceDevice->thread() != body.sourceThread) {
+        setError(error,
+                 QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 的 thread affinity 已改变"));
+        return false;
+    }
+    return true;
+}
+
 std::optional<qint64> resolveSingleFileSize(QIODevice *device,
                                             qint64 sourceBasePos,
                                             std::optional<qint64> sizeBytes,
@@ -228,13 +242,7 @@ QIODevice *QCNetworkMultipartBody::takeDevice(QObject *parent, QString *error)
                  QStringLiteral("QCNetworkMultipartBody: 必须在源 QIODevice 的当前线程转移设备"));
         return nullptr;
     }
-    if (!d_ptr->sourceDevice) {
-        setError(error, QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 已析构"));
-        return nullptr;
-    }
-    if (d_ptr->sourceDevice->thread() != d_ptr->sourceThread) {
-        setError(error,
-                 QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 的 thread affinity 已改变"));
+    if (!checkSource(*d_ptr, error)) {
         return nullptr;
     }
     if (parent && parent->thread() != d_ptr->sourceThread) {
@@ -243,17 +251,24 @@ QIODevice *QCNetworkMultipartBody::takeDevice(QObject *parent, QString *error)
         return nullptr;
     }
 
-    auto *device       = new Internal::QCSingleFileMultipartBodyDevice(d_ptr->boundary,
-                                                                       d_ptr->fieldName,
-                                                                       d_ptr->sourceDevice,
-                                                                       d_ptr->fileName,
-                                                                       d_ptr->mimeType,
-                                                                       d_ptr->sourceSizeBytes,
-                                                                       d_ptr->sourceBasePos,
-                                                                       d_ptr->sourceThread,
-                                                                       parent);
+    // 构造会同步触发 parent 的 ChildAdded，回调可能再次取用、移动或销毁请求体。
+    const auto input   = *d_ptr;
     d_ptr->deviceTaken = true;
     d_ptr->sourceDevice.clear();
+    auto *device = new Internal::QCSingleFileMultipartBodyDevice(input.boundary,
+                                                                 input.fieldName,
+                                                                 input.sourceDevice,
+                                                                 input.fileName,
+                                                                 input.mimeType,
+                                                                 input.sourceSizeBytes,
+                                                                 input.sourceBasePos,
+                                                                 input.sourceThread,
+                                                                 parent);
+    if (!checkSource(input, error)) {
+        device->setParent(nullptr);
+        delete device;
+        return nullptr;
+    }
     return device;
 }
 
