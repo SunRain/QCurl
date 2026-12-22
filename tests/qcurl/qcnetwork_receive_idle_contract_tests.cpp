@@ -149,7 +149,7 @@ void TestQCNetworkReceiveIdleTimeout::firstError()
     QVERIFY(done.wait(2000));
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
     QVERIFY2(reply->errorString().contains(category), qPrintable(reply->errorString()));
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode());
     QCBlockingNetworkClient client(blockingOptions());
     const auto result = client.get(request);
     QCOMPARE(result.error(), NetworkError::InvalidRequest);
@@ -195,7 +195,7 @@ void TestQCNetworkReceiveIdleTimeout::preparedSnapshot()
     QCOMPARE(done.size(), 1);
     QCOMPARE(reply->error(), duration < 0 ? NetworkError::InvalidRequest : NetworkError::NoError);
     QVERIFY(!reply->isReceiveIdleTimeout());
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode());
     if (duration >= 0) {
         QCOMPARE(reply->readAll().value(),
                  cached ? QByteArrayLiteral("cached") : QByteArrayLiteral("mock"));
@@ -232,7 +232,7 @@ void TestQCNetworkReceiveIdleTimeout::cacheFallbackClearsSource()
     QCOMPARE(reply->error(), NetworkError::NoError);
     QCOMPARE(reply->readAll().value(), QByteArrayLiteral("cached"));
     QVERIFY(!reply->isReceiveIdleTimeout());
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode());
     QTest::qWait(150);
     QCOMPARE(done.size(), 1);
     QVERIFY(!reply->isReceiveIdleTimeout());

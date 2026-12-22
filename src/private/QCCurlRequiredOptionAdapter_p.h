@@ -49,7 +49,7 @@ struct RequiredOptionResult
 };
 
 /**
- * @brief 封装 TLS 详细验证结果查询。
+ * @brief 封装只读传输信息查询及现有测试故障注入。
  */
 class CurlInfoAdapter final
 {
@@ -69,6 +69,18 @@ public:
         }
 #endif
         return curl_easy_getinfo(handle, CURLINFO_SSL_VERIFYRESULT, verifyResult);
+    }
+
+    /// 查询当前已结束 attempt 的原生建议；失败不改写传输完成结果。
+    [[nodiscard]] static CURLcode getRetryAfter(CURL *handle, curl_off_t *seconds)
+    {
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        const QByteArray forced = qgetenv("QCURL_TEST_FORCE_GETINFO_ERROR").trimmed();
+        if (forced == "1" || forced == "all" || forced == "CURLINFO_RETRY_AFTER") {
+            return CURLE_BAD_FUNCTION_ARGUMENT;
+        }
+#endif
+        return curl_easy_getinfo(handle, CURLINFO_RETRY_AFTER, seconds);
     }
 };
 

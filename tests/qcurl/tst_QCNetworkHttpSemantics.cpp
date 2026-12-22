@@ -8,11 +8,14 @@
 #include "qcurl_http_script_server.h"
 
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QtTest>
 
 #include <chrono>
 #include <curl/curl.h>
 #include <future>
+#include <memory>
 
 using namespace QCurl;
 
@@ -71,6 +74,8 @@ private Q_SLOTS:
     void lowSpeedValidation();
     void redirectCredentials_data();
     void redirectCredentials();
+    void connectResponseHeadersAreNotOriginHeaders_data();
+    void connectResponseHeadersAreNotOriginHeaders();
 };
 
 void tst_QCNetworkHttpSemantics::methodAndHeaders_data()
@@ -450,6 +455,132 @@ void tst_QCNetworkHttpSemantics::redirectCredentials()
         QCOMPARE(wire.toLower().contains("\r\nauthorization:"), authorized);
         QCOMPARE(wire.contains("session=private-marker"), authorized);
     }
+}
+
+void tst_QCNetworkHttpSemantics::connectResponseHeadersAreNotOriginHeaders_data()
+{
+    QTest::addColumn<bool>("blocking");
+    QTest::addColumn<int>("proxyStatus");
+    QTest::addColumn<bool>("redirectFirst");
+    for (const bool blocking : {false, true}) {
+        for (const bool redirectFirst : {false, true}) {
+            const QByteArray prefix = QByteArray(blocking ? "blocking" : "core")
+                                      + (redirectFirst ? "-redirect" : "-direct");
+            QTest::newRow(prefix + "-connect-forbidden") << blocking << 403 << redirectFirst;
+            QTest::newRow(prefix + "-connect-redirect-rejected")
+                << blocking << 302 << redirectFirst;
+            QTest::newRow(prefix + "-connect-accepted-then-disconnected")
+                << blocking << 200 << redirectFirst;
+        }
+    }
+}
+
+void tst_QCNetworkHttpSemantics::connectResponseHeadersAreNotOriginHeaders()
+{
+    QFETCH(bool, blocking);
+    QFETCH(int, proxyStatus);
+    QFETCH(bool, redirectFirst);
+
+    const QByteArray redirectHeaders = QByteArrayLiteral(
+        "HTTP/1.1 302 Found\r\nLocation: https://origin.invalid/resource\r\n"
+        "Content-Length: 0\r\nConnection: close\r\n\r\n");
+    const QByteArray proxyHeaders = QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(proxyStatus)
+                                    + (proxyStatus == 200
+                                           ? QByteArrayLiteral(" Connection Established\r\n")
+                                           : QByteArrayLiteral(" Forbidden\r\n"))
+                                    + QByteArrayLiteral(
+                                        "X-Proxy-Marker: proxy-only\r\nRetry-After: 1\r\n")
+                                    + (proxyStatus == 200
+                                           ? QByteArrayLiteral("\r\n")
+                                           : QByteArrayLiteral("Content-Length: 0\r\n"
+                                                               "Connection: close\r\n\r\n"));
+
+    int redirectRequests = 0;
+    int connectRequests  = 0;
+    QByteArray connectRequest;
+    QPointer<QTcpSocket> tunnelSocket;
+    QTcpServer proxyServer;
+    QVERIFY(proxyServer.listen(QHostAddress::LocalHost, 0));
+    connect(&proxyServer, &QTcpServer::newConnection, &proxyServer, [&]() {
+        while (auto *socket = proxyServer.nextPendingConnection()) {
+            auto received     = std::make_shared<QByteArray>();
+            auto replied      = std::make_shared<bool>(false);
+            const auto answer = [&, socket, received, replied, proxyHeaders]() {
+                received->append(socket->readAll());
+                if (*replied || !received->contains("\r\n\r\n")) {
+                    return;
+                }
+                *replied = true;
+                if (redirectFirst && received->startsWith("GET http://redirect.invalid/")) {
+                    ++redirectRequests;
+                    socket->write(redirectHeaders);
+                    socket->disconnectFromHost();
+                    return;
+                }
+                ++connectRequests;
+                connectRequest = *received;
+                socket->write(proxyHeaders);
+                if (!blocking && proxyStatus == 200) {
+                    tunnelSocket = socket;
+                } else {
+                    socket->disconnectFromHost();
+                }
+            };
+            connect(socket, &QTcpSocket::readyRead, socket, answer);
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            if (socket->bytesAvailable() > 0) {
+                answer();
+            }
+        }
+    });
+
+    const QByteArray expectedRaw = redirectFirst ? redirectHeaders + proxyHeaders : proxyHeaders;
+    QCNetworkRequest request(QUrl(redirectFirst
+                                      ? QStringLiteral("http://redirect.invalid/start")
+                                      : QStringLiteral("https://origin.invalid/resource")));
+    request.setFollowLocation(redirectFirst);
+    request.setTimeout(std::chrono::milliseconds(3000));
+    QCNetworkProxyConfig proxy;
+    proxy.setType(QCNetworkProxyConfig::ProxyType::Http);
+    proxy.setHostName(QStringLiteral("127.0.0.1"));
+    proxy.setPort(static_cast<quint16>(proxyServer.serverPort()));
+    request.setProxyConfig(proxy);
+
+    if (blocking) {
+        auto pending = std::async(std::launch::async,
+                                  [request]() { return QCBlockingNetworkClient().get(request); });
+        QTRY_VERIFY_WITH_TIMEOUT(pending.wait_for(std::chrono::milliseconds(0))
+                                     == std::future_status::ready,
+                                 5000);
+        const auto result = pending.get();
+        QCOMPARE(result.statusCode(), 0);
+        QVERIFY(result.rawHeaders().isEmpty());
+    } else {
+        QCNetworkAccessManager manager;
+        auto *reply = manager.get(request);
+        QSignalSpy done(reply, &QCNetworkReply::finished);
+        if (proxyStatus == 200) {
+            // 暂不关闭隧道，验证在途普通头隔离，排除仅 completion 清理造成的假通过。
+            QTRY_COMPARE_WITH_TIMEOUT(reply->rawHeaderData(), expectedRaw, 2000);
+            QVERIFY(!reply->isFinished());
+            QVERIFY(reply->rawHeaders().isEmpty());
+            QVERIFY(!reply->finalResponseRetryAfter());
+            QVERIFY(tunnelSocket);
+            tunnelSocket->disconnectFromHost();
+        }
+        QVERIFY(reply->isFinished() || done.wait(5000));
+        QCOMPARE(reply->httpStatusCode(), 0);
+        QVERIFY(reply->rawHeaders().isEmpty());
+        QVERIFY(reply->rawHeader(QByteArrayLiteral("X-Proxy-Marker")).isEmpty());
+        QVERIFY(reply->rawHeader(QByteArrayLiteral("Retry-After")).isEmpty());
+        QVERIFY(!reply->finalResponseRetryAfter());
+        QCOMPARE(reply->rawHeaderData(), expectedRaw);
+        reply->deleteLater();
+    }
+
+    QCOMPARE(redirectRequests, redirectFirst ? 1 : 0);
+    QCOMPARE(connectRequests, 1);
+    QVERIFY(connectRequest.startsWith("CONNECT origin.invalid:443 HTTP/1.1\r\n"));
 }
 
 QTEST_GUILESS_MAIN(tst_QCNetworkHttpSemantics)

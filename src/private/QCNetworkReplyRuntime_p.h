@@ -36,6 +36,7 @@ struct ReplyRetryAdvanceResult
 [[nodiscard]] ReplyRetryAdvanceResult advanceReplyRetryIfNeeded(QCNetworkReplyPrivate *reply,
                                                                 NetworkError error);
 void resetReplyForRetry(QCNetworkReplyPrivate *reply, bool setIdleState);
+void resetReplyForReplay(QCNetworkReplyPrivate *reply);
 void scheduleAsyncReplyRetry(QPointer<QCNetworkReply> safeReply,
                              QCNetworkReplyPrivate *reply,
                              std::chrono::milliseconds delay);

@@ -16,10 +16,16 @@
 #include <QSharedDataPointer>
 #include <QString>
 
+#include <optional>
+
 namespace QCurl {
 
 class QCCookieDelta;
 class QCBlockingNetworkResultData;
+
+namespace Internal {
+class QCBlockingCurlAdapter;
+}
 
 /**
  * @brief Blocking Extras 使用的非 QObject 同步请求结果。
@@ -65,20 +71,26 @@ public:
     [[nodiscard]] static QCBlockingNetworkResult failure(NetworkError error,
                                                          const QString &errorMessage,
                                                          int statusCode = 0);
+    /// 创建失败快照并保留本次已接收的响应正文、普通头及接收量。
+    [[nodiscard]] static QCBlockingNetworkResult failure(NetworkError error,
+                                                         const QString &errorMessage,
+                                                         int statusCode,
+                                                         const QByteArray &body,
+                                                         const HeaderList &headers,
+                                                         qint64 bytesReceived);
 
     [[nodiscard]] bool isSuccess() const noexcept;
     [[nodiscard]] NetworkError error() const noexcept;
     [[nodiscard]] QString errorMessage() const;
     /**
-     * @brief 返回最终阻塞传输实际取得的 libcurl 返回码。
+     * @brief 返回实际 curl_easy_perform 完成结果的诊断快照。
      *
-     * 设备错误或回调取消采用更具体的高层分类时，仍保留实际传输返回码。
-     * 0 既可能表示 CURLE_OK，也可能表示没有执行传输；必须结合 error() 和
-     * statusCode() 判断结果，完整收到的 HTTP 错误响应也可能返回 0。
+     * 未执行传输的人工 success/failure、执行前校验或本地失败返回 std::nullopt；
+     * 有值的 0 表示真实 CURLE_OK，非零表示真实 CURLcode。完整的 HTTP 错误响应
+     * 也可能得到 0，整体成功必须以 error() 或 isSuccess() 判断。
+     * 复制、移动与交换保留快照；查询只读保存值，不访问 easy handle 或执行网络操作。
      */
-    [[nodiscard]] int diagnosticCurlCode() const noexcept;
-    /// 设置诊断用的实际传输返回码，不改变高层错误分类或 HTTP 状态。
-    void setDiagnosticCurlCode(int code);
+    [[nodiscard]] std::optional<int> diagnosticCurlCode() const noexcept;
     [[nodiscard]] int statusCode() const noexcept;
     [[nodiscard]] QByteArray body() const;
     /// 返回最终响应段的 canonical 响应头列表，保留该段的重复 header 和接收顺序。
@@ -87,9 +99,14 @@ public:
     [[nodiscard]] QHash<QByteArray, QByteArray> rawHeaders() const;
     /// 返回最终响应段 Set-Cookie 生成的 Cookie 变化。
     [[nodiscard]] QCCookieDelta cookieDelta() const;
+    /// 返回 libcurl 观测到的网络正文传输字节数，不受响应自动解压影响。
     [[nodiscard]] qint64 bytesReceived() const noexcept;
 
 private:
+    friend class Internal::QCBlockingCurlAdapter;
+
+    // 仅由真实阻塞传输完成路径填入，不作为导出接口。
+    Q_DECL_HIDDEN void recordDiagnosticCurlCode(int code);
     QSharedDataPointer<QCBlockingNetworkResultData> d;
 };
 

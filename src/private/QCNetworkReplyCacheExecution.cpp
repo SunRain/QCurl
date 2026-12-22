@@ -10,6 +10,7 @@
 #include "private/QCNetworkCacheIntegration_p.h"
 #include "private/QCNetworkReplyCache_p.h"
 #include "private/QCNetworkReplyExecution_p.h"
+#include "private/QCNetworkReplyRuntime_p.h"
 
 #include <QPointer>
 #include <QTimer>
@@ -32,6 +33,16 @@ void scheduleOnlyCacheMiss(QCNetworkReply *reply)
                                      QStringLiteral("Cache miss with OnlyCache policy"));
         }
     });
+}
+
+Internal::SignalEmissionResult rejectOversizedCacheReplay(QCNetworkReplyPrivate *reply)
+{
+    const auto &response = reply->transferState->response;
+    reply->transferState->lifecycle
+        .recordResponseLimit(response.targetResponseConfirmed() ? response.status() : 0,
+                             QStringLiteral("缓存回放的未读正文超过 1 MiB 上限，有界保留未完成"));
+    // 本地拒绝回放不构造原生完成码，也不清除已经取得的网络诊断。
+    return reply->setState(ReplyState::Error);
 }
 
 } // namespace
@@ -89,7 +100,6 @@ bool Internal::QCNetworkReplyExecution::tryPreferNetworkCacheFallback(QCNetworkR
     if (!d->cache.allowFallback(facts)) {
         return false;
     }
-    d->transferState->lifecycle.recordError(NetworkError::NoError, {});
     return reply->loadFromCache(true);
 }
 
@@ -105,10 +115,11 @@ Internal::SignalEmissionResult Internal::QCNetworkReplyExecution::restoreRevalid
     if (!replay) {
         return SignalEmissionResult::Alive;
     }
-    holder->response.applyResponseHeaders(replay->status, replay->rawHeaders);
+    holder->response.applyResponseHeaders(replay->status, replay->rawHeaders, true);
     if (replay->body) {
-        holder->response.applyCachedBody(*replay->body, true);
-        holder->lifecycle.observeReplayedBody(replay->body->size());
+        if (!holder->response.applyCachedBody(*replay->body, true)) {
+            return rejectOversizedCacheReplay(d);
+        }
         if (!replay->body->isEmpty()) {
             return emitReplySignal(QPointer<QCNetworkReply>(reply),
                                    [](QCNetworkReply *observer) { Q_EMIT observer->readyRead(); });
@@ -160,13 +171,14 @@ bool QCNetworkReply::loadFromCache(bool ignoreExpiry)
     if (!replay) {
         return false;
     }
+    Internal::resetReplyForReplay(d);
     d->transferState->lifecycle.acceptCachedResult();
-    d->transferState->response.collectExchangeTiming(false);
     d->transferState->response.applyResponseHeaders(replay->status, replay->rawHeaders);
-    d->transferState->response.applyCachedBody(*replay->body, false);
+    // 合成头的物化时刻不是新的缓存交换；回放不得再次写回或刷新实体年龄。
+    d->transferState->response.collectExchangeTiming(false);
 
-    const bool hasBody = !replay->body->isEmpty();
-    QTimer::singleShot(0, this, [observer, hasBody]() {
+    // 首次执行可能发生在中间件回调内，不能让它在写入端收到通知前取走正文。
+    QTimer::singleShot(0, this, [observer, body = *replay->body]() {
         if (!observer) {
             return;
         }
@@ -174,9 +186,13 @@ bool QCNetworkReply::loadFromCache(bool ignoreExpiry)
         if (d->transferState->lifecycle.isTerminal()) {
             return;
         }
-        if (hasBody && Internal::emitReplySignal(observer, [](QCNetworkReply *reply) {
-                           Q_EMIT reply->readyRead();
-                       }) == Internal::SignalEmissionResult::Destroyed) {
+        if (!d->transferState->response.applyCachedBody(body, false)) {
+            Q_UNUSED(rejectOversizedCacheReplay(d));
+            return;
+        }
+        if (!body.isEmpty() && Internal::emitReplySignal(observer, [](QCNetworkReply *reply) {
+                                   Q_EMIT reply->readyRead();
+                               }) == Internal::SignalEmissionResult::Destroyed) {
             return;
         }
         Q_UNUSED(d->setState(ReplyState::Finished));

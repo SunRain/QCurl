@@ -89,19 +89,21 @@ void tst_QCNetworkCompletionContract::returnedReply()
     QVERIFY(reply);
     QCOMPARE(reply->parent(), &manager);
     QVERIFY(!reply->isFinished());
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     QSignalSpy failed(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(finished.wait());
     QCOMPARE(finished.size(), 1);
     QCOMPARE(failed.size(), mode >= 3 ? 1 : 0);
     QCOMPARE(reply->error() == NetworkError::NoError, mode < 3);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QCOMPARE(reply->diagnosticCurlCode(),
+             mode == 0 ? std::optional<int>(0) : std::optional<int>());
     reply->cancel();
     reply->execute();
     QCoreApplication::processEvents();
     QCOMPARE(finished.size(), 1);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QCOMPARE(reply->diagnosticCurlCode(),
+             mode == 0 ? std::optional<int>(0) : std::optional<int>());
     if (mode == 2) {
         QCOMPARE(server.requests().size(), 1);
     }
@@ -168,7 +170,8 @@ void tst_QCNetworkCompletionContract::readyReadCancellationPreservesTerminal()
     QCoreApplication::processEvents();
     QCOMPARE(reply->state(), ReplyState::Cancelled);
     QCOMPARE(reply->error(), NetworkError::OperationCancelled);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QCOMPARE(reply->diagnosticCurlCode(),
+             revalidate ? std::optional<int>(CURLE_OK) : std::optional<int>());
     QCOMPARE(cancelled.size(), 1);
     QCOMPARE(finished.size(), 1);
     QVERIFY(!states.isEmpty());

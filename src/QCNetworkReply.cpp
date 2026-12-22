@@ -52,8 +52,7 @@ void QCNetworkReplyPrivate::finishPoolRequest()
     if (poolRequestActive) {
         poolRequestActive = false;
         Internal::QCNetworkConnectionPoolManagerInternal::recordRequestCompleted(
-            transferState->lifecycle.state() == ReplyState::Finished ? curlManager.handle()
-                                                                     : nullptr);
+            transferState->responseConnectionReused.value_or(false));
     }
 }
 

@@ -30,15 +30,8 @@ bool configureHttpStateFiles(QCNetworkReplyPrivate *reply,
 
 bool configureDebugTrace(QCNetworkReplyPrivate *reply, CURL *easy)
 {
-    if (!easy || !reply->debugTraceEnabled || !reply->logger) {
+    if (!easy) {
         return true;
-    }
-    const CURLcode code = CurlOptions::setVerbose(easy, true);
-    if (code != CURLE_OK) {
-        reply->setError(NetworkError::InvalidRequest,
-                        QStringLiteral("设置 CURLOPT_VERBOSE 失败（%1）")
-                            .arg(QString::fromUtf8(curl_easy_strerror(code))));
-        return false;
     }
     if (!setRequiredReplyCallbackOption(reply,
                                         easy,
@@ -48,6 +41,13 @@ bool configureDebugTrace(QCNetworkReplyPrivate *reply, CURL *easy)
                                            easy,
                                            QCURL_CURL_OPTION(CURLOPT_DEBUGDATA),
                                            reply)) {
+        return false;
+    }
+    // 先绑定静默接收器再打开原生观测，未启用用户 trace 时不输出内容。
+    if (!setRequiredReplyCallbackOption(reply,
+                                        easy,
+                                        QCURL_CURL_OPTION(CURLOPT_VERBOSE),
+                                        CurlOptions::kEnabled)) {
         return false;
     }
     reply->transferState->debugCallbackConfigured = true;

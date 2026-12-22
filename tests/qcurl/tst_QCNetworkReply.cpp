@@ -240,7 +240,8 @@ QJsonObject timelineTransferMetrics(const QCNetworkReply *reply,
 {
     QJsonObject metrics;
     if (reply) {
-        metrics.insert(QStringLiteral("bytes_delivered_total"), reply->bytesReceived());
+        metrics.insert(QStringLiteral("bytes_received_total"), reply->bytesReceived());
+        metrics.insert(QStringLiteral("bytes_delivered_total"), bytesWrittenTotal);
     }
     if (bytesWrittenTotal >= 0) {
         metrics.insert(QStringLiteral("bytes_written_total"), bytesWrittenTotal);
@@ -1172,7 +1173,7 @@ void TestQCNetworkReply::testAsyncMockChaosCancel()
                           {QStringLiteral("result"), QStringLiteral("cancelled")},
                           {QStringLiteral("terminal_state"), QStringLiteral("cancelled")},
                           {QStringLiteral("body_len"), received.size()},
-                          {QStringLiteral("bytes_delivered_total"), reply->bytesReceived()},
+                          {QStringLiteral("bytes_delivered_total"), received.size()},
                           {QStringLiteral("bytes_written_total"), received.size()},
                       });
 
@@ -1989,8 +1990,7 @@ void TestQCNetworkReply::testAsyncDownloadBackpressure()
                                       QJsonObject{
                                           {QStringLiteral("buffered_bytes"), bufferedBytes},
                                           {QStringLiteral("limit_bytes"), limitBytes},
-                                          {QStringLiteral("bytes_delivered_total"),
-                                           reply->bytesReceived()},
+                                          {QStringLiteral("bytes_delivered_total"), received.size()},
                                           {QStringLiteral("bytes_written_total"), received.size()},
                                       });
                 });

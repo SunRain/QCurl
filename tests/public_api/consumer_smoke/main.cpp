@@ -15,8 +15,14 @@ static_assert(std::is_constructible_v<QCurl::QCNetworkRequest, const QUrl &>);
 static_assert(!std::is_convertible_v<QUrl, QCurl::QCNetworkRequest>);
 static_assert(
     std::is_same_v<decltype(std::declval<const QCurl::QCNetworkReply &>().diagnosticCurlCode()),
-                   int>);
+                   std::optional<int>>);
 static_assert(noexcept(std::declval<const QCurl::QCNetworkReply &>().diagnosticCurlCode()));
+static_assert(
+    std::is_same_v<decltype(std::declval<const QCurl::QCNetworkReply &>().finalResponseRetryAfter()),
+                   std::optional<std::chrono::milliseconds>>);
+static_assert(
+    std::is_same_v<decltype(std::declval<const QCurl::QCNetworkReply &>().libcurlRetryAfterSeconds()),
+                   std::optional<std::chrono::seconds>>);
 
 int main(int argc, char **argv)
 {

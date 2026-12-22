@@ -11,7 +11,7 @@ from tests.public_api.component_contracts import RunCommand
 
 
 def validate_blocking_extras_fixture(source_dir) -> None:
-    """Ensure Blocking Extras fixture covers bounded body and device-download contracts."""
+    """确保 Blocking Extras 夹具覆盖设备下载与诊断快照合同。"""
 
     source = (source_dir / "main.cpp").read_text(encoding="utf-8")
     required = [
@@ -30,10 +30,15 @@ def validate_blocking_extras_fixture(source_dir) -> None:
         "QByteArrayLiteral(\"DELETE\")",
         "client.post(request, &body, qint64(4))",
         "client.downloadToDevice(request, &output, requestOptions)",
+        "bool blockingHttpResult(",
+        "bool httpResultMatches(",
+        "NetworkError::HttpNotFound",
+        "transportFailure.diagnosticCurlCode() != std::optional<int>{52}",
+        "result.diagnosticCurlCode() == std::optional<int>{0}",
         "success.rawHeaders()",
         "success.headers()",
         "success.bytesReceived()",
-        "success.setDiagnosticCurlCode(7)",
+        "success.diagnosticCurlCode().has_value()",
     ]
     missing = [snippet for snippet in required if snippet not in source]
     if missing:

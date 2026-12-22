@@ -36,6 +36,16 @@ private Q_SLOTS:
     void cleanup() { Internal::setRetryJitterFractionForTest(std::nullopt); }
     void rollbackFailureDoesNotSend();
     void rejectedBudgetPreservesFile();
+    void retryAfterSource_data();
+    void retryAfterSource();
+    void retryAfterDualSnapshots_data();
+    void retryAfterDualSnapshots();
+    void retryAfterDateSurvivesCompletion_data();
+    void retryAfterDateSurvivesCompletion();
+    void incompleteHeaderFailureDiscardsHint();
+    void cancelledFollowDiscardsIntermediateHint();
+    void nativeRetryAfterQueryFailure_data();
+    void nativeRetryAfterQueryFailure();
     void cumulativeBudget_data();
     void cumulativeBudget();
     void elapsedIncludesTransferAndDoesNotRestart();
@@ -112,6 +122,330 @@ void TestQCNetworkRetryBudgetLoopback::rejectedBudgetPreservesFile()
     QCOMPARE(output.readAll(), QByteArrayLiteral("file-body"));
     QCOMPARE(server.requests().size(), 1);
     job.reply()->deleteLater();
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterSource_data()
+{
+    QTest::addColumn<QByteArray>("source");
+    QTest::addColumn<int>("status");
+    QTest::addColumn<int>("expectedDelayMs");
+    QTest::newRow("ordinary") << QByteArray("ordinary") << 503 << 1000;
+    QTest::newRow("trailer") << QByteArray("trailer") << 503 << 5;
+    QTest::newRow("early") << QByteArray("early") << 503 << 5;
+    QTest::newRow("followed-hint") << QByteArray("redirect") << 503 << 5;
+    QTest::newRow("429-ordinary") << QByteArray("ordinary") << 429 << 1000;
+    for (const int status : {429, 503}) {
+        for (const char *source : {"zero", "invalid", "missing", "capped"}) {
+            QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(status).arg(source)))
+                << QByteArray(source) << status << (QByteArray(source) == "capped" ? 5000 : 5);
+        }
+    }
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterSource()
+{
+    QFETCH(QByteArray, source);
+    QFETCH(int, status);
+    QFETCH(int, expectedDelayMs);
+    const QByteArray value = source == "capped"    ? "8"
+                             : source == "zero"    ? "0"
+                             : source == "invalid" ? "invalid"
+                                                   : "1";
+    auto first = HttpScriptServer::response(status, "no", "Retry-After: " + value + "\r\n");
+    if (source == "trailer") {
+        first.headers = "HTTP/1.1 503 Unavailable\r\nTransfer-Encoding: chunked\r\n"
+                        "Trailer: Retry-After\r\nConnection: close\r\n\r\n";
+        first.body    = "2\r\nno\r\n0\r\nRetry-After: 1\r\n\r\n";
+    } else if (source == "early" || source == "redirect" || source == "missing") {
+        first = HttpScriptServer::response(status, "no");
+        if (source == "early") {
+            first.headers.prepend("HTTP/1.1 103 Early Hints\r\nRetry-After: 1\r\n\r\n");
+        }
+    }
+    QList<HttpScriptServer::Response> responses{first, HttpScriptServer::response(200, "ok")};
+    if (source == "redirect") {
+        responses.prepend(
+            HttpScriptServer::response(302, {}, "Location: /final\r\nRetry-After: 8\r\n"));
+    }
+    HttpScriptServer server(responses);
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(server.url());
+    request.setFollowLocation(source == "redirect");
+    request.setRetryPolicy(
+        TestSupport::makeRetryPolicyOrFail(1, source == "capped" ? 1400ms : 10ms, 1.0, 5000ms));
+    auto *reply = manager.get(request);
+    std::optional<std::chrono::milliseconds> advertised;
+    connect(reply, &QCNetworkReply::readyRead, reply, [&] {
+        if (reply->retryAttemptCount() == 0 && reply->httpStatusCode() == status) {
+            advertised = reply->finalResponseRetryAfter();
+        }
+    });
+    QSignalSpy finished(reply, &QCNetworkReply::finished);
+    QVERIFY(reply->isFinished() || finished.wait(8000));
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(reply->retryAttemptCount(), 1);
+    QCOMPARE(server.requests().size(), responses.size());
+    const auto times    = server.requestTimes();
+    const auto interval = times.last() - times.at(times.size() - 2);
+    QCOMPARE(reply->cumulativeRetryDelay(), std::chrono::milliseconds(expectedDelayMs));
+    QVERIFY(interval >= expectedDelayMs - 10);
+    if (expectedDelayMs == 5) {
+        QVERIFY(interval < 900);
+    }
+    const auto expectedHint = source == "ordinary" ? std::optional(1000ms)
+                              : source == "capped" ? std::optional(8000ms)
+                              : source == "zero"   ? std::optional(0ms)
+                                                   : std::nullopt;
+    QCOMPARE(advertised, expectedHint);
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QCOMPARE(reply->readAll().value(), QByteArray("ok"));
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterDualSnapshots_data()
+{
+    QTest::addColumn<QByteArray>("headers");
+    QTest::addColumn<QByteArray>("body");
+    QTest::addColumn<bool>("follow");
+    QTest::addColumn<qint64>("finalMilliseconds");
+    QTest::addColumn<qint64>("nativeSeconds");
+    QTest::addColumn<int>("nativeCode");
+    const QByteArray ordinary = "HTTP/1.1 503 Unavailable\r\nRetry-After: 9\r\n";
+    QTest::newRow("complete") << ordinary + "Content-Length: 0\r\n\r\n"
+                              << QByteArray{} << false << qint64(9000) << qint64(9)
+                              << int(CURLE_OK);
+    // 末行未进入 native 语义解析时其查询为零，D3 仍按完整字段到达计算。
+    QTest::newRow("missing-final-empty-line")
+        << ordinary << QByteArray{} << false << qint64(9000) << qint64(0) << int(CURLE_OK);
+    QTest::newRow("htab-status") << QByteArray(
+        "HTTP/1.1\t503 Unavailable\r\nRetry-After: 9\r\n\r\n")
+                                 << QByteArray{} << false << qint64(9000) << qint64(9)
+                                 << int(CURLE_OK);
+    QTest::newRow("truncated-last-field") << ordinary + "Retry-After: 12" << QByteArray{} << false
+                                          << qint64(-1) << qint64(9) << int(CURLE_OK);
+    QTest::newRow("body-truncated")
+        << ordinary + "Content-Length: 8\r\n\r\n"
+        << QByteArray("short") << false << qint64(9000) << qint64(9) << int(CURLE_PARTIAL_FILE);
+    QTest::newRow("failed-follow-has-no-final-response")
+        << QByteArray("HTTP/1.1 302 Found\r\nLocation: /drop\r\nRetry-After: 8\r\n"
+                      "Content-Length: 0\r\n\r\n")
+        << QByteArray{} << true << qint64(-1) << qint64(8) << int(CURLE_GOT_NOTHING);
+    QTest::newRow("interim-only-hint")
+        << QByteArray("HTTP/1.1 103 Early Hints\r\nRetry-After: 11\r\n\r\n"
+                      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        << QByteArray{} << false << qint64(-1) << qint64(11) << int(CURLE_OK);
+    QTest::newRow("trailer-not-ordinary")
+        << QByteArray("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        << QByteArray("0\r\nRetry-After: 7\r\n\r\n") << false << qint64(-1) << qint64(0)
+        << int(CURLE_OK);
+    const QByteArray longField = "Retry-After: " + QByteArray(2025, '1');
+    QTest::newRow("trace-id-truncated-last-field") << ordinary + longField << QByteArray{} << false
+                                                   << qint64(-1) << qint64(9) << int(CURLE_OK);
+    QTest::newRow("trace-id-complete-last-field")
+        << ordinary + longField + "\r\n"
+        << QByteArray{} << false << qint64(-1) << qint64(9) << int(CURLE_OK);
+    QTest::newRow("no-hint") << QByteArray("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                             << QByteArray{} << false << qint64(-1) << qint64(0) << int(CURLE_OK);
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterDualSnapshots()
+{
+    QFETCH(QByteArray, headers);
+    QFETCH(QByteArray, body);
+    QFETCH(bool, follow);
+    QFETCH(qint64, finalMilliseconds);
+    QFETCH(qint64, nativeSeconds);
+    QFETCH(int, nativeCode);
+    const bool traceIds = QByteArray(QTest::currentDataTag()).startsWith("trace-id-");
+    if (traceIds) {
+        QCOMPARE(curl_global_trace("+lib-ids"), CURLE_OK);
+    }
+    const auto restoreTrace = qScopeGuard([traceIds] {
+        if (traceIds) {
+            curl_global_trace("-lib-ids");
+        }
+    });
+    HttpScriptServer server({{headers, body}, {}});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.setFollowLocation(follow);
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(request);
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QVERIFY(!reply->diagnosticCurlCode());
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait(3000));
+    QCOMPARE(server.requests().size(), follow ? 2 : 1);
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(nativeCode));
+    QCOMPARE(reply->libcurlRetryAfterSeconds(), std::chrono::seconds(nativeSeconds));
+    const auto expected = finalMilliseconds < 0
+                              ? std::optional<std::chrono::milliseconds>{}
+                              : std::optional(std::chrono::milliseconds(finalMilliseconds));
+    QCOMPARE(reply->finalResponseRetryAfter(), expected);
+    QTest::qWait(20);
+    QCOMPARE(reply->finalResponseRetryAfter(), expected);
+    QCOMPARE(reply->libcurlRetryAfterSeconds(), std::chrono::seconds(nativeSeconds));
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(nativeCode));
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterDateSurvivesCompletion_data()
+{
+    QTest::addColumn<bool>("incomplete");
+    QTest::addColumn<bool>("cancel");
+    QTest::newRow("slow-body") << false << false;
+    QTest::newRow("cancel-after-headers") << false << true;
+    QTest::newRow("delayed-close-without-empty-line") << true << false;
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterDateSurvivesCompletion()
+{
+    QFETCH(bool, incomplete);
+    QFETCH(bool, cancel);
+    const auto date = QDateTime::currentDateTimeUtc().addSecs(30);
+    const QByteArray field
+        = "Retry-After: "
+          + date.toString(QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'")).toLatin1() + "\r\n";
+    HttpScriptServer::Response response;
+    // 后续完整字段让 libcurl 在关闭前交付 Retry-After，避免把原生缓冲时间当成库内重算。
+    response.headers = "HTTP/1.1 200 OK\r\n" + field + "X-After: complete\r\n";
+    if (!incomplete) {
+        response.headers += "Content-Length: 4\r\n\r\n";
+        response.body = "body";
+    }
+    response.bodyDelayMs = 2200;
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    const auto before = QDateTime::currentSecsSinceEpoch();
+    auto *reply       = manager.get(QCNetworkRequest(server.url()));
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QTRY_VERIFY_WITH_TIMEOUT(reply->rawHeaderData().contains(field), 1500);
+    const auto after = QDateTime::currentSecsSinceEpoch();
+    QVERIFY(!reply->isFinished());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QVERIFY(!reply->diagnosticCurlCode());
+    const auto atHeaders = reply->finalResponseRetryAfter();
+    QCOMPARE(atHeaders.has_value(), !incomplete);
+    if (cancel) {
+        reply->cancel();
+    }
+    QVERIFY(reply->isFinished() || done.wait(5000));
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(reply->error(), cancel ? NetworkError::OperationCancelled : NetworkError::NoError);
+    const auto captured = reply->finalResponseRetryAfter();
+    QVERIFY(captured);
+    // 窗口只包围真实完整字段的到达，延迟完成不能进入日期换算时钟。
+    QVERIFY(captured->count() >= (date.toSecsSinceEpoch() - after) * 1000);
+    QVERIFY(captured->count() <= (date.toSecsSinceEpoch() - before) * 1000);
+    if (!incomplete) {
+        QCOMPARE(captured, atHeaders);
+    }
+    QCOMPARE(reply->libcurlRetryAfterSeconds().has_value(), !cancel);
+    QCOMPARE(reply->diagnosticCurlCode(),
+             cancel ? std::optional<int>{} : std::optional<int>{CURLE_OK});
+    QTest::qWait(1200);
+    QCOMPARE(reply->finalResponseRetryAfter(), captured);
+    QCOMPARE(server.requests().size(), 1);
+    QCOMPARE(reply->readAll().value(), incomplete || cancel ? QByteArray{} : QByteArray("body"));
+}
+
+void TestQCNetworkRetryBudgetLoopback::incompleteHeaderFailureDiscardsHint()
+{
+    HttpScriptServer::Response response;
+    response.headers     = "HTTP/1.1 200 OK\r\nRetry-After: 8\r\nX-After: complete\r\n";
+    response.bodyDelayMs = 2200;
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
+    request.setTimeout(1000ms);
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(request);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    // 字段已经交付但普通段未闭合；真实超时不能把候选提示确认为最终提示。
+    QTRY_VERIFY_WITH_TIMEOUT(reply->rawHeaderData().contains("Retry-After: 8\r\n"), 700);
+    QVERIFY(!reply->isFinished());
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QVERIFY(!reply->diagnosticCurlCode());
+    QVERIFY(done.wait(3000));
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(reply->error(), fromCurlCode(CURLE_OPERATION_TIMEDOUT));
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>{CURLE_OPERATION_TIMEDOUT});
+    QCOMPARE(reply->libcurlRetryAfterSeconds(), std::optional(8s));
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QCOMPARE(reply->readAll().value(), QByteArray{});
+    QCOMPARE(server.requests().size(), 1);
+    QTest::qWait(30);
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>{CURLE_OPERATION_TIMEDOUT});
+}
+
+void TestQCNetworkRetryBudgetLoopback::cancelledFollowDiscardsIntermediateHint()
+{
+    QTcpServer pendingTls;
+    QVERIFY(pendingTls.listen(QHostAddress::LocalHost, 0));
+    const auto location = "Location: https://127.0.0.1:"
+                          + QByteArray::number(pendingTls.serverPort()) + "/wait\r\n";
+    HttpScriptServer server({HttpScriptServer::response(302, {}, location + "Retry-After: 9\r\n")});
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(server.url());
+    request.setFollowLocation(true);
+    auto *reply = manager.get(request);
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    bool sawIntermediateHint = false;
+    connect(reply, &QCNetworkReply::downloadProgress, &pendingTls, [&] {
+        sawIntermediateHint |= reply->finalResponseRetryAfter().has_value();
+    });
+    // 以实际第二连接证明已跟随，不用 Location 或相同状态码推测。
+    QTRY_VERIFY_WITH_TIMEOUT(pendingTls.hasPendingConnections(), 2000);
+    QVERIFY(!sawIntermediateHint);
+    QVERIFY(!reply->finalResponseRetryAfter());
+    reply->cancel();
+    QCOMPARE(done.size(), 1);
+    QCOMPARE(reply->error(), NetworkError::OperationCancelled);
+    QVERIFY(!reply->diagnosticCurlCode());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QTest::qWait(20);
+    QCOMPARE(server.requests().size(), 1);
+    QVERIFY(!reply->finalResponseRetryAfter());
+}
+
+void TestQCNetworkRetryBudgetLoopback::nativeRetryAfterQueryFailure_data()
+{
+    QTest::addColumn<bool>("partial");
+    QTest::newRow("transfer-success") << false;
+    QTest::newRow("transfer-failure") << true;
+}
+
+void TestQCNetworkRetryBudgetLoopback::nativeRetryAfterQueryFailure()
+{
+    QFETCH(bool, partial);
+    const auto previous = qgetenv("QCURL_TEST_FORCE_GETINFO_ERROR");
+    const auto restore  = qScopeGuard([previous] {
+        previous.isNull() ? qunsetenv("QCURL_TEST_FORCE_GETINFO_ERROR")
+                          : qputenv("QCURL_TEST_FORCE_GETINFO_ERROR", previous);
+    });
+    qputenv("QCURL_TEST_FORCE_GETINFO_ERROR", "CURLINFO_RETRY_AFTER");
+    auto response = HttpScriptServer::response(503, "body", "Retry-After: 9\r\n");
+    if (partial) {
+        response.headers.replace("Content-Length: 4", "Content-Length: 8");
+    }
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    auto *reply = manager.get(QCNetworkRequest(server.url()));
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait(3000));
+    QCOMPARE(reply->error(),
+             partial ? fromCurlCode(CURLE_PARTIAL_FILE) : NetworkError::HttpServiceUnavailable);
+    QCOMPARE(reply->diagnosticCurlCode(),
+             std::optional<int>(partial ? CURLE_PARTIAL_FILE : CURLE_OK));
+    QCOMPARE(reply->finalResponseRetryAfter(), 9000ms);
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QVERIFY(reply->capabilityWarnings().join(' ').contains(QStringLiteral("CURLINFO_RETRY_AFTER")));
 }
 
 void TestQCNetworkRetryBudgetLoopback::cumulativeBudget_data()
@@ -213,8 +547,11 @@ void TestQCNetworkRetryBudgetLoopback::acceptedRetryHidesPreviousResponse_data()
 void TestQCNetworkRetryBudgetLoopback::acceptedRetryHidesPreviousResponse()
 {
     QFETCH(bool, consumeEarly);
-    HttpScriptServer server(
-        {HttpScriptServer::response(503, "failure"), HttpScriptServer::response(200, "success")});
+    // 两次正文长度不同，旧尝试的计量残留不会与成功尝试的计量混淆。
+    const QByteArray failed  = QByteArrayLiteral("failure-body");
+    const QByteArray success = QByteArrayLiteral("ok");
+    HttpScriptServer server({HttpScriptServer::response(503, failed, "Retry-After: 8\r\n"),
+                             HttpScriptServer::response(200, success)});
     QVERIFY(server.start());
     QCNetworkAccessManager manager;
     QCNetworkRequest request(server.url());
@@ -227,11 +564,16 @@ void TestQCNetworkRetryBudgetLoopback::acceptedRetryHidesPreviousResponse()
     connect(reply, &QCNetworkReply::retryAttempt, &callbackContext, [&] {
         ++retrySignals;
         QCOMPARE(reply->bytesAvailable(), 0);
+        QCOMPARE(reply->bytesReceived(), qint64(0));
         QCOMPARE(reply->httpStatusCode(), 0);
+        QVERIFY(!reply->finalResponseRetryAfter());
+        QVERIFY(!reply->libcurlRetryAfterSeconds());
+        QVERIFY(!reply->diagnosticCurlCode());
         received += reply->readAll().value_or(QByteArray());
         QTimer::singleShot(25, &callbackContext, [&] {
             waited = true;
             QCOMPARE(reply->bytesAvailable(), 0);
+            QCOMPARE(reply->bytesReceived(), qint64(0));
             received += reply->readAll().value_or(QByteArray());
         });
     });
@@ -247,7 +589,10 @@ void TestQCNetworkRetryBudgetLoopback::acceptedRetryHidesPreviousResponse()
     QCOMPARE(server.requests().size(), consumeEarly ? 1 : 2);
     QCOMPARE(retrySignals, consumeEarly ? 0 : 1);
     QCOMPARE(waited, !consumeEarly);
-    QCOMPARE(received, consumeEarly ? QByteArray("failure") : QByteArray("success"));
+    QCOMPARE(received, consumeEarly ? failed : success);
+    QCOMPARE(reply->bytesReceived(),
+             consumeEarly ? static_cast<qint64>(failed.size())
+                          : static_cast<qint64>(success.size()));
     reply->deleteLater();
 }
 
@@ -256,15 +601,15 @@ void TestQCNetworkRetryBudgetLoopback::bufferedRetryBackpressureObservation()
     constexpr qint64 limit = 1024;
     const QByteArray busy(limit, 'b');
     const QByteArray success(48 * 1024, 's');
-    HttpScriptServer server(
-        {HttpScriptServer::response(503, busy), HttpScriptServer::response(200, success)});
+    HttpScriptServer server({HttpScriptServer::response(503, busy, "Retry-After: 8\r\n"),
+                             HttpScriptServer::response(200, success)});
     QVERIFY(server.start());
     QCNetworkAccessManager manager;
     QCNetworkRequest request(server.url());
     QCOMPARE(request.setBackpressureLimitBytes(limit), QCNetworkConfigUpdateResult::Applied);
     // 若 libcurl 等待最后一块解除暂停再完成 503，total timeout 也允许本次 GET 重试。
     request.setTimeout(1500ms);
-    request.setRetryPolicy(TestSupport::makeRetryPolicyOrFail(1, 0ms));
+    request.setRetryPolicy(TestSupport::makeRetryPolicyOrFail(1, 0ms, 1.0, 20ms));
     auto *reply = manager.get(request);
     QVERIFY(reply);
 
@@ -318,6 +663,9 @@ void TestQCNetworkRetryBudgetLoopback::bufferedRetryBackpressureObservation()
         const int index      = reply->retryAttemptCount();
         auto &attempt        = attempts.at(index);
         const auto available = reply->bytesAvailable();
+        if (index == 0) {
+            QCOMPARE(reply->finalResponseRetryAfter(), 8000ms);
+        }
         // 本夹具只有原生网络路径；每次追加后同步 readyRead，读取只发生在 drain 中。
         const auto chunk = available - attempt.buffered;
         attempt.buffered = available;
@@ -334,6 +682,11 @@ void TestQCNetworkRetryBudgetLoopback::bufferedRetryBackpressureObservation()
     connect(reply, &QCNetworkReply::backpressureStateChanged, &context, [&](bool active) {
         const int index = reply->retryAttemptCount();
         attempts.at(index).activeObserved |= active;
+        if (!active && index == 1 && !reply->isFinished()) {
+            QVERIFY(!reply->finalResponseRetryAfter());
+            QVERIFY(!reply->libcurlRetryAfterSeconds());
+            QVERIFY(!reply->diagnosticCurlCode());
+        }
         qInfo() << "D-018 attempt" << index << "backpressure at-ms" << clock.elapsed() << "active"
                 << active << "available" << reply->bytesAvailable();
     });
@@ -373,6 +726,8 @@ void TestQCNetworkRetryBudgetLoopback::bufferedRetryBackpressureObservation()
     QCOMPARE(reply->error(), NetworkError::NoError);
     QCOMPARE(reply->httpStatusCode(), 200);
     QCOMPARE(received, success);
+    // 真实暂停和恢复后，重投回调不能让成功尝试的网络正文被重复计量。
+    QCOMPARE(reply->bytesReceived(), static_cast<qint64>(success.size()));
     QCOMPARE(reply->bytesAvailable(), 0);
     QCOMPARE(server.requests().size(), 2);
     QTest::qWait(30);
@@ -629,23 +984,38 @@ void TestQCNetworkRetryBudgetLoopback::retryResumeHonorsReentrantControl()
 
 void TestQCNetworkRetryBudgetLoopback::cancelAcceptedWaitingRetry()
 {
-    HttpScriptServer server({HttpScriptServer::response(503, QByteArrayLiteral("fail"))});
+    HttpScriptServer server({HttpScriptServer::response(503, "fail", "Retry-After: 8\r\n")});
     QVERIFY(server.start());
     QCNetworkAccessManager manager;
     auto policy = TestSupport::makeRetryPolicyOrFail(2, 200ms, 1.0, 200ms);
     QCNetworkRequest request(server.url());
     request.setRetryPolicy(policy);
-    auto *reply = manager.get(request);
+    auto *reply  = manager.get(request);
+    bool sawHint = false;
+    connect(reply, &QCNetworkReply::readyRead, reply, [&] {
+        QCOMPARE(reply->finalResponseRetryAfter(), 8000ms);
+        sawHint = true;
+    });
     connect(reply, &QCNetworkReply::retryAttempt, reply, [reply]() {
-        QTimer::singleShot(0, reply, [reply]() { reply->cancel(); });
+        QVERIFY(!reply->finalResponseRetryAfter());
+        QVERIFY(!reply->libcurlRetryAfterSeconds());
+        QVERIFY(!reply->diagnosticCurlCode());
+        QTimer::singleShot(25, reply, [reply]() { reply->cancel(); });
     });
     QSignalSpy done(reply, &QCNetworkReply::finished);
     QVERIFY(done.wait(3000));
+    QVERIFY(sawHint);
     QCOMPARE(reply->state(), ReplyState::Cancelled);
     QCOMPARE(reply->retryAttemptCount(), 1);
-    QCOMPARE(reply->cumulativeRetryDelay(), 100ms);
-    QTest::qWait(150);
+    QCOMPARE(reply->cumulativeRetryDelay(), 200ms);
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QVERIFY(!reply->diagnosticCurlCode());
+    QTest::qWait(250);
     QCOMPARE(server.requests().size(), 1);
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QCOMPARE(reply->cumulativeRetryDelay(), 200ms);
     reply->deleteLater();
 }
 

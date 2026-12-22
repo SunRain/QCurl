@@ -114,6 +114,7 @@ const QSharedPointer<QCNetworkReplyTransferState> &QCCurlMultiTransferRecord::tr
 void QCCurlMultiTransferRecord::publishActiveHandle() noexcept
 {
     if (m_transferState) {
+        m_transferState->responseConnectionReused.reset();
         m_transferState->activeEasyHandle = handle();
     }
     if (m_persistent.borrow) {
@@ -355,6 +356,7 @@ int QCCurlMultiTransferRecord::progressCallback(
 int QCCurlMultiTransferRecord::debugCallback(
     CURL *handle, curl_infotype type, char *data, size_t size, void *userdata)
 {
+    Internal::ReplyCurlCallbackScope callbackScope;
     auto *record = static_cast<QCCurlMultiTransferRecord *>(userdata);
     auto *state  = record ? record->m_transferState.data() : nullptr;
     if (!state) {
@@ -364,6 +366,19 @@ int QCCurlMultiTransferRecord::debugCallback(
         return 0;
     }
 
+    if (record->m_observer && handle == record->handle()) {
+        state->response.observeNativeFollow(handle);
+        if (type == CURLINFO_HEADER_IN) {
+            state->response.observeNativeHeader();
+        }
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        Internal::observeReplyTraceForTest(record->m_observer.data(),
+                                           handle,
+                                           record->handle(),
+                                           type,
+                                           QByteArrayView(data, static_cast<qsizetype>(size)));
+#endif
+    }
     if (!state->debugTraceEnabled) {
         return 0;
     }

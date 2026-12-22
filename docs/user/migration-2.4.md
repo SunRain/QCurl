@@ -41,6 +41,11 @@ for (const auto &[name, value] : request.rawHeaders()) {
 自动字段抑制，不是通用的删头操作。缓存不能表示多值的 Vary 维度会拒绝命中和入库，
 重复幂等键不能开启非幂等请求重试，没有旧存储或旧遍历兼容层。
 
+Blocking 的 HTTP 错误、截断和取消结果保留本次已收到且允许保留的正文、普通响应头和接收量，
+设备输出不再复制为内存正文；错误身份不因此改变。Core 与 Blocking 的 `bytesReceived()`
+统一表示网络正文传输字节，gzip 解压后的正文长度应另按交付统计。
+普通头查询不包含 Trailer；Core 原始 header 回调字节仍保留 Trailer 和各响应段。
+
 ## 2. Reply 错误信号改为 `errorOccurred`
 
 `QCNetworkReply::error(NetworkError)` 信号删除，改用 `errorOccurred(NetworkError)`。无参 `error() const` 错误码查询保留；不要把查询代码一并替换。
@@ -181,13 +186,25 @@ if (timeoutMs.has_value()) {
 
 ## 9. Retry-After、Cookie 与响应边界
 
-### 503 与极值等待
+### 双查询与可选原生诊断
 
-自动重试在 HTTP 503 与 429 分支共同解析 `Retry-After`，支持秒数和 HTTP-date。它不会自动开启 retry，也不会绕过方法幂等性、body 可重放性、次数、`maxDelay`、累计等待或总耗时预算；服务端建议仍受策略上限约束。
+旧 `retryAfterDelay()` 移除，改用 `finalResponseRetryAfter()`，类型仍为可选毫秒。
+新增 `libcurlRetryAfterSeconds()`，返回可选秒，只观察已结束 native attempt 的实际值。
+二者不互相补值；自动重试固定使用最终普通段 D3，同段末字段决定且到达时固定。
+完整段后正文失败/取消保留建议；仅缺末空行的原生成功响应可在完成点确认。
+已跟随后无新目标段时不沿用中间建议。详细示例、21,600 秒 D3 上限及预算优先级只在
+[配置正文](configuration.md#retry-after-dual-api)维护。
 
-`reply->retryAfterDelay()` 仍是 owner-thread 查询：读取最终响应头的第一个匹配字段，不依赖自动重试是否开启，也不修改计数。合法的 0 返回 `0ms`，过去的 HTTP-date 返回 0；缺失、空值、负值和无效文本返回 `std::nullopt`。**可解析的非负秒数或日期差超过毫秒表示范围时，饱和到 `std::chrono::milliseconds::max()`，不再因毫秒乘法越界返回空值。** 无法解析为支持的数值或日期的文本仍是非法值，不承诺任意长度的十进制串都可饱和。
+Core / Blocking 的 `diagnosticCurlCode()` 从 `int` 改为 `std::optional<int>`，
+`QCBlockingNetworkResult::setDiagnosticCurlCode(int)` 公开入口移除，无别名或兼容壳。
+人工结果、纯缓存/mock、执行前拒绝、无完成结果的直接取消为空，真实 `CURLE_OK` 为有值零。
+同步更新整数转换、日志和 JSON：先判高层 `error()`，再判 optional；缺值输出 `null` 而非零。
+304 或网络失败后的缓存回放保留实际 native 快照，不把缓存成功改写为原生成功。
+复制、移动、交换 Blocking 结果保留内部真实快照，不再由 consumer 人工填值。
+所有消费端必须重编，不可混用返回类型变更前的旧二进制和新 DSO。
 
-定时器等待须保持该毫秒语义，不因转换为更细时间单位溢出而提前重试。依赖旧“超大值等同于无建议”行为的应用须调整预算；业务解析器如另有重复字段聚合规则，不应机械替换成该 getter。
+
+
 
 ### Secure cookie 的 URL 过滤
 
@@ -204,7 +221,7 @@ if (timeoutMs.has_value()) {
 
 ### 其余可见修复
 
-- 每次 attempt 累计原始响应头上限为 1 MiB；超限返回 `BodyTooLarge` 并安全终止，不再无限累积。上限是字节数，不是单个字段长度。
+- 每次 native attempt 的原始 header callback 流上限为 8 MiB，含中间段及 Trailer；超限前拒绝整个回调块，保留原始前缀。没有更优先的错误时返回 `BodyTooLarge`，不以该字节预算承诺总内存或任意输入下的停止点一致。
 - 借用上传设备销毁后不再被视为可重放的空 body。调用方仍须让设备存活到请求结束；Blocking 读取失败使用 `InputDeviceError`，重放失败使用 `ReplayNotSupported`，不依赖英文错误文本分类。
 - 重试清理背压/上传暂停状态时发布对应解除通知，并尊重同步槽的取消或销毁；mock 在 Running 通知期间已终态则不再启动后续等待。
 - 缓存身份尊重空 raw header 的覆盖意图；重复设置同名缓存元数据头会替换去重。空磁盘缓存目录被拒绝，不退到扫描工作目录。没有新的磁盘格式迁移或旧格式兼容层。

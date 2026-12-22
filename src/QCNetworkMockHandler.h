@@ -184,7 +184,7 @@ public:
 
     /**
      * @brief 模拟错误响应（指定 HTTP method）
-     * @note error 用于模拟 libcurl 层网络错误；HTTP 错误推荐用 statusCode>=400 的 mockResponse。
+     * @note 传输错误没有 HTTP 响应，状态码为 0。模拟 HTTP 错误请用 statusCode >= 400 的 mockResponse。
      */
     void mockError(HttpMethod method,
                    const QUrl &url,
@@ -196,6 +196,7 @@ public:
 
     /**
      * @brief 追加模拟错误响应（序列）
+     * @note 传输错误的 HTTP 状态码为 0。指定 HTTP 响应状态请用 enqueueResponse。
      */
     void enqueueError(HttpMethod method,
                       const QUrl &url,

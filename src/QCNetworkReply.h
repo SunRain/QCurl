@@ -217,9 +217,27 @@ public:
     [[nodiscard]] int httpStatusCode() const noexcept;
     /// 返回请求耗时（毫秒）。
     [[nodiscard]] qint64 durationMs() const noexcept;
-    /// 返回最终响应头中的 Retry-After；缺失或非法时返回空值，仅在所属线程调用。
-    /// 合法秒数或 HTTP-date 超出毫秒表示范围时饱和至 milliseconds::max()。
-    [[nodiscard]] std::optional<std::chrono::milliseconds> retryAfterDelay() const;
+    /**
+     * @brief 返回最终目标普通响应的 Retry-After 建议，单位为毫秒。
+     *
+     * 完整字段到达时计算，目标段确认后发布；同段最后一条决定，缺失、非法或截断
+     * 返回空值。合法零与过去日期为 0ms，建议上限为当前 bundled 基准的 21,600 秒。
+     * 1xx、已跟随中间段与 Trailer 不参与。仅缺末空行的完整字段可在原生成功完成时
+     * 确认；头段已确认后正文失败或直接取消仍保留，延迟读取不重新计算日期。
+     * 缓存/mock 使用公开普通头，新段及接受重试后清旧值；与原生查询不互相补值。
+     * 仅在所属线程读取保存值，不访问 easy handle；自动重试固定消费本查询。
+     */
+    [[nodiscard]] std::optional<std::chrono::milliseconds> finalResponseRetryAfter() const;
+
+    /**
+     * @brief 返回本次已结束 native attempt 的 CURLINFO_RETRY_AFTER 秒数快照。
+     *
+     * 查询成功时保留原值（包括零）；尚未完成、纯缓存/mock 或查询失败时为空。
+     * 真实网络失败仍查询；回放不清除已取得值，接受重试后清空。所属线程读取，
+     * 不访问已清理的 easy handle，不参与自动重试计划。
+     */
+    [[nodiscard]] std::optional<std::chrono::seconds> libcurlRetryAfterSeconds() const;
+
     /// 返回本 Reply 已接受的重试次数，不包含初次传输。
     [[nodiscard]] int retryAttemptCount() const noexcept;
     /// 返回本 Reply 已接受的累计重试等待，不包含传输耗时。
@@ -242,15 +260,15 @@ public:
     /**
      * @brief 返回与最终结果对应的 libcurl 传输返回码。
      *
-     * 非终态返回 0；终态只保留最终尝试的实际返回码，不提供重试历史。
-     * 0 既可能表示 CURLE_OK，也可能表示没有适用的传输返回码（如缓存、模拟结果、
-     * 执行前拒绝或直接取消）；必须结合 error() 和 httpStatusCode() 判断结果。
-     * 已取得的传输返回码不会因设备错误等更具体的高层分类而丢失。
+     * 空值表示未取得真实完成结果；有值 0 表示真实 CURLE_OK，非零为实际 CURLcode。
+     * 非终态、本地拒绝、纯缓存/mock 和没有完成结果的直接取消为空；HTTP 错误仍可为 0。
+     * 304 合并和失败后的缓存回退保留已取得结果；高层成功只由 error() 判断。
+     * 已取得的结果不会因更具体的高层设备错误分类而丢失，接受新 attempt 后清除。
      *
-     * @note 值在首次终态通知前确定，之后不再变化。只能在 reply 所属线程调用；
-     * 复制出的整数在 reply 销毁后仍有效，但本接口不保证跨线程访问 reply 安全。
+     * @note 首次终态通知前冻结，之后不再变化。只能在 reply 所属线程调用；
+     * 复制出的 optional 在 reply 销毁后仍有效，但本接口不保证跨线程访问 reply 安全。
      */
-    [[nodiscard]] int diagnosticCurlCode() const noexcept;
+    [[nodiscard]] std::optional<int> diagnosticCurlCode() const noexcept;
     /**
      * @brief 仅在最终错误由接收空闲时限导致时为真。
      *
@@ -305,7 +323,7 @@ public:
      * @return 0 表示未启用
      */
     [[nodiscard]] qint64 backpressureBufferedBytesPeak() const noexcept;
-    /// 返回当前已接收字节数。
+    /// 返回本次响应已接收的网络正文传输字节数；不按自动解压后的大小计量。
     [[nodiscard]] qint64 bytesReceived() const noexcept;
     /// 返回当前预期总字节数；未知时可能为 0 或负值映射结果。
     [[nodiscard]] qint64 bytesTotal() const noexcept;

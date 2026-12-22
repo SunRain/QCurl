@@ -60,8 +60,10 @@ private Q_SLOTS:
     void testFinalHeaderBlockOnlyExposesLastResponseHeaders();
     void retryAfterParsing_data();
     void retryAfterParsing();
-    void retryAfterHttpDateUsesQueryClock();
+    void retryAfterHttpDateIsCapturedAtHeaderArrival();
+    void retryAfterUsesLastFinalOrdinaryHeader();
     void exchangeTimingUsesFinalBlock();
+    void nativeAcceptedWhitespaceKeepsFinalResponse();
     void oversizedHeadersAbortWithoutGrowingBuffer();
     void seekCallbackDefersReentrantCancellation();
     void wrongThreadDestructionDoesNotMutateOwnerProperties();
@@ -156,7 +158,7 @@ void TestQCNetworkResponseHeadersOffline::testFinalHeaderBlockOnlyExposesLastRes
     QVERIFY(reply->hasRawHeader(QByteArrayLiteral("Content-Type")));
     QVERIFY(!reply->hasRawHeader(QByteArrayLiteral("X-Interim")));
     QVERIFY(!reply->hasRawHeader(QByteArrayLiteral("Location")));
-    QVERIFY(!reply->retryAfterDelay());
+    QVERIFY(!reply->finalResponseRetryAfter());
     QCOMPARE(reply->retryAttemptCount(), 0);
     QCOMPARE(reply->cumulativeRetryDelay().count(), 0);
 
@@ -175,13 +177,11 @@ void TestQCNetworkResponseHeadersOffline::retryAfterParsing_data()
     QTest::newRow("empty") << QByteArray() << qint64(-1);
     QTest::newRow("invalid") << QByteArray("not-a-date") << qint64(-1);
     QTest::newRow("negative") << QByteArray("-1") << qint64(-1);
+    QTest::newRow("numeric-date-first") << QByteArray("20000101") << qint64(0);
     QTest::newRow("zero") << QByteArray("0") << qint64(0);
     QTest::newRow("trimmed-seconds") << QByteArray(" 2 ") << qint64(2000);
-    const auto maximumSeconds = std::numeric_limits<qint64>::max() / 1000;
-    QTest::newRow("maximum-seconds")
-        << QByteArray::number(maximumSeconds) << qint64(maximumSeconds * 1000);
-    QTest::newRow("milliseconds-overflow") << QByteArray::number(maximumSeconds + 1)
-                                           << qint64(std::chrono::milliseconds::max().count());
+    QTest::newRow("maximum-seconds") << QByteArray("21600") << qint64(21600000);
+    QTest::newRow("above-native-maximum") << QByteArray("86400") << qint64(21600000);
     QTest::newRow("integer-overflow") << QByteArray("999999999999999999999999999") << qint64(-1);
 }
 
@@ -193,26 +193,78 @@ void TestQCNetworkResponseHeadersOffline::retryAfterParsing()
     QVERIFY(
         response.appendHeaders(QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\nrEtRy-AfTeR: ")
                                + value + QByteArrayLiteral("\r\n\r\n")));
-    const auto result = response.retryAfterDelay(1700000000);
+    const auto result = response.finalResponseRetryAfter();
     QCOMPARE(result.has_value(), expectedMs >= 0);
     if (result) {
         QCOMPARE(result->count(), expectedMs);
     }
     response.resetForAttempt();
-    QVERIFY(!response.retryAfterDelay(1700000000));
+    QVERIFY(!response.finalResponseRetryAfter());
 }
 
-void TestQCNetworkResponseHeadersOffline::retryAfterHttpDateUsesQueryClock()
+void TestQCNetworkResponseHeadersOffline::retryAfterHttpDateIsCapturedAtHeaderArrival()
+{
+    const auto future = QDateTime::currentDateTimeUtc()
+                            .addSecs(20)
+                            .toString(QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"))
+                            .toLatin1();
+    Internal::QCReplyResponse response;
+    QVERIFY(response.appendHeaders(QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\n"
+                                                     "Retry-After: ")
+                                   + future + QByteArrayLiteral("\r\n\r\n")));
+    const auto captured = response.finalResponseRetryAfter();
+    QVERIFY(captured.has_value());
+    QTest::qWait(1200);
+    QCOMPARE(response.finalResponseRetryAfter(), captured);
+
+    Internal::QCReplyResponse epoch;
+    QVERIFY(epoch.appendHeaders(
+        QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\n"
+                          "Retry-After: Thu, 01 Jan 1970 00:00:00 GMT\r\n\r\n")));
+    QCOMPARE(epoch.finalResponseRetryAfter(), std::chrono::milliseconds(0));
+    Internal::QCReplyResponse beforeEpoch;
+    QVERIFY(beforeEpoch.appendHeaders(
+        QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\n"
+                          "Retry-After: Wed, 31 Dec 1969 23:59:58 GMT\r\n\r\n")));
+    QCOMPARE(beforeEpoch.finalResponseRetryAfter(), std::chrono::milliseconds(0));
+}
+
+void TestQCNetworkResponseHeadersOffline::retryAfterUsesLastFinalOrdinaryHeader()
 {
     Internal::QCReplyResponse response;
-    QVERIFY(response.appendHeaders(
-        QByteArrayLiteral("HTTP/1.1 429 Too Many Requests\r\n"
-                          "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n\r\n")));
-    constexpr std::time_t kDate = 1445412480;
-    QCOMPARE(response.retryAfterDelay(kDate - 3)->count(), 3000);
-    QCOMPARE(response.retryAfterDelay(kDate - 1)->count(), 1000);
-    QCOMPARE(response.retryAfterDelay(kDate)->count(), 0);
-    QCOMPARE(response.retryAfterDelay(kDate + 1)->count(), 0);
+    QVERIFY(response.appendHeaders(QByteArrayLiteral("HTTP/1.1 103 Early Hints\r\n"
+                                                     "Retry-After: 11\r\n\r\n")));
+    QVERIFY(!response.finalResponseRetryAfter());
+    QVERIFY(response.appendHeaders(QByteArrayLiteral("HTTP/1.1 503 Unavailable\r\n"
+                                                     "Retry-After: 1\r\n"
+                                                     "Retry-After: 3\r\n\r\n")));
+    QCOMPARE(response.finalResponseRetryAfter(), std::chrono::milliseconds(3000));
+    response.resetForAttempt();
+    QVERIFY(response.appendHeaders("HTTP/1.1 503 Unavailable\r\n"));
+    QVERIFY(response.appendHeaders("Retry-After: 3\r\n"));
+    QVERIFY(response.appendHeaders("\r\n"));
+    QCOMPARE(response.finalResponseRetryAfter(), std::chrono::milliseconds(3000));
+    QVERIFY(response.appendHeaders(QByteArrayLiteral("Retry-After: 17\r\n")));
+    QCOMPARE(response.finalResponseRetryAfter(), std::chrono::milliseconds(3000));
+
+    QVERIFY(response.appendHeaders(QByteArrayLiteral("HTTP/1.1 503 Unavailable\r\n"
+                                                     "Retry-After: 3\r\n"
+                                                     "Retry-After: invalid\r\n\r\n")));
+    QVERIFY(!response.finalResponseRetryAfter());
+    response.applyReplayHeaders(503,
+                                {},
+                                QByteArray("HTTP/1.1 503 Unavailable\r\n"
+                                           "Retry-After: 9\r\nRetry-After: 12"));
+    QVERIFY(!response.finalResponseRetryAfter());
+}
+
+void TestQCNetworkResponseHeadersOffline::nativeAcceptedWhitespaceKeepsFinalResponse()
+{
+    Internal::QCReplyResponse response;
+    QVERIFY(response.appendHeaders("HTTP/1.1\t503 Unavailable\r\n"));
+    QVERIFY(response.appendHeaders("Retry-After: 9\r\n\r\n"));
+    QCOMPARE(response.status(), 503);
+    QCOMPARE(response.finalResponseRetryAfter(), std::chrono::milliseconds(9000));
 }
 
 void TestQCNetworkResponseHeadersOffline::exchangeTimingUsesFinalBlock()
@@ -227,16 +279,20 @@ void TestQCNetworkResponseHeadersOffline::exchangeTimingUsesFinalBlock()
     QVERIFY(response.appendHeaders("\r\n"));
     QVERIFY(!response.exchangeTiming());
     const auto before = QDateTime::currentDateTimeUtc();
-    QVERIFY(response.appendHeaders("HTTP/1.1 200 OK\r\n"));
+    QVERIFY(response.appendHeaders("HTTP/1.1 200 OK\r\nX-Scope: initial\r\n"));
     QVERIFY(!response.exchangeTiming());
     QVERIFY(response.appendHeaders("\r\n"));
     QVERIFY(response.exchangeTiming());
+    QCOMPARE(response.rawHeader(QByteArrayLiteral("X-Scope")), QByteArrayLiteral("initial"));
     const auto timing = *response.exchangeTiming();
     QVERIFY(timing.responseTime >= before);
     QVERIFY(timing.responseTime <= QDateTime::currentDateTimeUtc());
     QVERIFY(timing.responseDelayMs >= 0);
-    QVERIFY(response.appendHeaders("X-Trailer: trailer\r\n"));
+    QVERIFY(response.appendHeaders("X-Scope: trailer\r\nX-End: tail\r\n"));
     QVERIFY(response.appendHeaders("\r\n"));
+    QCOMPARE(response.rawHeader(QByteArrayLiteral("X-Scope")), QByteArrayLiteral("initial"));
+    QVERIFY(!response.hasRawHeader(QByteArrayLiteral("X-End")));
+    QVERIFY(response.rawHeaderData().contains("X-End: tail\r\n"));
     QCOMPARE(response.exchangeTiming()->responseTime, timing.responseTime);
     QCOMPARE(response.exchangeTiming()->responseDelayMs, timing.responseDelayMs);
     response.beginExchange();
@@ -253,11 +309,14 @@ void TestQCNetworkResponseHeadersOffline::oversizedHeadersAbortWithoutGrowingBuf
 {
     Internal::CurlPlan plan;
     QCNetworkReplyTransferState state(plan);
-    QByteArray data(1024 * 1024, 'x');
+    QByteArray data(8 * 1024 * 1024 - 1, 'x');
     QCOMPARE(Internal::headerReplyCurlCallback(data.data(), 1, data.size(), &state),
              static_cast<size_t>(data.size()));
+    QCOMPARE(state.response.rawHeaderData().size(), data.size());
+    char extra = 'x';
+    QCOMPARE(Internal::headerReplyCurlCallback(&extra, 1, 1, &state), size_t(1));
     const QByteArray before = state.response.rawHeaderData();
-    char extra              = 'x';
+    QCOMPARE(before.size(), qsizetype(8 * 1024 * 1024));
     QCOMPARE(Internal::headerReplyCurlCallback(&extra, 1, 1, &state), size_t(0));
     QCOMPARE(state.response.rawHeaderData(), before);
     QCOMPARE(state.lifecycle.error(), NetworkError::BodyTooLarge);
@@ -268,9 +327,25 @@ void TestQCNetworkResponseHeadersOffline::oversizedHeadersAbortWithoutGrowingBuf
                                                                false,
                                                                false);
     QCOMPARE(outcome.error, NetworkError::BodyTooLarge);
+    const auto timeout = state.lifecycle.classifyNetworkResult(CURLE_OPERATION_TIMEDOUT,
+                                                               200,
+                                                               std::nullopt,
+                                                               false,
+                                                               false);
+    QCOMPARE(timeout.error, NetworkError::ConnectionTimeout);
+    QVERIFY(timeout.message.contains(QStringLiteral("8 MiB")));
     QCOMPARE(Internal::headerReplyCurlCallback(&extra, std::numeric_limits<size_t>::max(), 2, &state),
              size_t(0));
     QCOMPARE(state.response.rawHeaderData(), before);
+    state.response.resetForAttempt();
+    state.lifecycle.resetForRetry();
+    QCOMPARE(Internal::headerReplyCurlCallback(&extra, 1, 1, &state), size_t(1));
+    QCOMPARE(state.response.rawHeaderData(), QByteArray("x"));
+    state.lifecycle.recordError(NetworkError::OperationCancelled, QStringLiteral("调用者取消"));
+    QCOMPARE(Internal::headerReplyCurlCallback(data.data(), 1, data.size(), &state),
+             static_cast<size_t>(data.size()));
+    QCOMPARE(Internal::headerReplyCurlCallback(&extra, 1, 1, &state), size_t(0));
+    QCOMPARE(state.lifecycle.error(), NetworkError::OperationCancelled);
 }
 
 void TestQCNetworkResponseHeadersOffline::seekCallbackDefersReentrantCancellation()
@@ -348,10 +423,8 @@ void TestQCNetworkResponseHeadersOffline::extremeRetryAfterDatesSaturate()
 {
     Internal::QCReplyResponse response;
     QVERIFY(response.appendHeaders("HTTP/1.1 503 Unavailable\r\n"
-                                   "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n\r\n"));
-    const auto delay = response.retryAfterDelay(std::numeric_limits<std::time_t>::min());
-    QVERIFY(delay.has_value());
-    QCOMPARE(*delay, std::chrono::milliseconds::max());
+                                   "Retry-After: 86400\r\n\r\n"));
+    QCOMPARE(response.finalResponseRetryAfter(), std::chrono::milliseconds(21600000));
 }
 
 void TestQCNetworkResponseHeadersOffline::terminalClassificationPreservesIdleTimeout()

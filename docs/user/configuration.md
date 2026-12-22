@@ -28,6 +28,7 @@
 - raw-body 从调用时的当前 `pos()` 开始读；需要重定向、重试或认证协商重发 body 时，设备必须能 seek 回起点。
 - POST 未知长度只支持 HTTP/1.1 chunked raw-body；PUT 必须有已知长度或可从 seekable device 推导。
 - async raw-body 可以通过 `readyRead()` 从 source-not-ready 恢复；sync raw-body 遇到 `read() == 0 && !atEnd()` 会失败。
+- Core `QCNetworkReply::bytesReceived()` 与 Blocking 结果的 `bytesReceived()` 计量网络正文传输字节，不是解压后的交付正文长度；因此 gzip 响应中两者可以不同。设备写入量/应用读取量应由调用方按各自实际交付记录。
 - `QCNetworkMultipartBody::fromSingleFileDevice(device, ...)` 在构造阶段只校验 source device、长度和 seek 能力；返回空值表示构造失败并通过 `error` 给出原因。发送阶段仍要求 source device、wrapper device、manager/reply 在同一线程，并拒绝 unknown-size/sequential source。
 
 代理默认行为：
@@ -74,7 +75,7 @@ request.setTimeoutConfig(timeout);
 接收空闲到期以 `NetworkError::ConnectionTimeout` 完成，`isReceiveIdleTimeout()` 在最终
 错误确由此导致时为真。重试或缓存回退成功、取消、total/low-speed 和其他错误不继承来源。
 该事实与 `diagnosticCurlCode()` 独立：后者只保留最终尝试的实际 libcurl 结果，没有适用
-原生结果（包括 mock 或主动 detach）时为 0，不能将高层超时换算为原生码 28。
+原生结果（包括 mock 或尚未完成的主动 detach）时为 `std::nullopt`，不能将高层超时换算为原生码 28。
 两个查询均在首次终态通知前确定并保持不变，须在 reply 所属线程读取。
 
 Blocking Extras 在完成共同纯值校验后，仅对生效正值返回 `UnsupportedCapability`，且不发送
@@ -476,13 +477,93 @@ GET 和设备下载均省略 Cookie 头。
 包含传输与重试等待，不计初次排队。两项都只在决定下一次重试时检查，恰好达到上限允许，
 拒绝时保留本次错误、正文和输出，不中断首个或正在传输的请求，也不替代传输超时。
 
-在 Reply 所属线程读取 `retryAttemptCount()`、`cumulativeRetryDelay()` 和 `retryAfterDelay()`。
-次数不含首次传输，累计量不是实际睡眠时间；最终头中的合法 0 为 0 ms，缺失、非法、
-负值或非法文本的 Retry-After 返回 `nullopt`；HTTP-date 按查询时刻计算，过去日期为 0。
-可解析的非负秒数或日期差超过毫秒范围时饱和到 `std::chrono::milliseconds::max()`；
-查询取最终头的第一个匹配字段，不聚合重复值。getter 不依赖是否开启重试，不增加计数或预算。
-自动重试在 429 与 503 分支共同使用相同解析算法；服务端建议仍受 `maxDelay`、重试资格及两项预算约束。
-等待不能因定时器单位转换溢出而提前。预算检查先于输出回滚，其既有策略优先关系保持不变。
+<a id="retry-after-dual-api"></a>
+### Retry-After 双查询与原生诊断
+
+`retryAttemptCount()` 不含初次传输，`cumulativeRetryDelay()` 是已接受的计划等待，
+不是实际睡眠时间。两个 Retry-After getter 在 Reply 所属线程读取，各自只表示一个范围：
+
+| 查询 | 单位与范围 | 空值与零 |
+|---|---|---|
+| `finalResponseRetryAfter()` | 可选毫秒；最终目标普通响应段的 D3 建议 | 缺失或无效为 `nullopt`；合法零、过去日期为 `0ms` |
+| `libcurlRetryAfterSeconds()` | 可选秒；当前已结束 native easy attempt 的实际 getinfo 快照 | 未执行/未完成或查询失败为 `nullopt`；成功查询保留实际 `0s`，不附加 D3 上限 |
+
+D3 在完整字段到达时计算，同段最后一条决定结果；非法或截断末项不回退。
+新普通段、新 attempt 清除旧值；103、已跟随的中间重定向和 Trailer 不参与。
+普通段完整后正文失败或直接取消仍保留该段建议；仅缺末空行时，只有原生成功完成、
+目标归属明确且决定字段完整才在完成点确认，不重新计算日期。
+已跟随后下一跳在状态行前失败时 D3 为空，native 秒值仍按 getinfo 实际结果保存。
+
+先按 HTTP-date 解释，再按非负十进制秒数解释；D3 建议上限为当前 bundled 基准的
+21,600 秒，不是 HTTP 的永久上限。慢正文、完成点确认和延迟查询不扣减已固定建议。
+native 缺失/非法字段均可能返回 `0s`，因此零既不证明字段存在，也不证明请求成功。
+
+自动重试只对现有资格集合中的 429/503 使用 D3，不使用 native 秒值补值或回退。
+正建议 `S` 与 equal-jitter 退避 `B` 产生 `min(max(B, S), maxDelay)`；零或无值沿用 `B`。
+`maxDelay` 可以使计划短于完整建议；不承诺始终等待足额服务端建议。
+预算相等允许，超预算不重试，不为凑预算缩短计划。接受重试后、流控恢复及
+`retryAttempt` 等首次可重入通知前清除两项旧建议和 native 诊断；等待取消不退还累计量。
+
+以下输入假定没有触发新 attempt；native 栏只列当前 bundled 可确认的结果，
+重复字段、重定向与日期始终以本次 getinfo 的实际快照为准，不把 D3 当作 native 期望值。
+
+| 服务端输入或结束方式 | D3 查询结果 | native 查询说明 |
+|---|---|---|
+| 最终完整 `Retry-After: 8` | `8000ms` | 成功查询为 `8s` |
+| 没有字段 | `nullopt` | 完成后成功查询通常为 `0s` |
+| 末项为 `invalid` 或空字段 | `nullopt`，不回退此前合法值 | 成功查询保留原生值，不能据 `0s` 区分缺失与非法 |
+| 合法 `0` 或已过去的 HTTP-date | `0ms`，不是无值 | 成功查询为原生 `0s` |
+| 完整合法十进制 `999999` | `21600000ms`，按 D3 上限收敛 | 不在 QCurl 中另加 D3 上限；保留底层实际秒值 |
+| 超过整数表示范围的纯数字 | `nullopt` | 不用 native 查询补回 D3 |
+| 中间 302 含 `8`，已跟随后最终 200 不含该字段 | `nullopt` | 可以保留前段原生建议；以 getinfo 为准 |
+| 已跟随 302 后，下一跳未返回状态行便断开 | `nullopt` | 当前 `/dead → /drop` 样本为 `8s`、native code `52` |
+| 没有跟随的最终完整 302 含 `8` | `8000ms` | 与 D3 独立保存该次原生查询 |
+| 仅 103 含建议，或仅 Trailer 含建议 | `nullopt` | libcurl 的收集范围与 D3 不同，不能互相补值 |
+| 同段先 `8`、后 `invalid` | `nullopt` | 不拿原生结果恢复被非法末项清除的 D3 |
+| 503 字段完整，仅缺头段末空行，且原生成功完成 | 完成点确认，仍为到达时算出的 `8000ms` | 原生可能未采纳最后字段，必须保留实际查询结果 |
+| 最后一条 Retry-After 本身截断，或未闭合段随传输失败结束 | `nullopt` | 成功 getinfo 仍独立保留；不修补输入 |
+| 普通头完整确认后，正文失败或调用者直接取消 | 保留已确认的 `8000ms` | 真实 DONE 可有值；直接取消未取得 DONE 时为空 |
+| 503 接受重试后，最终 200 没有建议 | 等待时及最终均为 `nullopt` | 等待时为空；最后只保留 200 attempt 的实际查询 |
+
+**计划不等于查询。** 例如最终建议为 8 秒、本次客户端退避为 700 毫秒、
+`maxDelay` 为 5 秒，D3 仍返回 `8000ms`，但计划为
+`min(max(700ms, 8000ms), 5000ms) = 5000ms`。累计可用预算为 4999 毫秒时
+不重试；恰好为 5000 毫秒时允许。合法零建议不会强制立即重试，本例仍采用
+700 毫秒客户端退避。日期在字段到达时固定，慢正文与晚读不会重新倒计时。
+
+Core 与 Blocking 的 `diagnosticCurlCode()` 均返回 `std::optional<int>`。
+只从真实 `CURLMSG_DONE` / `curl_easy_perform()` 保存：有值 `0` 为真实 `CURLE_OK`，
+非零为实际完成码，未取得结果为 `nullopt`。人工 Blocking `success/failure`、纯缓存/mock、
+执行前拒绝和无完成结果的直接取消均不伪造零。Blocking 没有公开诊断 setter。
+Core 非终态查询为空，首次终态通知前冻结，终态后稳定；getter 不访问已清理的 easy。
+
+在已连接 `finished()` 的所属线程槽中，先处理高层错误，再记录各域：
+
+```cpp
+const auto error = reply->error();
+if (error != QCurl::NetworkError::NoError) {
+    qWarning() << "QCurl 高层错误" << static_cast<int>(error) << reply->errorString();
+}
+const auto native = reply->diagnosticCurlCode();
+qInfo() << "libcurl 完成码"
+        << (native ? QString::number(*native) : QStringLiteral("无值"));
+const auto finalHint = reply->finalResponseRetryAfter();
+const auto nativeHint = reply->libcurlRetryAfterSeconds();
+qInfo() << "最终普通响应建议 ms"
+        << (finalHint ? QString::number(finalHint->count()) : QStringLiteral("无值"));
+qInfo() << "libcurl 原生建议 s"
+        << (nativeHint ? QString::number(nativeHint->count()) : QStringLiteral("无值"));
+```
+
+JSON 必须把无值写为 `null`，真实零写为 `0`，不能通过 `value_or(0)` 混淆。
+HTTP 404 可以有 native `0`；缓存回退成功也可以保留实际失败码（例如 `52`），
+整体成功始终判断 `error() == NetworkError::NoError`，不由 native 值决定。
+直接取消没有 DONE 时，高层为 `OperationCancelled`、native 为 `null`；真实进度回调
+非零或读取回调 `CURL_READFUNC_ABORT` 完成则保存 `42`，写短写或
+`CURL_WRITEFUNC_ERROR` 完成保存 `23`。回调中止不能统一改成 `42`，高层分类仍各自保留。
+304 合并只改变公开响应，保留已取得的 native 码与秒数；其网络接收正文为 0 B，
+即使随后公开了缓存正文。D3 中来自网络的字段保留到达值，缓存/mock 字段首次物化时解释。
+
 
 普通 Core 消费者无需功能宏即可调用 `setResolveOverride({QStringLiteral("host:443:127.0.0.1")})`。
 只接受 host:port:IPv4，端口 1–65535；各字段首尾空白去除，空列表清除覆盖。

@@ -144,7 +144,7 @@ bool nativeDiagnosticContract(QCurl::QCNetworkAccessManager &manager)
     request.setDiagnosticQueryPolicy(QCurl::QCNetworkDiagnosticQueryPolicy::Full);
     auto *reply = manager.get(request);
     request.setDiagnosticQueryPolicy(QCurl::QCNetworkDiagnosticQueryPolicy::Redacted);
-    if (reply->diagnosticCurlCode() != 0
+    if (reply->diagnosticCurlCode().has_value()
         || reply->diagnosticQueryPolicy() != QCurl::QCNetworkDiagnosticQueryPolicy::Full) {
         return false;
     }
@@ -153,7 +153,7 @@ bool nativeDiagnosticContract(QCurl::QCNetworkAccessManager &manager)
     QTimer::singleShot(1000, &loop, &QEventLoop::quit);
     loop.exec();
     return reply->isFinished() && reply->error() != QCurl::NetworkError::NoError
-           && reply->diagnosticCurlCode() == 0
+           && !reply->diagnosticCurlCode().has_value()
            && reply->diagnosticQueryPolicy() == QCurl::QCNetworkDiagnosticQueryPolicy::Full;
 }
 

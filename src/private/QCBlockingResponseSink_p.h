@@ -40,6 +40,7 @@ struct QCBlockingHeaderSink
 {
     QCBlockingNetworkResult::HeaderList *headers = nullptr;
     QString failureMessage;
+    bool ordinaryHeadersEnded = false;
 };
 
 /// 保存 Blocking 进度回调与失败信息。

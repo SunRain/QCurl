@@ -67,7 +67,7 @@ SignalEmissionResult applyMockPayload(const QPointer<QCNetworkReply> &reply,
                                       QCNetworkReplyPrivate *replyPrivate,
                                       const QCNetworkMockData &mockData)
 {
-    resetReplyForRetry(replyPrivate, false);
+    resetReplyForReplay(replyPrivate);
     auto &response = replyPrivate->transferState->response;
     response.applyReplayHeaders(mockData.statusCode, mockData.headers, mockData.rawHeaderData);
     if (!mockData.headers.isEmpty()
@@ -76,7 +76,13 @@ SignalEmissionResult applyMockPayload(const QPointer<QCNetworkReply> &reply,
         replyPrivate->transferState->receiveIdle.receivedBytes();
     }
     if (!mockData.response.isEmpty()) {
-        response.appendBody(mockData.response);
+        if (!response.appendBody(mockData.response)) {
+            replyPrivate->transferState->lifecycle
+                .recordResponseLimit(response.targetResponseConfirmed() ? response.status() : 0,
+                                     QStringLiteral(
+                                         "拒读响应的未读正文超过 1 MiB 上限，有界保留未完成"));
+            return SignalEmissionResult::Alive;
+        }
         replyPrivate->transferState->lifecycle.observeReplayedBody(mockData.response.size());
         if (emitReplySignal(reply, [](QCNetworkReply *observer) { Q_EMIT observer->readyRead(); })
             == SignalEmissionResult::Destroyed) {

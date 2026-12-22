@@ -60,7 +60,7 @@ static bool retryBudgetContract(QCurl::QCNetworkAccessManager &manager,
                         && reply->error() == QCurl::NetworkError::HttpTooManyRequests
                         && reply->retryAttemptCount() == 0
                         && reply->cumulativeRetryDelay() == std::chrono::milliseconds(0)
-                        && reply->retryAfterDelay() == std::chrono::seconds(7);
+                        && reply->finalResponseRetryAfter() == std::chrono::seconds(7);
     QCurl::TestSupport::setMockHandler(&manager, nullptr);
     return passed;
 }

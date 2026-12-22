@@ -46,8 +46,8 @@ public:
     /// 记录首次进入 multi 的 Core 网络请求；重试不重复增加。
     static void recordRequestStarted();
 
-    /// 记录一次请求完成及其连接复用结果。
-    static void recordRequestCompleted(CURL *handle);
+    /// 记录一次请求完成及其传输中观测到的连接复用事实。
+    static void recordRequestCompleted(bool connectionReused);
 };
 
 } // namespace QCurl::Internal

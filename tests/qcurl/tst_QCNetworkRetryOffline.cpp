@@ -41,8 +41,6 @@ private Q_SLOTS:
     void testRetry500Then200();
     void testRetry501Then200();
     void testRetry503Exceeded();
-    void testRetry429RetryAfterOverride();
-    void testRetry429RetryAfterHttpDateOverride();
     void testRetry429FallbackToBackoff();
     void testNonIdempotentHttpErrorRequiresIdempotencyKey();
     void testNonIdempotentNetworkErrorRequiresIdempotencyKey();
@@ -51,8 +49,8 @@ private Q_SLOTS:
     void testCancelDuringRetryDelay();
     void retryClearsFlowWithReentrantSignals_data();
     void retryClearsFlowWithReentrantSignals();
-    void serviceUnavailableRespectsRetryAfter_data();
-    void serviceUnavailableRespectsRetryAfter();
+    void retryAfterRespectsMaxDelay_data();
+    void retryAfterRespectsMaxDelay();
     void extremeRetryDelayDoesNotFireEarly();
 
 private:
@@ -143,29 +141,42 @@ void TestQCNetworkRetryOffline::retryClearsFlowWithReentrantSignals()
     delete reply;
 }
 
-void TestQCNetworkRetryOffline::serviceUnavailableRespectsRetryAfter_data()
+void TestQCNetworkRetryOffline::retryAfterRespectsMaxDelay_data()
 {
+    QTest::addColumn<int>("status");
     QTest::addColumn<QByteArray>("value");
-    QTest::newRow("seconds") << QByteArray("2");
-    QTest::newRow("http-date") << QByteArray("Thu, 31 Dec 2037 23:59:59 GMT");
+    const QByteArray date("Thu, 31 Dec 2037 23:59:59 GMT");
+    QTest::newRow("429-seconds") << 429 << QByteArray("999");
+    QTest::newRow("429-http-date") << 429 << date;
+    QTest::newRow("503-seconds") << 503 << QByteArray("2");
+    QTest::newRow("503-http-date") << 503 << date;
 }
 
-void TestQCNetworkRetryOffline::serviceUnavailableRespectsRetryAfter()
+void TestQCNetworkRetryOffline::retryAfterRespectsMaxDelay()
 {
+    QFETCH(int, status);
     QFETCH(QByteArray, value);
-    const QUrl url(QStringLiteral("http://mock.invalid/service-unavailable"));
-    m_mock.enqueueResponse(HttpMethod::Get, url, {}, 503, {{"Retry-After", value}});
+    const QUrl url(QStringLiteral("http://mock.invalid/retry-after"));
+    m_mock.enqueueResponse(HttpMethod::Get, url, {}, status, {{"Retry-After", value}});
     m_mock.enqueueResponse(HttpMethod::Get, url, "ok", 200);
     QCNetworkRequest request(url);
     request.setRetryPolicy(TestSupport::makeRetryPolicyOrFail(1,
                                                               std::chrono::milliseconds(1),
                                                               1.0,
                                                               std::chrono::milliseconds(50)));
+    QElapsedTimer timer;
+    timer.start();
     auto *reply = m_manager->get(request);
+    QSignalSpy attempts(reply, &QCNetworkReply::retryAttempt);
     QSignalSpy done(reply, &QCNetworkReply::finished);
     QVERIFY(done.wait(2000));
+    QVERIFY(timer.elapsed() >= 30);
+    QCOMPARE(attempts.count(), 1);
+    QCOMPARE(reply->retryAttemptCount(), 1);
     QCOMPARE(reply->cumulativeRetryDelay(), std::chrono::milliseconds(50));
     QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(reply->readAll().value_or(QByteArray()), QByteArray("ok"));
+    reply->deleteLater();
 }
 
 void TestQCNetworkRetryOffline::extremeRetryDelayDoesNotFireEarly()
@@ -265,72 +276,6 @@ void TestQCNetworkRetryOffline::testRetry503Exceeded()
     QVERIFY(finishedSpy.wait(2000));
     QCOMPARE(retrySpy.count(), 2);
     QCOMPARE(reply->error(), NetworkError::HttpServiceUnavailable);
-
-    reply->deleteLater();
-}
-
-void TestQCNetworkRetryOffline::testRetry429RetryAfterOverride()
-{
-    const QUrl url("http://example.com/offline/retry/429_retry_after");
-
-    QMap<QByteArray, QByteArray> headers;
-    headers.insert("Retry-After", "999"); // 999s，期望被 maxDelay cap
-    m_mock.enqueueResponse(HttpMethod::Get, url, QByteArray("rate limited"), 429, headers);
-    m_mock.enqueueResponse(HttpMethod::Get, url, QByteArray("ok"), 200);
-
-    QCNetworkRequest request(url);
-    const QCNetworkRetryPolicy policy
-        = TestSupport::makeRetryPolicyOrFail(1,
-                                             std::chrono::milliseconds(1),
-                                             2.0,
-                                             std::chrono::milliseconds(50));
-    request.setRetryPolicy(policy);
-
-    QElapsedTimer timer;
-    timer.start();
-
-    auto *reply = m_manager->get(request);
-    QSignalSpy retrySpy(reply, &QCNetworkReply::retryAttempt);
-    QSignalSpy finishedSpy(reply, &QCNetworkReply::finished);
-
-    QVERIFY(finishedSpy.wait(2000));
-    QVERIFY(timer.elapsed() >= 30);
-    QCOMPARE(retrySpy.count(), 1);
-    QCOMPARE(reply->error(), NetworkError::NoError);
-    QCOMPARE(reply->readAll().value_or(QByteArray()), QByteArray("ok"));
-
-    reply->deleteLater();
-}
-
-void TestQCNetworkRetryOffline::testRetry429RetryAfterHttpDateOverride()
-{
-    const QUrl url("http://example.com/offline/retry/429_retry_after_http_date");
-
-    QMap<QByteArray, QByteArray> headers;
-    headers.insert("Retry-After", "Thu, 31 Dec 2037 23:59:59 GMT"); // HTTP-date，期望被 maxDelay cap
-    m_mock.enqueueResponse(HttpMethod::Get, url, QByteArray("rate limited"), 429, headers);
-    m_mock.enqueueResponse(HttpMethod::Get, url, QByteArray("ok"), 200);
-
-    QCNetworkRequest request(url);
-    const QCNetworkRetryPolicy policy
-        = TestSupport::makeRetryPolicyOrFail(1,
-                                             std::chrono::milliseconds(1),
-                                             2.0,
-                                             std::chrono::milliseconds(50));
-    request.setRetryPolicy(policy);
-
-    QElapsedTimer timer;
-    timer.start();
-
-    auto *reply = m_manager->get(request);
-    QSignalSpy retrySpy(reply, &QCNetworkReply::retryAttempt);
-    QSignalSpy finishedSpy(reply, &QCNetworkReply::finished);
-
-    QVERIFY(finishedSpy.wait(2000));
-    QVERIFY(timer.elapsed() >= 30);
-    QCOMPARE(retrySpy.count(), 1);
-    QCOMPARE(reply->error(), NetworkError::NoError);
-    QCOMPARE(reply->readAll().value_or(QByteArray()), QByteArray("ok"));
 
     reply->deleteLater();
 }

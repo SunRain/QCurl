@@ -15,6 +15,7 @@
 #include <QtTest>
 
 #include <curl/curl.h>
+#include <optional>
 
 using namespace QCurl;
 
@@ -58,17 +59,18 @@ void tst_QCNetworkNativeDiagnostics::retryResult()
     auto *reply = manager.get(retryRequest(server.url()));
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     QSignalSpy retries(reply, &QCNetworkReply::retryAttempt);
-    int intermediateCode = -1;
+    std::optional<int> intermediateCode;
     connect(reply, &QCNetworkReply::retryAttempt, this, [&]() {
         intermediateCode = reply->diagnosticCurlCode();
     });
     QVERIFY(finished.wait(5000));
-    QCOMPARE(intermediateCode, 0);
+    QVERIFY(!intermediateCode.has_value());
     QCOMPARE(retries.size(), 1);
     QCOMPARE(server.requests().size(), 2);
     QCOMPARE(reply->httpStatusCode(), 200);
     QCOMPARE(reply->error(), success ? NetworkError::NoError : fromCurlCode(CURLE_PARTIAL_FILE));
-    QCOMPARE(reply->diagnosticCurlCode(), success ? 0 : int(CURLE_PARTIAL_FILE));
+    QCOMPARE(reply->diagnosticCurlCode(),
+             std::optional<int>(success ? CURLE_OK : CURLE_PARTIAL_FILE));
     QCOMPARE(finished.size(), 1);
 }
 
@@ -102,7 +104,7 @@ void tst_QCNetworkNativeDiagnostics::retryRestoreFailure()
     QVERIFY(job.reply());
     QCOMPARE(job.error(), NetworkError::OutputDeviceError);
     QCOMPARE(job.reply()->httpStatusCode(), 200);
-    QCOMPARE(job.reply()->diagnosticCurlCode(), int(CURLE_PARTIAL_FILE));
+    QCOMPARE(job.reply()->diagnosticCurlCode(), std::optional<int>(CURLE_PARTIAL_FILE));
     QCOMPARE(server.requests().size(), 1);
     QCOMPARE(finished.size(), 1);
 }
@@ -122,7 +124,8 @@ void tst_QCNetworkNativeDiagnostics::cancelDuringBackoff()
     QCNetworkAccessManager manager;
     auto *reply = manager.get(retryRequest(server.url(), 100));
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    int intermediateCode = -1;
+    QSignalSpy retries(reply, &QCNetworkReply::retryAttempt);
+    std::optional<int> intermediateCode;
     connect(reply, &QCNetworkReply::retryAttempt, this, [&]() {
         intermediateCode = reply->diagnosticCurlCode();
         if (abort) {
@@ -132,12 +135,13 @@ void tst_QCNetworkNativeDiagnostics::cancelDuringBackoff()
         }
     });
     QVERIFY(finished.wait(5000));
-    QCOMPARE(intermediateCode, 0);
+    QCOMPARE(retries.size(), 1);
+    QVERIFY(!intermediateCode.has_value());
     QCOMPARE(reply->state(), abort ? ReplyState::Error : ReplyState::Cancelled);
     QCOMPARE(reply->error(),
              abort ? NetworkError::InvalidRequest : NetworkError::OperationCancelled);
     QCOMPARE(reply->httpStatusCode(), 0);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
     QTest::qWait(150);
     QCOMPARE(server.requests().size(), 1);
     QCOMPARE(finished.size(), 1);
@@ -159,7 +163,7 @@ void tst_QCNetworkNativeDiagnostics::mockAfterNetworkFailure()
     QVERIFY(finished.wait(5000));
     QCOMPARE(reply->error(), NetworkError::NoError);
     QCOMPARE(reply->httpStatusCode(), 200);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
     QCOMPARE(reply->readAll().value(), QByteArray("mock-result"));
     QCOMPARE(retries.size(), 1);
     QCOMPARE(server.requests().size(), 1);

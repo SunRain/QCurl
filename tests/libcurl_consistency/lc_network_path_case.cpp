@@ -60,11 +60,12 @@ void runNetworkPathCase(QCNetworkAccessManager &manager)
     QVERIFY(reply);
     QVERIFY(reply->isFinished());
     const int expectedCurlCode = qEnvironmentVariableIntValue("QCURL_LC_EXPECT_CURL_CODE");
-    QCOMPARE(reply->diagnosticCurlCode(), expectedCurlCode);
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(expectedCurlCode));
+    QVERIFY(reply->diagnosticCurlCode().has_value());
     QCOMPARE(reply->error(), fromCurlCode(static_cast<CURLcode>(expectedCurlCode)));
     QCOMPARE(reply->httpStatusCode(), expectedCurlCode == 0 ? 200 : 0);
     qInfo().noquote() << QStringLiteral("curlcode=%1 http_code=%2")
-                             .arg(reply->diagnosticCurlCode())
+                             .arg(*reply->diagnosticCurlCode())
                              .arg(reply->httpStatusCode());
 
     const auto body = reply->readAll();

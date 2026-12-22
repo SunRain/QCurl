@@ -24,6 +24,10 @@ bool resemblesTraceIds(QByteArrayView raw)
 
 namespace {
 
+#ifdef QCURL_ENABLE_TEST_HOOKS
+thread_local ReplyTraceTestObserver s_traceObserver = nullptr;
+#endif
+
 /// nullopt 表示字段不符合小写 x 或非负 curl_off_t；不得用默认 ID 掩盖解析失败。
 std::optional<curl_off_t> parseId(QByteArrayView field)
 {
@@ -122,5 +126,26 @@ TraceCallback inspectTraceCallback(CURL *handle, CURL *primary, QByteArrayView r
     }
     return splitTraceCallback(raw, source, reinterpret_cast<quintptr>(handle), actualIds);
 }
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+void setReplyTraceTestObserver(ReplyTraceTestObserver observer) noexcept
+{
+    s_traceObserver = observer;
+}
+
+void observeReplyTraceForTest(const QCNetworkReply *reply,
+                              CURL *handle,
+                              CURL *primary,
+                              curl_infotype type,
+                              QByteArrayView raw)
+{
+    if (!s_traceObserver || !reply || !handle || handle != primary
+        || (type != CURLINFO_TEXT && type != CURLINFO_HEADER_IN && type != CURLINFO_HEADER_OUT)) {
+        return;
+    }
+    const auto callback = inspectTraceCallback(handle, primary, raw);
+    s_traceObserver(reply, type, callback);
+}
+#endif
 
 } // namespace QCurl::Internal

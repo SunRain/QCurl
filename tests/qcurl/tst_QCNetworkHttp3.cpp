@@ -28,6 +28,19 @@ using namespace QCurl;
 
 namespace {
 
+constexpr char kRuntimeFeatures[] = "QCURL_TEST_FORCE_RUNTIME_LIBCURL_FEATURES";
+constexpr char kRequireHttp3[]    = "QCURL_REQUIRE_HTTP3";
+
+void restoreVariable(const char *name, const QByteArray &previous)
+{
+    const bool restored = previous.isNull() ? qunsetenv(name) : qputenv(name, previous);
+    if (!restored) {
+        QTest::qFail(qPrintable(QStringLiteral("无法恢复 HTTP/3 注入变量 %1").arg(name)),
+                     __FILE__,
+                     __LINE__);
+    }
+}
+
 bool runtimeSupportsHttp3()
 {
 #ifdef CURL_VERSION_HTTP3
@@ -134,12 +147,11 @@ void TestQCNetworkHttp3::testRuntimeCapabilityMatrix()
 
 void TestQCNetworkHttp3::testMissingHttp3RejectsAllExecutors()
 {
-    const QByteArray previous = qgetenv("QCURL_TEST_FORCE_RUNTIME_LIBCURL_FEATURES");
-    const auto restore        = qScopeGuard([previous]() {
-        qputenv("QCURL_TEST_FORCE_RUNTIME_LIBCURL_FEATURES", previous);
+    const auto restore = qScopeGuard([previous = qgetenv(kRuntimeFeatures)]() {
+        restoreVariable(kRuntimeFeatures, previous);
         CurlFeatureProbe::instance().refreshForTesting();
     });
-    qputenv("QCURL_TEST_FORCE_RUNTIME_LIBCURL_FEATURES", "0");
+    QVERIFY(qputenv(kRuntimeFeatures, "0"));
     CurlFeatureProbe::instance().refreshForTesting();
     QCNetworkRequest request(QUrl("https://example.invalid/http3-only"));
     request.setHttpVersion(QCNetworkHttpVersion::Http3Only);
@@ -156,6 +168,7 @@ void TestQCNetworkHttp3::testMissingHttp3RejectsAllExecutors()
         QVERIFY(finished.wait());
         QCOMPARE(reply->error(), NetworkError::InvalidRequest);
         QVERIFY(reply->errorString().contains(QStringLiteral("Http3Only")));
+        QVERIFY(!reply->diagnosticCurlCode().has_value());
         QCOMPARE(finished.size(), 1);
     }
     QVERIFY(mock.takeCapturedRequests().isEmpty());
@@ -165,7 +178,7 @@ void TestQCNetworkHttp3::testMissingHttp3RejectsAllExecutors()
     const auto result = QCBlockingNetworkClient(options).get(request);
     QCOMPARE(result.error(), NetworkError::UnsupportedCapability);
     QVERIFY(result.errorMessage().contains(QStringLiteral("Http3Only")));
-    QCOMPARE(result.diagnosticCurlCode(), 0);
+    QVERIFY(!result.diagnosticCurlCode().has_value());
 }
 
 void TestQCNetworkHttp3::testHttp3DowngradeWhenUnsupported()
@@ -192,8 +205,9 @@ void TestQCNetworkHttp3::testHttp3DowngradeWhenUnsupported()
 
 void TestQCNetworkHttp3::testRequireHttp3EnvGate()
 {
-    const QByteArray old = qgetenv("QCURL_REQUIRE_HTTP3");
-    qputenv("QCURL_REQUIRE_HTTP3", "1");
+    const auto restore = qScopeGuard(
+        [previous = qgetenv(kRequireHttp3)]() { restoreVariable(kRequireHttp3, previous); });
+    QVERIFY(qputenv(kRequireHttp3, "1"));
 
     QCNetworkAccessManager manager;
     QCNetworkMockHandler mock;
@@ -212,12 +226,6 @@ void TestQCNetworkHttp3::testRequireHttp3EnvGate()
         QCOMPARE(reply->error(), NetworkError::NoError);
     } else {
         QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    }
-
-    if (old.isEmpty()) {
-        qunsetenv("QCURL_REQUIRE_HTTP3");
-    } else {
-        qputenv("QCURL_REQUIRE_HTTP3", old);
     }
 }
 

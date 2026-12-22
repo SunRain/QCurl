@@ -11,6 +11,7 @@
 #include <QtTest>
 
 #include <curl/curl.h>
+#include <optional>
 
 using namespace QCurl;
 
@@ -61,13 +62,13 @@ void tst_QCNetworkNativeDiagnostics::cancelResult()
     QCOMPARE(reply->state(), ReplyState::Cancelled);
     QCOMPARE(reply->error(), NetworkError::OperationCancelled);
     QCOMPARE(reply->httpStatusCode(), mode == 3 ? 200 : 0);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
     reply->cancel();
     reply->execute();
     // 等待已安排的服务端响应和退订回调，确保迟到事件不能改变终态。
     QTest::qWait(250);
     QCOMPARE(reply->state(), ReplyState::Cancelled);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
     QCOMPARE(finished.size(), 1);
 }
 
@@ -103,6 +104,7 @@ void tst_QCNetworkNativeDiagnostics::cacheFallback()
         QSignalSpy seeded(seed, &QCNetworkReply::finished);
         QVERIFY(seeded.wait(5000));
         QCOMPARE(seed->error(), NetworkError::NoError);
+        QCOMPARE(seed->diagnosticCurlCode(), std::optional<int>(CURLE_OK));
     }
     request.setCachePolicy(QCNetworkCachePolicy::PreferNetwork);
     auto *reply = manager.get(request);
@@ -111,7 +113,8 @@ void tst_QCNetworkNativeDiagnostics::cacheFallback()
     QCOMPARE(reply->state(), hit ? ReplyState::Finished : ReplyState::Error);
     QCOMPARE(reply->error(), hit ? NetworkError::NoError : fromCurlCode(CURLE_GOT_NOTHING));
     QCOMPARE(reply->httpStatusCode(), hit ? 200 : 0);
-    QCOMPARE(reply->diagnosticCurlCode(), hit ? 0 : int(CURLE_GOT_NOTHING));
+    // 回退只恢复公开响应，实际失败的 native attempt 仍保留原码。
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(CURLE_GOT_NOTHING));
     QCOMPARE(reply->readAll().value(), hit ? QByteArray("cached") : QByteArray());
     QCOMPARE(server.requests().size(), hit ? 2 : 1);
     QCOMPARE(finished.size(), 1);
@@ -131,8 +134,8 @@ void tst_QCNetworkNativeDiagnostics::copyDiagnosticBeforeDestruction()
     QVERIFY(server.start());
     QPointer<QCNetworkAccessManager> manager = new QCNetworkAccessManager(this);
     QPointer<QCNetworkReply> reply           = manager->get(QCNetworkRequest(server.url()));
-    int copiedCode                           = -1;
-    int notifications                        = 0;
+    std::optional<int> copiedCode;
+    int notifications = 0;
     connect(reply, &QCNetworkReply::finished, this, [&]() {
         ++notifications;
         copiedCode = reply->diagnosticCurlCode();
@@ -143,9 +146,9 @@ void tst_QCNetworkNativeDiagnostics::copyDiagnosticBeforeDestruction()
         }
     });
     QTRY_VERIFY_WITH_TIMEOUT(reply.isNull(), 5000);
-    QCOMPARE(copiedCode, int(CURLE_GOT_NOTHING));
+    QCOMPARE(copiedCode, std::optional<int>(CURLE_GOT_NOTHING));
     QTest::qWait(20);
-    QCOMPARE(copiedCode, int(CURLE_GOT_NOTHING));
+    QCOMPARE(copiedCode, std::optional<int>(CURLE_GOT_NOTHING));
     QCOMPARE(notifications, 1);
     delete manager.data();
 }

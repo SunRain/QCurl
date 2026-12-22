@@ -42,15 +42,24 @@ inline NativeProbeResult nativeEasy(const QUrl &url, const NativeProbeOptions &o
 /** 在工作线程调用真实 Blocking 执行器，主线程继续服务本机 Qt 夹具。 */
 inline NativeProbeResult blocking(const QCurl::QCNetworkRequest &request)
 {
-    auto future = std::async(std::launch::async, [request]() {
-        const auto reply = QCurl::QCBlockingNetworkClient().get(request);
-        NativeProbeResult result;
-        result.code   = static_cast<CURLcode>(reply.diagnosticCurlCode());
-        result.status = reply.statusCode();
-        result.body   = reply.body();
-        return result;
-    });
-    return waitWithEvents(future) ? future.get() : NativeProbeResult{};
+    auto future = std::async(std::launch::async,
+                             [request]() { return QCurl::QCBlockingNetworkClient().get(request); });
+    if (!waitWithEvents(future)) {
+        return {};
+    }
+    const auto reply      = future.get();
+    const auto nativeCode = reply.diagnosticCurlCode();
+    if (!nativeCode.has_value()) {
+        QTest::qFail("真实 Blocking 路径缺少原生完成码，不能与 libcurl 基线比较",
+                     __FILE__,
+                     __LINE__);
+        return {};
+    }
+    NativeProbeResult result;
+    result.code   = static_cast<CURLcode>(*nativeCode);
+    result.status = reply.statusCode();
+    result.body   = reply.body();
+    return result;
 }
 
 /** 通过真实异步 manager 获取结果；只观察终态，不读取或替换私有传输配置。 */
@@ -65,7 +74,13 @@ inline NativeProbeResult asynchronous(QCurl::QCNetworkAccessManager *manager,
         reply->cancel();
         return result;
     }
-    result.code   = static_cast<CURLcode>(reply->diagnosticCurlCode());
+    const auto nativeCode = reply->diagnosticCurlCode();
+    if (!nativeCode.has_value()) {
+        reply->deleteLater();
+        QTest::qFail("真实异步路径缺少原生完成码，不能与 libcurl 基线比较", __FILE__, __LINE__);
+        return result;
+    }
+    result.code   = static_cast<CURLcode>(*nativeCode);
     result.status = reply->httpStatusCode();
     result.body   = reply->readAll().value_or(QByteArray{});
     reply->deleteLater();

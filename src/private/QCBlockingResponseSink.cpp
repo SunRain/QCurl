@@ -133,15 +133,32 @@ size_t writeBlockingResponseHeader(char *data, size_t size, size_t count, void *
         return 0;
     }
 
-    QByteArray line(data, static_cast<qsizetype>(totalSize));
-    line = line.trimmed();
+    const QByteArray line(data, static_cast<qsizetype>(totalSize));
     if (line.startsWith("HTTP/")) {
         sink->headers->clear();
+        sink->ordinaryHeadersEnded = false;
         return static_cast<size_t>(totalSize);
     }
-    const int colon = line.indexOf(':');
+    if (line.trimmed().isEmpty()) {
+        sink->ordinaryHeadersEnded = true;
+        return static_cast<size_t>(totalSize);
+    }
+    if (sink->ordinaryHeadersEnded) {
+        return static_cast<size_t>(totalSize);
+    }
+
+    if (line.startsWith(' ') || line.startsWith('\t')) {
+        if (!sink->headers->isEmpty()) {
+            sink->headers->last().second.append(' ');
+            sink->headers->last().second.append(line.trimmed());
+        }
+        return static_cast<size_t>(totalSize);
+    }
+
+    const QByteArray field = line.trimmed();
+    const qsizetype colon  = field.indexOf(':');
     if (colon > 0) {
-        sink->headers->append({line.left(colon).trimmed(), line.mid(colon + 1).trimmed()});
+        sink->headers->append({field.first(colon).trimmed(), field.sliced(colon + 1).trimmed()});
     }
     return static_cast<size_t>(totalSize);
 }

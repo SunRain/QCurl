@@ -44,7 +44,7 @@ void QCNetworkReplyPrivate::cancel(QObject *notificationBarrier)
         return;
     }
 
-    transferState->lifecycle.clearNativeDiagnostic();
+    transferState->response.observeNativeFollow(transferState->activeEasyHandle);
     if (transferToken != 0) {
         // 回调内取消由 manager 延迟 detach；token 保留到 completion 完成所有权回收。
         transferRemovalRequested = true;
@@ -87,7 +87,7 @@ void QCNetworkReply::abortWithError(NetworkError error, const QString &message)
         return;
     }
 
-    d->transferState->lifecycle.clearNativeDiagnostic();
+    d->transferState->response.observeNativeFollow(d->transferState->activeEasyHandle);
     if (d->transferToken != 0) {
         d->transferRemovalRequested = true;
         QCCurlMultiManager::instance()->removeTransfer(d->transferToken);

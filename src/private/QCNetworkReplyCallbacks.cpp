@@ -31,6 +31,9 @@ SignalEmissionResult activateBackpressureIfNeeded(QCNetworkReplyTransferState *s
                                                   const QPointer<QCNetworkReply> &observer,
                                                   CURL *handle)
 {
+    if (state->response.requiresBoundedRetention()) {
+        return SignalEmissionResult::Alive;
+    }
     const auto change = state->flow.afterReadyRead(handle,
                                                    state->response.bytesAvailable(),
                                                    state->lifecycle.isTerminal());
@@ -64,8 +67,16 @@ size_t writeAsyncReplyBody(QCNetworkReplyTransferState *state,
         state->receiveIdle.receivedBytes();
     }
 
-    state->response.appendBody(QByteArrayView(ptr, static_cast<qsizetype>(totalSize)));
-    state->lifecycle.observeBodyChunk(static_cast<qint64>(totalSize));
+    if (!state->response.appendBody(QByteArrayView(ptr, static_cast<qsizetype>(totalSize)))) {
+        state->lifecycle.recordResponseLimit(
+            state->response.targetResponseConfirmed() ? state->response.status() : 0,
+            QStringLiteral("拒读响应的未读正文超过 1 MiB 上限，有界保留未完成"));
+        return CURL_WRITEFUNC_ERROR;
+    }
+    const QByteArray encoding = state->response.rawHeader(QByteArrayLiteral("Content-Encoding"));
+    const bool decoded        = state->bodyDecodingEnabled && !encoding.isEmpty()
+                                && encoding.compare("identity", Qt::CaseInsensitive) != 0;
+    state->lifecycle.observeBodyChunk(static_cast<qint64>(totalSize), !decoded);
     state->flow.observeBufferedBytes(state->response.bytesAvailable());
     const auto readyReadResult = Internal::emitReplySignal(observer, [](QCNetworkReply *reply) {
         Q_EMIT reply->readyRead();
@@ -131,8 +142,7 @@ size_t headerReplyCurlCallback(char *ptr,
         return 0;
     }
     if (size != 0 && nmemb > std::numeric_limits<size_t>::max() / size) {
-        state->lifecycle.recordError(NetworkError::BodyTooLarge,
-                                     QStringLiteral("响应头长度超出可表示范围"));
+        state->lifecycle.recordResponseLimit(0, QStringLiteral("响应头长度超出可表示范围"));
         return 0;
     }
     const size_t totalSize = size * nmemb;
@@ -140,13 +150,20 @@ size_t headerReplyCurlCallback(char *ptr,
         if (totalSize > 0) {
             state->receiveIdle.receivedBytes();
         }
-        if (totalSize > size_t(std::numeric_limits<qsizetype>::max())
-            || !state->response.appendHeaders(
-                QByteArrayView(ptr, static_cast<qsizetype>(totalSize)))) {
-            // 返回短写让 libcurl 在安全点完成解绑，不在 header 回调内递归移除传输。
-            state->lifecycle.recordError(NetworkError::BodyTooLarge,
-                                         QStringLiteral("累计响应头超过 1 MiB 上限"));
+        if (totalSize > size_t(std::numeric_limits<qsizetype>::max())) {
+            state->lifecycle.recordResponseLimit(0, QStringLiteral("响应头长度超出可表示范围"));
             return 0;
+        }
+        const QByteArrayView bytes(ptr, static_cast<qsizetype>(totalSize));
+        if (!state->response.appendHeaders(bytes, state->activeEasyHandle)) {
+            // 返回短写让 libcurl 在安全点完成解绑，不在 header 回调内递归移除传输。
+            state->lifecycle.recordResponseLimit(0,
+                                                 QStringLiteral(
+                                                     "原始响应头超过每 attempt 8 MiB 上限"));
+            return 0;
+        }
+        if (state->response.targetResponseConfirmed() && state->activeEasyHandle) {
+            state->observeConnectionReuse(state->activeEasyHandle);
         }
     }
     return totalSize;
@@ -165,7 +182,15 @@ size_t writeReplyCurlCallback(char *ptr,
         return 0;
     }
 
+    if (size != 0 && nmemb > std::numeric_limits<size_t>::max() / size) {
+        state->lifecycle.recordResponseLimit(0, QStringLiteral("响应正文长度超出可表示范围"));
+        return CURL_WRITEFUNC_ERROR;
+    }
     const size_t totalSize = size * nmemb;
+    if (totalSize > size_t(std::numeric_limits<qsizetype>::max())) {
+        state->lifecycle.recordResponseLimit(0, QStringLiteral("响应正文长度超出可表示范围"));
+        return CURL_WRITEFUNC_ERROR;
+    }
     if (state->lifecycle.isTerminal()) {
         return totalSize;
     }
@@ -173,6 +198,8 @@ size_t writeReplyCurlCallback(char *ptr,
         return 0;
     }
 
+    state->response.confirmBodyResponse();
+    state->observeConnectionReuse(handle);
     return writeAsyncReplyBody(state, observer, handle, ptr, totalSize);
 }
 
@@ -236,6 +263,7 @@ int progressReplyCurlCallback(QCNetworkReplyTransferState *state,
         return 1;
     }
 
+    state->response.observeNativeFollow(state->activeEasyHandle);
     state->receiveIdle.synchronizeConnection(state->activeEasyHandle);
     if (state->receiveIdle.expired()) {
         return 1;

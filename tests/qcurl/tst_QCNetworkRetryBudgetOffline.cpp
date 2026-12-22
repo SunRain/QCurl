@@ -323,7 +323,7 @@ void TestQCNetworkRetryBudgetOffline::retryAfterCannotExceedBudget()
     QVERIFY(finishedSpy.wait(2000));
     QCOMPARE(reply->retryAttemptCount(), 0);
     QCOMPARE(reply->cumulativeRetryDelay(), 0ms);
-    QCOMPARE(reply->retryAfterDelay().value(), 1s);
+    QCOMPARE(reply->finalResponseRetryAfter().value(), 1s);
     QCOMPARE(m_mock.capturedRequests().size(), 1);
     QCOMPARE(reply->error(), NetworkError::HttpTooManyRequests);
     QCOMPARE(reply->readAll().value(), QByteArrayLiteral("limited"));
@@ -378,8 +378,8 @@ void TestQCNetworkRetryBudgetOffline::retryAfterQuery_data()
     QTest::newRow("negative") << QByteArrayLiteral("-1") << qint64(-1);
     QTest::newRow("missing") << QByteArray() << qint64(-1);
     QTest::newRow("invalid") << QByteArrayLiteral("invalid") << qint64(-1);
-    QTest::newRow("overflow-saturates")
-        << QByteArrayLiteral("9223372036854775807") << std::numeric_limits<qint64>::max();
+    QTest::newRow("above-native-maximum")
+        << QByteArrayLiteral("9223372036854775807") << qint64(21600000);
 }
 
 void TestQCNetworkRetryBudgetOffline::retryAfterQuery()
@@ -395,9 +395,9 @@ void TestQCNetworkRetryBudgetOffline::retryAfterQuery()
     QSignalSpy done(reply, &QCNetworkReply::finished);
     QVERIFY(done.wait(2000));
     if (milliseconds < 0) {
-        QVERIFY(!reply->retryAfterDelay());
+        QVERIFY(!reply->finalResponseRetryAfter());
     } else {
-        QCOMPARE(reply->retryAfterDelay().value().count(), milliseconds);
+        QCOMPARE(reply->finalResponseRetryAfter().value().count(), milliseconds);
     }
     QCOMPARE(reply->retryAttemptCount(), 0);
     reply->deleteLater();

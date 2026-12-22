@@ -8,8 +8,6 @@
 #include "private/QCNetworkReplyFlowControlExecution_p.h"
 #include "private/QCNetworkReplyRuntime_p.h"
 
-#include <QDebug>
-
 #include <ctime>
 
 namespace QCurl {
@@ -39,37 +37,25 @@ qint64 QCNetworkReply::retainedCacheBodyBytesForTesting() const
 QList<RawHeaderPair> QCNetworkReply::rawHeaders() const
 {
     Q_D(const QCNetworkReply);
-    if (!d || d->transferState->lifecycle.state() == ReplyState::Idle) {
-        qWarning() << "QCNetworkReply::rawHeaders: Invalid state"
-                   << (d ? static_cast<int>(d->transferState->lifecycle.state()) : -1);
-        return {};
-    }
+    // 缓存命中可在 Idle 时发布 readyRead，响应对象在应用头之前自然为空。
     return d->transferState->response.rawHeaders();
 }
 
 QByteArray QCNetworkReply::rawHeader(const QByteArray &name) const
 {
     Q_D(const QCNetworkReply);
-    if (!d || d->transferState->lifecycle.state() == ReplyState::Idle) {
-        return {};
-    }
     return d->transferState->response.rawHeader(name);
 }
 
 bool QCNetworkReply::hasRawHeader(const QByteArray &name) const
 {
     Q_D(const QCNetworkReply);
-    return d && d->transferState->lifecycle.state() != ReplyState::Idle
-           && d->transferState->response.hasRawHeader(name);
+    return d->transferState->response.hasRawHeader(name);
 }
 
 QByteArray QCNetworkReply::rawHeaderData() const
 {
     Q_D(const QCNetworkReply);
-    if (!d || d->transferState->lifecycle.state() == ReplyState::Idle) {
-        qWarning() << "QCNetworkReply::rawHeaderData: Invalid state";
-        return {};
-    }
     return d->transferState->response.rawHeaderData();
 }
 
@@ -103,10 +89,10 @@ qint64 QCNetworkReply::durationMs() const noexcept
     return d->transferState->lifecycle.durationMs();
 }
 
-std::optional<std::chrono::milliseconds> QCNetworkReply::retryAfterDelay() const
+std::optional<std::chrono::milliseconds> QCNetworkReply::finalResponseRetryAfter() const
 {
     Q_D(const QCNetworkReply);
-    return d->transferState->response.retryAfterDelay(std::time(nullptr));
+    return d->transferState->response.finalResponseRetryAfter();
 }
 
 int QCNetworkReply::retryAttemptCount() const noexcept
@@ -151,7 +137,13 @@ QString QCNetworkReply::errorString() const
     return d->transferState->lifecycle.errorMessage();
 }
 
-int QCNetworkReply::diagnosticCurlCode() const noexcept
+std::optional<std::chrono::seconds> QCNetworkReply::libcurlRetryAfterSeconds() const
+{
+    Q_D(const QCNetworkReply);
+    return d->transferState->nativeRetryAfter;
+}
+
+std::optional<int> QCNetworkReply::diagnosticCurlCode() const noexcept
 {
     Q_D(const QCNetworkReply);
     return d->transferState->lifecycle.diagnosticCurlCode();

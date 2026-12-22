@@ -7,7 +7,10 @@
 
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QThread>
+#include <QTimer>
 #include <QtTest>
 
 #include <limits>
@@ -92,6 +95,9 @@ private Q_SLOTS:
     void nativeLimitRanges();
     void terminalAccounting_data();
     void terminalAccounting();
+    void bytesReceivedUsesCompressedTransferSize();
+    void connectionReuseIncludesHttpErrorsAndCallbackCancellation_data();
+    void connectionReuseIncludesHttpErrorsAndCallbackCancellation();
 };
 
 void tst_QCNetworkPoolContract::cleanup()
@@ -290,6 +296,152 @@ void tst_QCNetworkPoolContract::terminalAccounting()
     QCOMPARE(pool->statistics().activeRequests(), 0);
     QCOMPARE(pool->statistics().totalRequests(), 1);
     QCOMPARE(pool->statistics().reusedConnections(), 0);
+}
+
+void tst_QCNetworkPoolContract::bytesReceivedUsesCompressedTransferSize()
+{
+    const QByteArray compressed = QByteArray::fromHex(
+        "1f8b08000000000002ffedc181000000008020d6fd2516a90a0000000000000000000000000000000000000000"
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000006aff"
+        "9120c300000100");
+    HttpScriptServer server(
+        {HttpScriptServer::response(200,
+                                    compressed,
+                                    QByteArrayLiteral("Content-Encoding: gzip\r\n"))});
+    QVERIFY(server.start());
+
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(server.url());
+    request.setAutoDecompressionEnabled(true);
+    request.setAcceptedEncodings({QStringLiteral("gzip")});
+    auto *reply = manager.get(request);
+    QList<qint64> receivedSamples;
+    QByteArray deliveredBody;
+    connect(reply, &QCNetworkReply::readyRead, reply, [reply, &receivedSamples, &deliveredBody]() {
+        receivedSamples.append(reply->bytesReceived());
+        deliveredBody.append(reply->readAll().value());
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(deliveredBody, QByteArray(65536, 'a'));
+    QVERIFY(!receivedSamples.isEmpty());
+    QVERIFY(std::all_of(receivedSamples.cbegin(), receivedSamples.cend(), [](qint64 bytes) {
+        return bytes >= 0 && bytes <= 97;
+    }));
+    QCOMPARE(reply->bytesReceived(), static_cast<qint64>(compressed.size()));
+    QCOMPARE(reply->bytesReceived(), 97);
+}
+
+void tst_QCNetworkPoolContract::connectionReuseIncludesHttpErrorsAndCallbackCancellation_data()
+{
+    QTest::addColumn<int>("cancelStage");
+    QTest::newRow("ready-read-cancel") << 0;
+    QTest::newRow("headers-only-cancel") << 1;
+    QTest::newRow("headers-only-destroy") << 2;
+    QTest::newRow("before-target-headers-cancel") << 3;
+}
+
+void tst_QCNetworkPoolContract::connectionReuseIncludesHttpErrorsAndCallbackCancellation()
+{
+    QFETCH(int, cancelStage);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    int connectionCount = 0;
+    int requestCount    = 0;
+    connect(&server, &QTcpServer::newConnection, &server, [&]() {
+        while (auto *socket = server.nextPendingConnection()) {
+            ++connectionCount;
+            const auto requestBuffer = QSharedPointer<QByteArray>::create();
+            connect(socket, &QTcpSocket::readyRead, &server, [&, socket, requestBuffer]() {
+                requestBuffer->append(socket->readAll());
+                const qsizetype headerEnd = requestBuffer->indexOf("\r\n\r\n");
+                if (headerEnd < 0) {
+                    return;
+                }
+                requestBuffer->remove(0, headerEnd + 4);
+                const int index = requestCount++;
+                if (index == 4) {
+                    if (cancelStage == 3) {
+                        return;
+                    }
+                    socket->write(
+                        QByteArrayLiteral("HTTP/1.1 200 Response\r\nContent-Length: 10\r\n"
+                                          "Connection: keep-alive\r\n\r\n"));
+                    if (cancelStage != 0) {
+                        return;
+                    }
+                    socket->write(QByteArrayLiteral("first"));
+                    QTimer::singleShot(300, socket, [socket]() {
+                        socket->write(QByteArrayLiteral("later"));
+                    });
+                    return;
+                }
+                const int status = index == 2 ? 404 : 200;
+                socket->write(QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(status)
+                              + QByteArrayLiteral(" Response\r\nContent-Length: 2\r\n"
+                                                  "Connection: keep-alive\r\n\r\nok"));
+            });
+        }
+    });
+
+    auto *pool = QCNetworkConnectionPoolManager::instance();
+    pool->resetStatistics();
+    QCNetworkAccessManager manager;
+    QCNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/test").arg(server.serverPort())));
+    request.setHttpVersion(QCNetworkHttpVersion::Http1_1);
+    for (int expectedStatus : {200, 200, 404, 200}) {
+        auto *reply = manager.get(request);
+        QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
+        QCOMPARE(reply->httpStatusCode(), expectedStatus);
+        QCOMPARE(reply->error() == NetworkError::NoError, expectedStatus == 200);
+    }
+    auto *cancelled         = manager.get(request);
+    qint64 bytesAtCancel    = -1;
+    qint64 bufferedAtCancel = -1;
+    connect(cancelled,
+            &QCNetworkReply::readyRead,
+            cancelled,
+            [cancelled, &bytesAtCancel, &bufferedAtCancel]() {
+                bytesAtCancel    = cancelled->bytesReceived();
+                bufferedAtCancel = cancelled->bytesAvailable();
+                cancelled->cancel();
+            });
+    if (cancelStage != 0) {
+        QTRY_COMPARE_WITH_TIMEOUT(requestCount, 5, 5000);
+        if (cancelStage != 3) {
+            QTRY_VERIFY_WITH_TIMEOUT(cancelled->rawHeaderData().endsWith("\r\n\r\n"), 5000);
+            QCOMPARE(cancelled->httpStatusCode(), 200);
+        }
+        QCOMPARE(cancelled->bytesAvailable(), 0);
+        QCOMPARE(bytesAtCancel, qint64(-1));
+        if (cancelStage == 2) {
+            delete cancelled;
+            cancelled = nullptr;
+        } else {
+            cancelled->cancel();
+        }
+    }
+    if (cancelled) {
+        QTRY_VERIFY_WITH_TIMEOUT(cancelled->isFinished(), 5000);
+        QCOMPARE(cancelled->error(), NetworkError::OperationCancelled);
+        QCOMPARE(bytesAtCancel, cancelStage == 0 ? qint64(5) : qint64(-1));
+        QCOMPARE(bufferedAtCancel, cancelStage == 0 ? qint64(5) : qint64(-1));
+    }
+    QCOMPARE(connectionCount, 1);
+    QCOMPARE(requestCount, 5);
+    QCOMPARE(pool->statistics().totalRequests(), 5);
+    QCOMPARE(pool->statistics().reusedConnections(), cancelStage == 3 ? 3 : 4);
+    QCOMPARE(pool->statistics().activeRequests(), 0);
+
+    auto *next = manager.get(request);
+    QTRY_VERIFY_WITH_TIMEOUT(next->isFinished(), 5000);
+    QCOMPARE(next->error(), NetworkError::NoError);
+    QCOMPARE(connectionCount, 2);
+    QCOMPARE(requestCount, 6);
+    QCOMPARE(pool->statistics().totalRequests(), 6);
+    QCOMPARE(pool->statistics().reusedConnections(), cancelStage == 3 ? 3 : 4);
+    QCOMPARE(pool->statistics().activeRequests(), 0);
 }
 
 QTEST_GUILESS_MAIN(tst_QCNetworkPoolContract)

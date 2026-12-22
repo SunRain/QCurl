@@ -114,9 +114,10 @@ void QCNetworkMockHandler::mockError(HttpMethod method,
 {
     QMutexLocker locker(&d_ptr->mutex);
     Internal::QCNetworkMockData data;
-    data.error   = error;
-    data.headers = headers;
-    data.isError = true;
+    data.statusCode = 0;
+    data.error      = error;
+    data.headers    = headers;
+    data.isError    = true;
     replaceSequence(d_ptr->sequences[makeKey(method, url)], data);
 }
 
@@ -132,9 +133,10 @@ void QCNetworkMockHandler::enqueueError(HttpMethod method,
 {
     QMutexLocker locker(&d_ptr->mutex);
     Internal::QCNetworkMockData data;
-    data.error   = error;
-    data.headers = headers;
-    data.isError = true;
+    data.statusCode = 0;
+    data.error      = error;
+    data.headers    = headers;
+    data.isError    = true;
     appendSequence(d_ptr->sequences[makeKey(method, url)], data);
 }
 

@@ -243,7 +243,7 @@ void TestQCNetworkReceiveIdleTimeout::cancelAndDestroy()
     QCOMPARE(reply->error(), NetworkError::OperationCancelled);
     QCOMPARE(done.size(), 1);
     QVERIFY(!reply->isReceiveIdleTimeout());
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode());
     QPointer<QCNetworkReply> doomed = manager.get(idleRequest(server.url()));
     QTRY_COMPARE_WITH_TIMEOUT(server.requests(), 2, 2000);
     doomed->deleteLater();
@@ -348,7 +348,7 @@ void TestQCNetworkReceiveIdleTimeout::mockFirstResponseWait()
     QVERIFY(done.wait(2000));
     QCOMPARE(reply->error(), NetworkError::ConnectionTimeout);
     QVERIFY(reply->isReceiveIdleTimeout());
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode());
     QTest::qWait(700);
     QCOMPARE(done.size(), 1);
     QCOMPARE(reply->readAll().value(), QByteArray{});

@@ -16,6 +16,7 @@
 
 #include <curl/curl.h>
 #include <future>
+#include <optional>
 
 using namespace QCurl;
 using namespace std::chrono_literals;
@@ -49,16 +50,17 @@ void verifyExchange(QCNetworkReply *reply, LocalTlsServer &server, bool succeeds
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     QSignalSpy errors(reply, &QCNetworkReply::errorOccurred);
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 4000);
+    const auto nativeCode = reply->diagnosticCurlCode();
     QVERIFY2((reply->error() == NetworkError::NoError) == succeeds,
              qPrintable(QStringLiteral("curl=%1: %2")
-                            .arg(reply->diagnosticCurlCode())
+                            .arg(nativeCode ? QString::number(*nativeCode) : QStringLiteral("null"))
                             .arg(reply->errorString())));
     QCOMPARE(errors.count(), succeeds ? 0 : 1);
     QCOMPARE(server.requests().size(), succeeds ? 1 : 0);
     if (succeeds) {
         QCOMPARE(reply->httpStatusCode(), 200);
         QCOMPARE(reply->readAll().value(), QByteArrayLiteral("tls-ok"));
-        QCOMPARE(reply->diagnosticCurlCode(), int(CURLE_OK));
+        QCOMPARE(nativeCode, std::optional<int>(CURLE_OK));
     }
 }
 
@@ -116,8 +118,9 @@ void TestQCNetworkProxy::endpointTlsVerification()
     verifyExchange(reply, server, succeeds);
     if (!succeeds) {
         QCOMPARE(reply->diagnosticCurlCode(),
-                 int(scenario == QStringLiteral("pin-mismatch") ? CURLE_SSL_PINNEDPUBKEYNOTMATCH
-                                                                : CURLE_PEER_FAILED_VERIFICATION));
+                 std::optional<int>(scenario == QStringLiteral("pin-mismatch")
+                                        ? CURLE_SSL_PINNEDPUBKEYNOTMATCH
+                                        : CURLE_PEER_FAILED_VERIFICATION));
     }
     if (!scenario.startsWith(QStringLiteral("pin-"))) {
         auto pending = std::async(std::launch::async,
@@ -126,9 +129,8 @@ void TestQCNetworkProxy::endpointTlsVerification()
         const auto result = pending.get();
         QCOMPARE(result.isSuccess(), succeeds);
         QCOMPARE(server.requests().size(), succeeds ? 2 : 0);
-        if (!succeeds) {
-            QCOMPARE(result.diagnosticCurlCode(), int(CURLE_PEER_FAILED_VERIFICATION));
-        }
+        QCOMPARE(result.diagnosticCurlCode(),
+                 std::optional<int>(succeeds ? CURLE_OK : CURLE_PEER_FAILED_VERIFICATION));
     }
 }
 
@@ -182,7 +184,7 @@ void TestQCNetworkProxy::endpointTlsNegotiation()
     auto *reply = m_manager->get(request);
     verifyExchange(reply, server, succeeds);
     if (!succeeds) {
-        QCOMPARE(reply->diagnosticCurlCode(), int(CURLE_SSL_CONNECT_ERROR));
+        QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(CURLE_SSL_CONNECT_ERROR));
     }
 }
 
@@ -293,7 +295,7 @@ void TestQCNetworkProxy::httpsProxyTlsIsolation()
         || scenario == QStringLiteral("proxy-host-mismatch")) {
         QVERIFY(proxy.requests().isEmpty());
         QCOMPARE(origin.connectionCount(), 0);
-        QCOMPARE(reply->diagnosticCurlCode(), int(CURLE_PEER_FAILED_VERIFICATION));
+        QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(CURLE_PEER_FAILED_VERIFICATION));
     } else {
         QVERIFY(!proxy.requests().isEmpty());
         if (succeeds) {
@@ -362,6 +364,6 @@ void TestQCNetworkProxy::httpsProxyTlsNegotiation()
     } else {
         QVERIFY(proxy.requests().isEmpty());
         QCOMPARE(origin.connectionCount(), 0);
-        QCOMPARE(reply->diagnosticCurlCode(), int(CURLE_SSL_CONNECT_ERROR));
+        QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(CURLE_SSL_CONNECT_ERROR));
     }
 }

@@ -71,12 +71,13 @@ QCNetworkRequest largeFileRequest(const QUrl &url, std::chrono::seconds totalTim
 
 QString replySummary(const QCNetworkReply *reply, qint64 elapsedMs, qint64 expectedBytes)
 {
+    const auto nativeCode = reply->diagnosticCurlCode();
     return QStringLiteral("error=%1, errorString=%2, httpStatus=%3, curlCode=%4, "
                           "receivedBytes=%5/%6, elapsedMs=%7")
         .arg(static_cast<int>(reply->error()))
         .arg(reply->errorString())
         .arg(reply->httpStatusCode())
-        .arg(reply->diagnosticCurlCode())
+        .arg(nativeCode ? QString::number(*nativeCode) : QStringLiteral("null"))
         .arg(reply->bytesAvailable())
         .arg(expectedBytes)
         .arg(elapsedMs);

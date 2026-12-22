@@ -19,9 +19,26 @@
 
 #include <curl/curl.h>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace QCurl {
+namespace {
+
+bool responseDecodingEnabled(const QCNetworkRequest &request)
+{
+    if (!request.autoDecompressionEnabled()) {
+        return false;
+    }
+    for (const auto &header : request.rawHeaders()) {
+        if (header.first.compare(QByteArrayLiteral("Accept-Encoding"), Qt::CaseInsensitive) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
 
 struct QCCurlMultiDomain;
 
@@ -35,6 +52,7 @@ struct Q_DECL_HIDDEN QCNetworkReplyTransferState
 {
     explicit QCNetworkReplyTransferState(Internal::CurlPlan plan)
         : configuration(std::move(plan))
+        , bodyDecodingEnabled(responseDecodingEnabled(configuration.plan().normalized.request))
         , flow(configuration.plan().normalized.request.backpressureLimitBytes(),
                configuration.plan().normalized.request.backpressureResumeBytes())
         , trace(configuration.plan().normalized.request.url(),
@@ -42,6 +60,21 @@ struct Q_DECL_HIDDEN QCNetworkReplyTransferState
     {}
 
     Internal::QCReplyCurlConfiguration configuration;
+    bool bodyDecodingEnabled = false;
+    std::optional<std::chrono::seconds> nativeRetryAfter;
+    std::optional<bool> responseConnectionReused;
+
+    void observeConnectionReuse(CURL *handle)
+    {
+        long status      = 0;
+        long numConnects = -1;
+        if (handle && curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK
+            && status > 0
+            && curl_easy_getinfo(handle, CURLINFO_NUM_CONNECTS, &numConnects) == CURLE_OK) {
+            responseConnectionReused = numConnects == 0;
+        }
+    }
+
     // 重试等待期间固定原域；终态归还。活动 record 另持有引用直到原生 detach 成功。
     std::shared_ptr<QCCurlMultiDomain> transportDomain;
     // 仅在 add 提交后、detach 成功前于 owner thread 或允许的 libcurl 回调内借用。

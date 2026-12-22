@@ -12,7 +12,6 @@
 #include <QDebug>
 #include <QTimer>
 
-#include <ctime>
 #include <limits>
 
 namespace QCurl::Internal {
@@ -30,7 +29,7 @@ ReplyRetryAttemptFacts retryAttemptFacts(QCNetworkReplyPrivate *reply, NetworkEr
     if (error == NetworkError::HttpTooManyRequests
         || error == NetworkError::HttpServiceUnavailable) {
         holder->response.parseHeaders();
-        facts.retryAfter = holder->response.retryAfterDelay(std::time(nullptr));
+        facts.retryAfter = holder->response.finalResponseRetryAfter();
     }
     return facts;
 }
@@ -75,13 +74,14 @@ ReplyRetryAdvanceResult advanceReplyRetryIfNeeded(QCNetworkReplyPrivate *d, Netw
         return {d->setState(ReplyState::Error), std::nullopt};
     }
     d->retry.commit(*proposal);
+    // 清除旧 attempt 必须早于可能同步重入的流控恢复通知。
+    resetReplyForRetry(d, false);
     if (resetReplyFlowControlForRetry(d) == SignalEmissionResult::Destroyed) {
         return {SignalEmissionResult::Destroyed, std::nullopt};
     }
     if (holder->lifecycle.isTerminal()) {
         return {};
     }
-    resetReplyForRetry(d, false);
     holder->receiveIdle.reset();
     const int attemptCount = d->retry.attemptCount();
     if (emitReplySignal(observer,
@@ -105,7 +105,7 @@ void resetReplyForRetry(QCNetworkReplyPrivate *d, bool setIdleState)
     if (holder->lifecycle.isTerminal()) {
         return;
     }
-    // 回放只清观察事实；重试才允许回到 Idle，跨 attempt 的时钟和 warning 不清零。
+    // 重试才清除原生事实；回放使用独立入口，不重新开始 native attempt。
     holder->trace.stop();
     if (setIdleState) {
         holder->receiveIdle.reset();
@@ -114,6 +114,19 @@ void resetReplyForRetry(QCNetworkReplyPrivate *d, bool setIdleState)
     } else {
         holder->lifecycle.resetReplayObservations();
     }
+    holder->lifecycle.clearNativeDiagnostic();
+    holder->nativeRetryAfter.reset();
+    holder->response.resetForAttempt();
+}
+
+void resetReplyForReplay(QCNetworkReplyPrivate *d)
+{
+    if (!d || d->transferState->lifecycle.isTerminal()) {
+        return;
+    }
+    const auto holder = d->transferState;
+    holder->trace.stop();
+    holder->lifecycle.resetReplayObservations();
     holder->response.resetForAttempt();
 }
 

@@ -321,10 +321,19 @@ void TestQCNetworkMockHandler::testMockError()
     NetworkError retrievedError = m_mockHandler.getMockError(HttpMethod::Get, url);
     QCOMPARE(retrievedError, error);
 
-    // Test with different error
-    m_mockHandler.clear();
-    m_mockHandler.mockError(HttpMethod::Get, url, error);
-    QVERIFY(m_mockHandler.hasMock(HttpMethod::Get, url));
+    m_mockHandler.enqueueError(HttpMethod::Get, url, NetworkError::ConnectionTimeout);
+    m_mockHandler.enqueueResponse(HttpMethod::Get, url, {}, 503);
+    TestSupport::setMockHandler(*m_manager, &m_mockHandler);
+    const auto checkReply = [&](NetworkError expected, int status) {
+        auto *reply = m_manager->get(QCNetworkRequest(url));
+        QVERIFY(QSignalSpy(reply, &QCNetworkReply::finished).wait(1000));
+        QCOMPARE(reply->error(), expected);
+        QCOMPARE(reply->httpStatusCode(), status);
+        reply->deleteLater();
+    };
+    checkReply(error, 0);
+    checkReply(NetworkError::ConnectionTimeout, 0);
+    checkReply(NetworkError::HttpServiceUnavailable, 503);
 }
 
 /**
@@ -566,9 +575,8 @@ void TestQCNetworkMockHandler::testRetryAfterMetadata_data()
     QTest::newRow("invalid") << QByteArrayLiteral("not-a-delay") << true << qint64(-1)
                              << qint64(-1);
     QTest::newRow("negative") << QByteArrayLiteral("-1") << true << qint64(-1) << qint64(-1);
-    QTest::newRow("overflow-saturates")
-        << QByteArrayLiteral("9223372036854775807") << true << std::numeric_limits<qint64>::max()
-        << std::numeric_limits<qint64>::max();
+    QTest::newRow("above-bundled-limit-caps-at-six-hours")
+        << QByteArrayLiteral("9223372036854775807") << true << qint64(21600000) << qint64(21600000);
     QTest::newRow("missing") << QByteArray() << false << qint64(-1) << qint64(-1);
 }
 
@@ -588,7 +596,7 @@ void TestQCNetworkMockHandler::testRetryAfterMetadata()
     auto *reply = m_manager->get(QCNetworkRequest(url));
     QVERIFY(QSignalSpy(reply, &QCNetworkReply::finished).wait(1000));
     QCOMPARE(reply->error(), NetworkError::HttpTooManyRequests);
-    const auto delay = reply->retryAfterDelay();
+    const auto delay = reply->finalResponseRetryAfter();
     QCOMPARE(delay.has_value(), minimumMs >= 0);
     if (delay) {
         QVERIFY(delay->count() >= minimumMs);

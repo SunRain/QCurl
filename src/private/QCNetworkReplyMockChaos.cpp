@@ -249,7 +249,7 @@ void initializeReplay(const std::shared_ptr<MockChaosReplayState> &state)
     if (state->initialized) {
         return;
     }
-    resetReplyForRetry(state->replyPrivate, false);
+    resetReplyForReplay(state->replyPrivate);
     state->replyPrivate->transferState->lifecycle.beginReplay(state->totalBytes);
     state->replyPrivate->transferState->response.applyReplayHeaders(state->mockData.statusCode,
                                                                     state->mockData.headers,
@@ -272,7 +272,16 @@ SignalEmissionResult emitNextChunk(const std::shared_ptr<MockChaosReplayState> &
     }
 
     state->replyPrivate->transferState->receiveIdle.receivedBytes();
-    state->replyPrivate->transferState->response.appendBody(chunk);
+    if (!state->replyPrivate->transferState->response.appendBody(chunk)) {
+        auto &response = state->replyPrivate->transferState->response;
+        state->replyPrivate->transferState->lifecycle
+            .recordResponseLimit(response.targetResponseConfirmed() ? response.status() : 0,
+                                 QStringLiteral(
+                                     "拒读响应的未读正文超过 1 MiB 上限，有界保留未完成"));
+        state->nextChunkIndex = state->chunks.size();
+        QCNetworkReplyExecution::finishMock(state->replyPrivate, state->mockData);
+        return state->reply ? SignalEmissionResult::Alive : SignalEmissionResult::Destroyed;
+    }
     state->replyPrivate->transferState->lifecycle.observeBodyChunk(chunk.size());
     const QPointer<QCNetworkReply> observer = state->reply;
     const auto emission = emitReplySignal(observer,

@@ -84,8 +84,16 @@ void QCByteDataBuffer::clear()
 
 namespace QCurl::Internal {
 
-void QCReplyResponse::appendBody(QByteArrayView bytes)
+bool QCReplyResponse::appendBody(QByteArrayView bytes)
 {
+    constexpr qint64 kMaximumUnreadBodyBytes = 1024 * 1024;
+    if (requiresBoundedRetention()
+        && bytes.size() > kMaximumUnreadBodyBytes - m_bodyBuffer.byteAmount()) {
+        return false;
+    }
+    if (requiresBoundedRetention()) {
+        releaseCacheCandidate();
+    }
     const QByteArray chunk(bytes.data(), bytes.size());
     m_bodyBuffer.append(chunk);
     if (m_cacheLimit >= 0) {
@@ -95,6 +103,33 @@ void QCReplyResponse::appendBody(QByteArrayView bytes)
             releaseCacheCandidate();
         }
     }
+    return true;
+}
+
+void QCReplyResponse::setDeliveryConstraint(ReplyDeliveryConstraint constraint)
+{
+    m_deliveryConstraint = constraint;
+    if (requiresBoundedRetention()) {
+        releaseCacheCandidate();
+    }
+}
+
+bool QCReplyResponse::deliveryAllowed() const noexcept
+{
+    if (!m_targetConfirmed) {
+        return false;
+    }
+    const bool redirect = m_status == 301 || m_status == 302 || m_status == 303 || m_status == 307
+                          || m_status == 308;
+    return m_deliveryConstraint == ReplyDeliveryConstraint::Unrestricted
+           || (!redirect
+               && (m_deliveryConstraint != ReplyDeliveryConstraint::RejectRedirectsAndErrors
+                   || m_status < 400));
+}
+
+bool QCReplyResponse::requiresBoundedRetention() const noexcept
+{
+    return m_deliveryConstraint != ReplyDeliveryConstraint::Unrestricted && !deliveryAllowed();
 }
 
 QByteArray QCReplyResponse::takeAvailableBody()
@@ -124,21 +159,35 @@ void QCReplyResponse::resetForAttempt()
     m_bodyBuffer.clear();
     releaseCacheCandidate();
     m_headerData.clear();
-    m_finalHeaders.clear();
-    m_finalHeaderMap.clear();
+    m_pendingNativeHeaders          = 0;
+    m_nextHeaderOffset              = 0;
+    m_cumulativeOrdinaryHeaderBytes = 0;
+    m_blockRedirectCount            = 0;
+    m_requestPending                = false;
+    resetHeaderBlock();
     m_status              = 0;
     m_authoritativeStatus = false;
     m_bodyDelivered       = false;
 }
 
-void QCReplyResponse::applyCachedBody(const QByteArray &body, bool replace)
+bool QCReplyResponse::applyCachedBody(const QByteArray &body, bool replace)
 {
+    constexpr qint64 kMaximumUnreadBodyBytes = 1024 * 1024;
+    const qint64 retained                    = replace ? 0 : m_bodyBuffer.byteAmount();
+    if (requiresBoundedRetention() && body.size() > kMaximumUnreadBodyBytes - retained) {
+        return false;
+    }
     if (replace) {
         m_bodyBuffer.clear();
     }
     m_bodyBuffer.append(body);
-    // 缓存回放的候选只替换内容，不重新决定收集资格；资格始终来自请求级缓存规则。
-    m_cacheBody = body;
+    // 拒读路径只使用原有消费缓冲，不另外保留一份缓存正文。
+    if (requiresBoundedRetention()) {
+        releaseCacheCandidate();
+    } else if (m_cacheLimit >= 0) {
+        m_cacheBody = body;
+    }
+    return true;
 }
 
 } // namespace QCurl::Internal

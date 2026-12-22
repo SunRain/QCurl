@@ -12,6 +12,10 @@
 #include <curl/curl.h>
 #include <optional>
 
+namespace QCurl {
+class QCNetworkReply;
+}
+
 namespace QCurl::Internal {
 
 enum class TraceSource {
@@ -59,6 +63,21 @@ struct TraceCallback
 
 /// 只在本次 callback 内借用 handle；仅对候选装饰查询 ID，不改变传输或 PRIVATE owner。
 [[nodiscard]] TraceCallback inspectTraceCallback(CURL *handle, CURL *primary, QByteArrayView raw);
+
+#ifdef QCURL_ENABLE_TEST_HOOKS
+/// 仅测试伴随库提供的所属线程观察入口；不安装、不导出，不改变原生回调及生产脱敏。
+/// Reply 与字节只借用至回调返回；观察者不得重入、修改或销毁 Reply，必须及时撤销。
+using ReplyTraceTestObserver = void (*)(const QCNetworkReply *,
+                                        curl_infotype,
+                                        const TraceCallback &);
+void setReplyTraceTestObserver(ReplyTraceTestObserver observer) noexcept;
+/// 只观察同一存活 Reply 的主 easy 所产生的文本和 HTTP 头，不观察内部 easy 或正文。
+void observeReplyTraceForTest(const QCNetworkReply *reply,
+                              CURL *handle,
+                              CURL *primary,
+                              curl_infotype type,
+                              QByteArrayView raw);
+#endif
 
 } // namespace QCurl::Internal
 

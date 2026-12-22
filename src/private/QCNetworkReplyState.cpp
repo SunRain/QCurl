@@ -222,6 +222,7 @@ int QCNetworkReplyPrivate::curlProgressCallback(
 int QCNetworkReplyPrivate::curlDebugCallback(
     CURL *handle, curl_infotype type, char *data, size_t size, void *userptr)
 {
+    Internal::ReplyCurlCallbackScope callbackScope;
     auto *d = static_cast<QCNetworkReplyPrivate *>(userptr);
     if (!d || !d->q_ptr) {
         return 0;
@@ -231,6 +232,19 @@ int QCNetworkReplyPrivate::curlDebugCallback(
         return 0;
     }
 
+    if (handle == d->curlManager.handle()) {
+        d->transferState->response.observeNativeFollow(handle);
+        if (type == CURLINFO_HEADER_IN) {
+            d->transferState->response.observeNativeHeader();
+        }
+#ifdef QCURL_ENABLE_TEST_HOOKS
+        Internal::observeReplyTraceForTest(d->q_ptr,
+                                           handle,
+                                           d->curlManager.handle(),
+                                           type,
+                                           QByteArrayView(data, static_cast<qsizetype>(size)));
+#endif
+    }
     if (!d->debugTraceEnabled) {
         return 0;
     }
@@ -263,6 +277,15 @@ void QCNetworkReplyPrivate::onCurlMultiFinished(CURLcode curlCode, long httpStat
         return;
     }
 
+    curl_off_t downloaded = -1;
+    if (curlManager.handle()
+        && curl_easy_getinfo(curlManager.handle(), CURLINFO_SIZE_DOWNLOAD_T, &downloaded)
+               == CURLE_OK) {
+        lifecycle.observeTransferBytes(static_cast<qint64>(downloaded));
+    }
+
+    holder->observeConnectionReuse(curlManager.handle());
+
     auto &response = holder->response;
     response.commitStatus(static_cast<int>(httpStatusCode));
     response.parseHeaders();
@@ -288,26 +311,27 @@ void QCNetworkReplyPrivate::finishAttempt(const Internal::ReplyAttemptErrorInfo 
     if (transferRemovalRequested || lifecycle.isTerminal()) {
         return;
     }
-    if (info.error == NetworkError::NoError) {
-        Q_UNUSED(setState(ReplyState::Finished));
-        return;
+    if (info.error != NetworkError::NoError) {
+        const auto retry = Internal::advanceReplyRetryIfNeeded(this, info.error);
+        if (retry.emissionResult == Internal::SignalEmissionResult::Destroyed
+            || lifecycle.isTerminal()) {
+            return;
+        }
+        if (retry.delay.has_value()) {
+            Internal::scheduleAsyncReplyRetry(QPointer<QCNetworkReply>(q),
+                                              this,
+                                              retry.delay.value());
+            return;
+        }
+        if (Internal::QCNetworkReplyExecution::tryPreferNetworkCacheFallback(q)) {
+            return;
+        }
+
+        lifecycle.recordError(info.error, info.message, info.receiveIdleTimeout);
     }
 
-    const auto retry = Internal::advanceReplyRetryIfNeeded(this, info.error);
-    if (retry.emissionResult == Internal::SignalEmissionResult::Destroyed
-        || lifecycle.isTerminal()) {
-        return;
-    }
-    if (retry.delay.has_value()) {
-        Internal::scheduleAsyncReplyRetry(QPointer<QCNetworkReply>(q), this, retry.delay.value());
-        return;
-    }
-    if (Internal::QCNetworkReplyExecution::tryPreferNetworkCacheFallback(q)) {
-        return;
-    }
-
-    lifecycle.recordError(info.error, info.message, info.receiveIdleTimeout);
-    Q_UNUSED(setState(ReplyState::Error));
+    Q_UNUSED(
+        setState(info.error == NetworkError::NoError ? ReplyState::Finished : ReplyState::Error));
 }
 
 } // namespace QCurl

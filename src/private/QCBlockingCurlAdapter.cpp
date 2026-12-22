@@ -78,20 +78,16 @@ private:
     Q_DISABLE_COPY_MOVE(BlockingRequestContext)
 };
 
-QCBlockingNetworkResult makeCurlFailure(CURLcode code, const QString &message, int httpStatus)
-{
-    return QCBlockingNetworkResult::failure(fromCurlCode(static_cast<int>(code)),
-                                            message,
-                                            httpStatus);
-}
-
 QCBlockingNetworkResult finishBlockingResult(const BlockingExecution &execution)
 {
     if (execution.httpStatus >= 400) {
         return QCBlockingNetworkResult::failure(fromHttpCode(execution.httpStatus),
                                                 QStringLiteral("HTTP error %1")
                                                     .arg(execution.httpStatus),
-                                                static_cast<int>(execution.httpStatus));
+                                                static_cast<int>(execution.httpStatus),
+                                                execution.responseBody,
+                                                execution.responseHeaders,
+                                                execution.bytesReceived);
     }
 
     return QCBlockingNetworkResult::success(static_cast<int>(execution.httpStatus),
@@ -187,37 +183,36 @@ std::optional<QCBlockingNetworkResult> configureProgressCallback(BlockingRequest
 QCBlockingNetworkResult curlExecutionFailure(const BlockingRequestContext &context)
 {
     const int httpStatus = static_cast<int>(context.execution.httpStatus);
+    NetworkError error   = NetworkError::Unknown;
+    QString message;
     if (context.readState.failureError != NetworkError::NoError) {
-        return QCBlockingNetworkResult::failure(context.readState.failureError,
-                                                context.readState.failureMessage,
-                                                httpStatus);
+        error   = context.readState.failureError;
+        message = context.readState.failureMessage;
+    } else if (context.responseSink.cancelledByProgress) {
+        error   = NetworkError::OperationCancelled;
+        message = QStringLiteral(
+            "Blocking Extras download cancelled after writing requested byte limit");
+    } else if (!context.responseSink.failureMessage.isEmpty()) {
+        error   = context.downloadOutput ? NetworkError::OutputDeviceError
+                                         : NetworkError::BodyTooLarge;
+        message = context.responseSink.failureMessage;
+    } else if (!context.headerSink.failureMessage.isEmpty()) {
+        error   = NetworkError::CallbackError;
+        message = context.headerSink.failureMessage;
+    } else if (!context.progressState.failureMessage.isEmpty()) {
+        error   = NetworkError::OperationCancelled;
+        message = context.progressState.failureMessage;
+    } else {
+        error   = fromCurlCode(static_cast<int>(context.execution.code));
+        message = QString::fromUtf8(curl_easy_strerror(context.execution.code));
     }
-    if (context.responseSink.cancelledByProgress) {
-        return QCBlockingNetworkResult::failure(
-            NetworkError::OperationCancelled,
-            QStringLiteral("Blocking Extras download cancelled after writing requested byte limit"),
-            httpStatus);
-    }
-    if (!context.responseSink.failureMessage.isEmpty()) {
-        return QCBlockingNetworkResult::failure(context.downloadOutput
-                                                    ? NetworkError::OutputDeviceError
-                                                    : NetworkError::BodyTooLarge,
-                                                context.responseSink.failureMessage,
-                                                httpStatus);
-    }
-    if (!context.headerSink.failureMessage.isEmpty()) {
-        return QCBlockingNetworkResult::failure(NetworkError::CallbackError,
-                                                context.headerSink.failureMessage,
-                                                httpStatus);
-    }
-    if (!context.progressState.failureMessage.isEmpty()) {
-        return QCBlockingNetworkResult::failure(NetworkError::OperationCancelled,
-                                                context.progressState.failureMessage,
-                                                httpStatus);
-    }
-    return makeCurlFailure(context.execution.code,
-                           QString::fromUtf8(curl_easy_strerror(context.execution.code)),
-                           httpStatus);
+
+    return QCBlockingNetworkResult::failure(error,
+                                            message,
+                                            httpStatus,
+                                            context.execution.responseBody,
+                                            context.execution.responseHeaders,
+                                            context.execution.bytesReceived);
 }
 
 std::optional<QCBlockingNetworkResult> configureBlockingRequest(BlockingRequestContext &context,
@@ -242,14 +237,49 @@ std::optional<QCBlockingNetworkResult> configureBlockingRequest(BlockingRequestC
     return std::nullopt;
 }
 
-QCBlockingNetworkResult executeBlockingRequest(const QCNetworkRequest &request,
-                                               HttpMethod method,
-                                               const QByteArray &customMethod,
-                                               QCBlockingRequestBody body,
-                                               const QCCookieSnapshot &cookies,
-                                               const QCBlockingRequestOptions &options,
-                                               QIODevice *downloadOutput,
-                                               qint64 abortAfterBytes = -1)
+void performBlockingTransfer(BlockingRequestContext &context)
+{
+    context.execution.code = curl_easy_perform(context.handle);
+    curl_easy_getinfo(context.handle, CURLINFO_RESPONSE_CODE, &context.execution.httpStatus);
+    long connectCode = 0;
+    if (context.execution.httpStatus == 0
+        && curl_easy_getinfo(context.handle, CURLINFO_HTTP_CONNECTCODE, &connectCode) == CURLE_OK
+        && connectCode > 0) {
+        // CONNECT 响应不是目标服务器响应；隧道拒绝或握手失败不能暴露代理字段。
+        context.execution.responseHeaders.clear();
+    }
+    curl_off_t downloaded           = -1;
+    context.execution.bytesReceived = curl_easy_getinfo(context.handle,
+                                                        CURLINFO_SIZE_DOWNLOAD_T,
+                                                        &downloaded)
+                                              == CURLE_OK
+                                          ? static_cast<qint64>(downloaded)
+                                          : -1;
+}
+
+} // namespace
+
+class Q_DECL_HIDDEN QCBlockingCurlAdapter final
+{
+public:
+    [[nodiscard]] static QCBlockingNetworkResult execute(const QCNetworkRequest &request,
+                                                         HttpMethod method,
+                                                         const QByteArray &customMethod,
+                                                         QCBlockingRequestBody body,
+                                                         const QCCookieSnapshot &cookies,
+                                                         const QCBlockingRequestOptions &options,
+                                                         QIODevice *downloadOutput,
+                                                         qint64 abortAfterBytes = -1);
+};
+
+QCBlockingNetworkResult QCBlockingCurlAdapter::execute(const QCNetworkRequest &request,
+                                                       HttpMethod method,
+                                                       const QByteArray &customMethod,
+                                                       QCBlockingRequestBody body,
+                                                       const QCCookieSnapshot &cookies,
+                                                       const QCBlockingRequestOptions &options,
+                                                       QIODevice *downloadOutput,
+                                                       qint64 abortAfterBytes)
 {
     auto compiled = compileRequestPolicy(request);
     if (!compiled.policy) {
@@ -287,17 +317,12 @@ QCBlockingNetworkResult executeBlockingRequest(const QCNetworkRequest &request,
         return *failure;
     }
 
-    context.execution.code          = curl_easy_perform(handle);
-    context.execution.bytesReceived = context.responseSink.bytesReceived;
-    curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &context.execution.httpStatus);
-
+    performBlockingTransfer(context);
     auto result = context.execution.code != CURLE_OK ? curlExecutionFailure(context)
                                                      : finishBlockingResult(context.execution);
-    result.setDiagnosticCurlCode(static_cast<int>(context.execution.code));
+    result.recordDiagnosticCurlCode(static_cast<int>(context.execution.code));
     return result;
 }
-
-} // namespace
 
 QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
                                                HttpMethod method,
@@ -305,13 +330,13 @@ QCBlockingNetworkResult performBlockingRequest(const QCNetworkRequest &request,
                                                const QCCookieSnapshot &cookies,
                                                const QCBlockingRequestOptions &options)
 {
-    return executeBlockingRequest(request,
-                                  method,
-                                  QByteArray(),
-                                  std::move(body),
-                                  cookies,
-                                  options,
-                                  nullptr);
+    return QCBlockingCurlAdapter::execute(request,
+                                          method,
+                                          QByteArray(),
+                                          std::move(body),
+                                          cookies,
+                                          options,
+                                          nullptr);
 }
 
 QCBlockingNetworkResult performBlockingCustomRequest(const QCNetworkRequest &request,
@@ -320,13 +345,13 @@ QCBlockingNetworkResult performBlockingCustomRequest(const QCNetworkRequest &req
                                                      const QCCookieSnapshot &cookies,
                                                      const QCBlockingRequestOptions &options)
 {
-    return executeBlockingRequest(request,
-                                  HttpMethod::Custom,
-                                  method.toByteArray(),
-                                  std::move(body),
-                                  cookies,
-                                  options,
-                                  nullptr);
+    return QCBlockingCurlAdapter::execute(request,
+                                          HttpMethod::Custom,
+                                          method.toByteArray(),
+                                          std::move(body),
+                                          cookies,
+                                          options,
+                                          nullptr);
 }
 
 QCBlockingNetworkResult performBlockingDownloadToDevice(const QCNetworkRequest &request,
@@ -336,14 +361,14 @@ QCBlockingNetworkResult performBlockingDownloadToDevice(const QCNetworkRequest &
                                                         const QCBlockingRequestOptions &options,
                                                         qint64 abortAfterBytes)
 {
-    return executeBlockingRequest(request,
-                                  method,
-                                  QByteArray(),
-                                  std::move(body),
-                                  options.cookieSnapshot(),
-                                  options,
-                                  output,
-                                  abortAfterBytes);
+    return QCBlockingCurlAdapter::execute(request,
+                                          method,
+                                          QByteArray(),
+                                          std::move(body),
+                                          options.cookieSnapshot(),
+                                          options,
+                                          output,
+                                          abortAfterBytes);
 }
 
 } // namespace QCurl::Internal

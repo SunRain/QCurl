@@ -71,6 +71,32 @@ QCNetworkCacheMetadata englishMetadata(const QCNetworkCacheRequestKey &key, bool
                                          {"Age", stale ? "120" : "0"}});
 }
 
+QList<RawHeaderPair> wireConditions(const QByteArray &request)
+{
+    QList<RawHeaderPair> conditions;
+    for (const auto &line : request.split('\n')) {
+        if (line.toLower().startsWith("if-")) {
+            const auto colon = line.indexOf(':');
+            conditions.append({line.left(colon).toLower(), line.mid(colon + 1).trimmed()});
+        }
+    }
+    return conditions;
+}
+
+QList<QByteArray> wireHeaderValues(const QByteArray &request, QByteArrayView wantedName)
+{
+    QList<QByteArray> values;
+    for (const auto &line : request.split('\n')) {
+        const auto colon = line.indexOf(':');
+        if (colon >= 0
+            && QByteArrayView(line.first(colon).trimmed()).compare(wantedName, Qt::CaseInsensitive)
+                   == 0) {
+            values.append(line.mid(colon + 1).trimmed());
+        }
+    }
+    return values;
+}
+
 class CacheContractServer final : public QObject
 {
     Q_OBJECT
@@ -541,6 +567,12 @@ private Q_SLOTS:
     void testCacheHitUpdatesObservableAgeHeader();            // 命中更新可观测 Age
     void testPreferNetworkFallsBackBeforeResponseIsVisible(); // 前置网络失败回退缓存
     void testPreferNetworkDoesNotFallbackAfterPartialBody();  // partial body 后禁止混入缓存
+    void forcedRevalidation_data();
+    void forcedRevalidation();
+    void callerConditions_data();
+    void callerConditions();
+    void automaticValidation_data();
+    void automaticValidation();
     void expirationUsesCurrentAge_data();
     void expirationUsesCurrentAge();
     void rangeVariants_data();
@@ -562,11 +594,11 @@ private Q_SLOTS:
     void testVaryUsesConfiguredAcceptEncoding();         // Vary 使用 CURLOPT_ACCEPT_ENCODING
     void testEmptyRawHeaderOverridesConfiguredVary_data();
     void testEmptyRawHeaderOverridesConfiguredVary();
-    void testUnknownAutoAcceptEncodingVaryIsNotStored();      // 无法重现的 Vary 维度 fail closed
+    void testUnknownAutoAcceptEncodingVaryIsNotStored(); // 无法重现的 Vary 维度 fail closed
     void testCookieEngineVaryIsNotStored_data();
-    void testCookieEngineVaryIsNotStored();                   // cookie engine 维度 fail closed
-    void testAutoRefererVaryIsNotStored();                    // redirect 自动 Referer fail closed
-    void testRevalidationPreservesOrderedRawHeaders();        // 304 合并保留重复项与顺序
+    void testCookieEngineVaryIsNotStored();            // cookie engine 维度 fail closed
+    void testAutoRefererVaryIsNotStored();             // redirect 自动 Referer fail closed
+    void testRevalidationPreservesOrderedRawHeaders(); // 304 合并保留重复项与顺序
 
     // 边界条件
     void testCacheExpiration();    // 缓存过期处理
@@ -1026,9 +1058,11 @@ void TestQCNetworkCacheIntegration::testAutoCacheWrite()
 
 void TestQCNetworkCacheIntegration::testStaleEntryRevalidatedWith304()
 {
+    CacheContractServer server;
+    QVERIFY(server.start());
     m_manager->setCache(m_cache);
 
-    const QUrl url(m_httpbinBaseUrl + "/cache");
+    const QUrl url = server.url(QStringLiteral("/revalidate"));
     QCNetworkRequest request(url);
     request.setCachePolicy(QCNetworkCachePolicy::PreferCache);
 
@@ -1046,6 +1080,9 @@ void TestQCNetworkCacheIntegration::testStaleEntryRevalidatedWith304()
 
     auto *revalidatedReply = m_manager->get(request);
     QVERIFY(waitForFinished(revalidatedReply));
+    QCOMPARE(server.requestCount(), 2);
+    QCOMPARE(server.lastIfNoneMatch(), QByteArray("\"revalidate-v1\""));
+    QCOMPARE(server.lastResponseStatus(), 304);
     QCOMPARE(revalidatedReply->error(), NetworkError::NoError);
     QCOMPARE(revalidatedReply->httpStatusCode(), 200);
     const auto revalidatedBody = revalidatedReply->readAll();
@@ -1255,6 +1292,9 @@ void TestQCNetworkCacheIntegration::testOnlyCacheNeverUsesNetwork()
     QVERIFY(waitForFinished(reply));
     QCOMPARE(finished.size(), 1);
     QCOMPARE(server.requestCount(), 0);
+    QCOMPARE(reply->bytesReceived(), 0);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
+    QVERIFY(!reply->libcurlRetryAfterSeconds().has_value());
     QCOMPARE(reply->error(), cacheState == 2 ? NetworkError::NoError : NetworkError::InvalidRequest);
     if (cacheState == 2) {
         QCOMPARE(reply->readAll().value(), QByteArray("cached"));
@@ -1529,17 +1569,22 @@ void TestQCNetworkCacheIntegration::cachedExecutionOnce()
     QFETCH(bool, explicitExecute);
     QFETCH(bool, cancel);
     m_manager->setCache(m_cache);
-    QCNetworkRequest request(QUrl(QStringLiteral("http://localhost/replay")));
+    HttpScriptServer server({});
+    QVERIFY(server.start());
+    QCNetworkRequest request(server.url());
     request.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
     QCNetworkCacheMetadata meta;
     meta.setUrl(request.url());
-    m_cache->insert(requestKeyFor(request), "abc", meta);
+    m_cache->insert(requestKeyFor(request), "abcdef", meta);
     auto *reply = m_manager->get(request);
     QVERIFY(reply);
     QSignalSpy ready(reply, &QCNetworkReply::readyRead);
     QSignalSpy finished(reply, &QCNetworkReply::finished);
     if (explicitExecute) {
         reply->execute();
+        QCOMPARE(ready.size(), 0);
+        QCOMPARE(reply->bytesAvailable(), 0);
+        QVERIFY(!reply->readAll().has_value());
     }
     if (cancel) {
         reply->cancel();
@@ -1548,9 +1593,8 @@ void TestQCNetworkCacheIntegration::cachedExecutionOnce()
     QCoreApplication::processEvents();
     QCOMPARE(finished.size(), 1);
     QCOMPARE(ready.size(), cancel ? 0 : 1);
-    if (!cancel) {
-        QCOMPARE(reply->readAll().value(), QByteArray("abc"));
-    }
+    QCOMPARE(reply->readAll().value(), cancel ? QByteArray() : QByteArray("abcdef"));
+    QCOMPARE(server.connectionCount(), 0);
 }
 
 void TestQCNetworkCacheIntegration::cacheInsertDestroyingReply_data()
@@ -1722,6 +1766,347 @@ void TestQCNetworkCacheIntegration::testPreferNetworkDoesNotFallbackAfterPartial
     QCOMPARE(streamedBody, QByteArrayLiteral("partial"));
     QCOMPARE(server.requestCount(), 2);
     retryReply->deleteLater();
+}
+
+void TestQCNetworkCacheIntegration::forcedRevalidation_data()
+{
+    using Policy = QCNetworkCachePolicy;
+    QTest::addColumn<Policy>("policy");
+    QTest::addColumn<QByteArray>("responseControl");
+    QTest::addColumn<QByteArray>("requestControl");
+    QTest::addColumn<bool>("canReplay");
+    const QByteArray fresh("max-age=120");
+    const QByteArray expired("max-age=60");
+    const QByteArray noCache("no-cache");
+    const QByteArray maxZero("max-age=0");
+    for (const auto &response : {fresh, noCache, maxZero}) {
+        for (const auto &request : {QByteArray(), noCache, maxZero, QByteArray("no-store")}) {
+            QTest::addRow("fallback-%s-%s", response.constData(), request.constData())
+                << Policy::PreferNetwork << response << request
+                << (response == fresh && request.isEmpty());
+        }
+    }
+    for (const auto &response : {noCache, maxZero, expired}) {
+        QTest::addRow("only-%s", response.constData())
+            << Policy::OnlyCache << response << QByteArray() << (response == expired);
+        QTest::addRow("always-%s", response.constData())
+            << Policy::AlwaysCache << response << QByteArray() << (response == expired);
+        QTest::addRow("prefer-%s", response.constData())
+            << Policy::PreferCache << response << QByteArray() << false;
+    }
+    QTest::newRow("ordinary-expiry") << Policy::PreferNetwork << expired << QByteArray() << true;
+    QTest::newRow("miss") << Policy::PreferNetwork << QByteArray() << QByteArray() << false;
+    QTest::newRow("network-only") << Policy::OnlyNetwork << fresh << QByteArray() << false;
+}
+
+void TestQCNetworkCacheIntegration::forcedRevalidation()
+{
+    QFETCH(QCNetworkCachePolicy, policy);
+    QFETCH(QByteArray, responseControl);
+    QFETCH(QByteArray, requestControl);
+    QFETCH(bool, canReplay);
+    HttpScriptServer server({}); // 收到请求后、发响应头前断线。
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(policy);
+    if (!responseControl.isEmpty()) {
+        const auto key  = requestKeyFor(request);
+        const auto age  = responseControl == "max-age=60" ? "120" : "0";
+        const auto meta = Internal::buildCacheMetadata(key,
+                                                       200,
+                                                       {{"Cache-Control", responseControl},
+                                                        {"Age", age},
+                                                        {"Retry-After", "2"}});
+        m_cache->insert(key, "cached", meta);
+        QVERIFY(m_cache->lookup(key, QCNetworkCacheReadMode::AllowStale).hit());
+    }
+    if (!requestControl.isEmpty()) {
+        request.setRawHeader("Cache-Control", requestControl);
+    }
+    auto *reply = m_manager->get(request);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
+    QVERIFY(!reply->libcurlRetryAfterSeconds().has_value());
+    QVERIFY(waitForFinished(reply));
+    const bool offline = policy == QCNetworkCachePolicy::OnlyCache;
+    const bool direct  = policy == QCNetworkCachePolicy::AlwaysCache && canReplay;
+    QCOMPARE(server.requests().size(), offline || direct ? 0 : 1);
+    const std::optional<int> native = offline || direct ? std::nullopt : std::optional(52);
+    const auto nativeDelay          = offline || direct ? std::nullopt
+                                                        : std::optional(std::chrono::seconds(0));
+    const auto finalDelay           = canReplay ? std::optional(std::chrono::milliseconds(2000))
+                                                : std::nullopt;
+    QCOMPARE(reply->diagnosticCurlCode(), native);
+    QCOMPARE(reply->libcurlRetryAfterSeconds(), nativeDelay);
+    QCOMPARE(reply->finalResponseRetryAfter(), finalDelay);
+    QCOMPARE(reply->bytesReceived(), 0);
+    if (canReplay) {
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(reply->readAll().value(), QByteArray("cached"));
+    } else if (offline) {
+        QCOMPARE(reply->error(), NetworkError::InvalidRequest);
+    } else {
+        QVERIFY(reply->error() != NetworkError::NoError);
+        QVERIFY(reply->readAll()->isEmpty());
+    }
+}
+
+void TestQCNetworkCacheIntegration::callerConditions_data()
+{
+    using Policy  = QCNetworkCachePolicy;
+    using Headers = QList<RawHeaderPair>;
+    QTest::addColumn<Policy>("policy");
+    QTest::addColumn<bool>("stale");
+    QTest::addColumn<Headers>("fields");
+    QTest::addColumn<int>("status");
+    QTest::addColumn<bool>("head");
+    QTest::addColumn<bool>("typedRange");
+    QTest::addColumn<bool>("cacheHit");
+    const auto row = [](const QByteArray &name,
+                        Policy policy,
+                        bool stale,
+                        const Headers &fields,
+                        int status,
+                        bool head       = false,
+                        bool typedRange = false,
+                        bool cacheHit   = false) {
+        QTest::newRow(name.constData())
+            << policy << stale << fields << status << head << typedRange << cacheHit;
+    };
+    const RawHeaderPair tag{"If-None-Match", "\"caller\""};
+    const RawHeaderPair date{"If-Modified-Since", "Mon, 07 Nov 1994 08:49:37 GMT"};
+    const RawHeaderPair noStore{"Cache-Control", "no-store"};
+    const Headers tags{{"If-None-Match", "\"alpha\""}, {"if-NONE-match", "\"beta\""}};
+    const Headers dates{date, {"if-MODIFIED-since", "Tue, 08 Nov 1994 08:49:37 GMT"}};
+    for (const bool stale : {false, true}) {
+        const QByteArray age = stale ? "stale" : "fresh";
+        row("prefer-" + age, Policy::PreferCache, stale, tags, 304);
+        row("always-" + age, Policy::AlwaysCache, stale, dates, 304, true);
+        row("fallback-" + age, Policy::PreferNetwork, stale, tags, 0);
+        row("network-" + age, Policy::OnlyNetwork, stale, tags, 200);
+        row("offline-" + age, Policy::OnlyCache, stale, dates, 0, true);
+        row("no-store-" + age, Policy::PreferCache, stale, {noStore}, 200);
+    }
+    row("both",
+        Policy::PreferCache,
+        true,
+        {tags.first(), date, tags.last(), {"Cache-Control", "no-cache"}},
+        304);
+    row("date", Policy::PreferCache, true, {date}, 304, true);
+    row("tag-head", Policy::PreferCache, false, {tag}, 304, true);
+    row("empty-tag", Policy::PreferCache, true, {{tag.first, {}}}, 200);
+    row("empty-date", Policy::PreferCache, true, {{date.first, {}}}, 200);
+    row("empty-match-offline", Policy::OnlyCache, false, {{"IF-Match", {}}}, 0);
+    row("empty-unmodified-fallback",
+        Policy::PreferNetwork,
+        false,
+        {{"IF-Unmodified-Since", {}}},
+        0,
+        true);
+    row("match",
+        Policy::PreferCache,
+        false,
+        {{"If-Match", tag.second}, {"if-MATCH", "\"other\""}},
+        412);
+    row("unmodified",
+        Policy::PreferCache,
+        true,
+        {{"If-Unmodified-Since", date.second}, {"IF-unmodified-since", date.second}},
+        412,
+        true);
+    row("range", Policy::PreferCache, false, {{"If-Range", tag.second}}, 200, false, true);
+    row("raw-range",
+        Policy::PreferCache,
+        false,
+        {{"rAnGe", "bytes=1-2"}, {"If-Range", tag.second}},
+        200);
+    row("repeated-range",
+        Policy::PreferCache,
+        false,
+        {{"Range", "bytes=1-2"},
+         {"range", "bytes=3-4"},
+         {"If-Range", tag.second},
+         {"if-range", "\"other\""}},
+        200);
+    row("empty-if-range-offline", Policy::OnlyCache, false, {{"if-range", {}}}, 0, false, true);
+    row("suppressed-range",
+        Policy::OnlyCache,
+        false,
+        {{"Range", {}}, {"If-Range", tag.second}},
+        200,
+        false,
+        true,
+        true);
+    row("if-range-without-range",
+        Policy::OnlyCache,
+        false,
+        {{"If-Range", tag.second}},
+        200,
+        false,
+        false,
+        true);
+    row("head-if-range",
+        Policy::OnlyCache,
+        false,
+        {{"Range", "bytes=1-2"}, {"If-Range", tag.second}},
+        200,
+        true,
+        false,
+        true);
+    row("no-store-explicit", Policy::PreferCache, true, {noStore, tag}, 200);
+    row("no-store-offline", Policy::OnlyCache, false, {noStore}, 0);
+    row("no-store-fallback", Policy::PreferNetwork, true, {noStore}, 0);
+}
+
+void TestQCNetworkCacheIntegration::callerConditions()
+{
+    QFETCH(QCNetworkCachePolicy, policy);
+    QFETCH(bool, stale);
+    QFETCH(QList<RawHeaderPair>, fields);
+    QFETCH(int, status);
+    QFETCH(bool, head);
+    QFETCH(bool, typedRange);
+    QFETCH(bool, cacheHit);
+    QList<HttpScriptServer::Response> responses;
+    if (status != 0 && !cacheHit) {
+        responses.append(HttpScriptServer::response(status, status == 200 ? "new" : ""));
+    }
+    HttpScriptServer server(responses);
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(policy);
+    if (typedRange) {
+        request.setRange(1, 2);
+    }
+    QList<RawHeaderPair> expected;
+    QList<QByteArray> expectedRanges;
+    bool hasRawRange = false;
+    for (const auto &[name, value] : fields) {
+        request.appendRawHeader(name, value);
+        const auto normalizedName = name.toLower();
+        if (normalizedName.startsWith("if-") && !value.isEmpty()) {
+            expected.append({normalizedName, value});
+        }
+        if (normalizedName == "range") {
+            hasRawRange = true;
+            if (!value.trimmed().isEmpty()) {
+                expectedRanges.append(value.trimmed());
+            }
+        }
+    }
+    if (!hasRawRange && typedRange) {
+        expectedRanges.append("bytes=1-2");
+    }
+    const auto key = requestKeyFor(request);
+    m_cache->insert(key, "English", englishMetadata(key, stale));
+    auto *reply = head ? m_manager->head(request) : m_manager->get(request);
+    QVERIFY(!reply->isFinished());
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
+    QVERIFY(waitForFinished(reply));
+    const bool offline = policy == QCNetworkCachePolicy::OnlyCache;
+    QCOMPARE(server.requests().size(), offline || cacheHit ? 0 : 1);
+    if (cacheHit) {
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(reply->httpStatusCode(), 200);
+    } else if (offline) {
+        QCOMPARE(reply->error(), NetworkError::InvalidRequest);
+    } else {
+        QCOMPARE(wireConditions(server.requests().first()), expected);
+        QCOMPARE(wireHeaderValues(server.requests().first(), "range"), expectedRanges);
+        QCOMPARE(reply->httpStatusCode(), status);
+        QCOMPARE(reply->error() == NetworkError::NoError, status == 200 || status == 304);
+    }
+    const std::optional<int> native = offline || cacheHit ? std::nullopt
+                                                          : std::optional(status == 0 ? 52 : 0);
+    QCOMPARE(reply->diagnosticCurlCode(), native);
+    QByteArray expectedBody;
+    if (!head && status == 200) {
+        expectedBody = cacheHit ? QByteArray("English") : QByteArray("new");
+    }
+    QCOMPARE(reply->readAll().value(), expectedBody);
+    const bool stored = !head && !cacheHit && status == 200
+                        && policy != QCNetworkCachePolicy::OnlyNetwork
+                        && request.rawHeader("Cache-Control") != "no-store";
+    const auto entry  = m_cache->lookup(key, QCNetworkCacheReadMode::AllowStale);
+    QCOMPARE(entry.body(), stored ? QByteArray("new") : QByteArray("English"));
+}
+
+void TestQCNetworkCacheIntegration::automaticValidation_data()
+{
+    QTest::addColumn<QByteArray>("fields");
+    QTest::addColumn<bool>("conflict");
+    QTest::addColumn<bool>("detach");
+    QTest::addColumn<int>("finalDelayMs");
+    QTest::addColumn<int>("nativeDelaySeconds");
+    const QByteArray match("ETag: \"one\"\r\n");
+    const QByteArray advice("Retry-After: 7\r\n");
+    QTest::newRow("matching") << match + advice << false << false << 7000 << 7;
+    QTest::newRow("not-restated") << QByteArray() << false << false << 2000 << 0;
+    QTest::newRow("conflict") << QByteArray("ETag: \"two\"\r\n") + advice << true << false << 7000
+                              << 7;
+    QTest::newRow("empty-message-length") << match + "Content-Length: 0\r\n"
+                                          << false << false << 2000 << 0;
+    QTest::newRow("detached-before-execute") << match + advice << false << true << 7000 << 7;
+    QTest::newRow("network-zero") << match + "Retry-After: 0\r\n" << false << false << 0 << 0;
+    QTest::newRow("network-invalid") << match + "Retry-After: invalid\r\n"
+                                     << false << false << -1 << 0;
+}
+
+void TestQCNetworkCacheIntegration::automaticValidation()
+{
+    QFETCH(QByteArray, fields);
+    QFETCH(bool, conflict);
+    QFETCH(bool, detach);
+    QFETCH(int, finalDelayMs);
+    QFETCH(int, nativeDelaySeconds);
+    HttpScriptServer server({HttpScriptServer::response(304, {}, fields)});
+    QVERIFY(server.start());
+    m_manager->setCache(m_cache);
+    QCNetworkRequest request(server.url());
+    request.setCachePolicy(QCNetworkCachePolicy::PreferCache);
+    const auto key = requestKeyFor(request);
+    auto metadata  = englishMetadata(key, true);
+    metadata.setHeader("Retry-After", "2");
+    m_cache->insert(key, "English", metadata);
+    auto *reply = m_manager->get(request);
+    QSignalSpy ready(reply, &QCNetworkReply::readyRead);
+    qint64 receivedAtReady = -1;
+    connect(reply, &QCNetworkReply::readyRead, this, [&] {
+        receivedAtReady = reply->bytesReceived();
+    });
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
+    QVERIFY(!reply->libcurlRetryAfterSeconds().has_value());
+    if (detach) {
+        m_manager->setCache(nullptr);
+    }
+    QVERIFY(waitForFinished(reply));
+    QCOMPARE(server.requests().size(), 1);
+    const QList<RawHeaderPair> expected{{"if-none-match", "\"one\""},
+                                        {"if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"}};
+    QCOMPARE(wireConditions(server.requests().first()), expected);
+    QCOMPARE(reply->error(), NetworkError::NoError);
+    QCOMPARE(reply->httpStatusCode(), conflict ? 304 : 200);
+    QCOMPARE(ready.size(), conflict ? 0 : 1);
+    QCOMPARE(receivedAtReady, conflict ? -1 : 0);
+    QCOMPARE(reply->bytesReceived(), 0);
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(0));
+    QCOMPARE(reply->libcurlRetryAfterSeconds(),
+             std::optional(std::chrono::seconds(nativeDelaySeconds)));
+    const auto finalDelay = finalDelayMs < 0
+                                ? std::nullopt
+                                : std::optional(std::chrono::milliseconds(finalDelayMs));
+    QCOMPARE(reply->finalResponseRetryAfter(), finalDelay);
+    QCOMPARE(reply->readAll().value(), conflict ? QByteArray() : QByteArray("English"));
+    if (!conflict) {
+        QCOMPARE(reply->rawHeader("Content-Length"), QByteArray("7"));
+        QCOMPARE(reply->rawHeader("ETag"), QByteArray("\"one\""));
+    }
+    const auto entry = m_cache->lookup(key, QCNetworkCacheReadMode::AllowStale);
+    QCOMPARE(entry.body(), QByteArray("English"));
+    QCOMPARE(entry.metadata().headers().value("etag"), QByteArray("\"one\""));
+    QCOMPARE(entry.metadata().headers().value("content-length"), QByteArray("7"));
+    QCOMPARE(entry.metadata().isValid(), !detach && !conflict);
 }
 
 void TestQCNetworkCacheIntegration::testNoCacheResponseIsRevalidated()
@@ -1904,33 +2289,47 @@ void TestQCNetworkCacheIntegration::testCachedResponsePreservesOrderedRawHeaders
     m_manager->setCache(m_cache);
 
     const QUrl url = server.url(QStringLiteral("/raw-headers"));
-    QCNetworkRequest networkRequest(url);
-    auto *networkReply = m_manager->get(networkRequest);
-    QVERIFY(waitForFinished(networkReply));
-    QCOMPARE(networkReply->error(), NetworkError::NoError);
-    const QList<RawHeaderPair> networkHeaders = networkReply->rawHeaders();
-    QCOMPARE(networkHeaders.count(
-                 qMakePair(QByteArrayLiteral("X-Dupe"), QByteArrayLiteral("first"))),
-             1);
-    QCOMPARE(networkHeaders.count(
-                 qMakePair(QByteArrayLiteral("x-dupe"), QByteArrayLiteral("second"))),
-             1);
-    networkReply->deleteLater();
+    QList<RawHeaderPair> networkHeaders;
+    for (const auto policy : {QCNetworkCachePolicy::PreferCache, QCNetworkCachePolicy::OnlyCache}) {
+        QCNetworkRequest request(url);
+        request.setCachePolicy(policy);
+        auto *reply = m_manager->get(request);
+        QVERIFY(reply->rawHeaders().isEmpty());
+        QVERIFY(reply->rawHeaderData().isEmpty());
+        QVERIFY(reply->rawHeader("X-Test").isEmpty());
+        QVERIFY(!reply->hasRawHeader("X-Test"));
 
-    QCNetworkRequest cacheOnly(url);
-    cacheOnly.setCachePolicy(QCNetworkCachePolicy::OnlyCache);
-    auto *cacheReply = m_manager->get(cacheOnly);
-    QVERIFY(waitForFinished(cacheReply));
-    QCOMPARE(cacheReply->error(), NetworkError::NoError);
-    QList<RawHeaderPair> cachedHeaders = cacheReply->rawHeaders();
-    cachedHeaders.removeIf([](const RawHeaderPair &header) {
-        return QByteArrayView(header.first).compare(QByteArrayView("age"), Qt::CaseInsensitive)
-               == 0;
-    });
-    QCOMPARE(cachedHeaders, networkHeaders);
-    QVERIFY(cacheReply->hasRawHeader(QByteArrayLiteral("Age")));
+        QList<RawHeaderPair> headers;
+        QByteArray block;
+        QObject context;
+        connect(reply, &QCNetworkReply::readyRead, &context, [&] {
+            QCOMPARE(reply->httpStatusCode(), 200);
+            QVERIFY(reply->hasRawHeader("X-Test"));
+            QCOMPARE(reply->rawHeader("X-Test"), QByteArray("visible"));
+            headers = reply->rawHeaders();
+            block   = reply->rawHeaderData();
+        });
+        QVERIFY(waitForFinished(reply));
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(reply->httpStatusCode(), 200);
+        QVERIFY(reply->hasRawHeader("X-Test"));
+        QCOMPARE(reply->rawHeader("X-Test"), QByteArray("visible"));
+        QCOMPARE(block, reply->rawHeaderData());
+        QVERIFY(block.contains("X-Dupe: first\r\nx-dupe: second\r\n"));
+        QCOMPARE(headers, reply->rawHeaders());
+        QCOMPARE(headers.count(RawHeaderPair("X-Dupe", "first")), 1);
+        QCOMPARE(headers.count(RawHeaderPair("x-dupe", "second")), 1);
+        if (policy == QCNetworkCachePolicy::PreferCache) {
+            networkHeaders = headers;
+        } else {
+            QVERIFY(reply->hasRawHeader("Age"));
+            headers.removeIf([](const RawHeaderPair &header) {
+                return header.first.compare("age", Qt::CaseInsensitive) == 0;
+            });
+            QCOMPARE(headers, networkHeaders);
+        }
+    }
     QCOMPARE(server.requestCount(), 1);
-    cacheReply->deleteLater();
 }
 
 void TestQCNetworkCacheIntegration::testSensitiveResponseIsNotStored()

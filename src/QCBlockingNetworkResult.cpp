@@ -14,8 +14,8 @@ class QCBlockingNetworkResultData : public QSharedData
 public:
     NetworkError error = NetworkError::InvalidRequest;
     QString errorMessage;
-    int diagnosticCurlCode = 0;
-    int statusCode         = 0;
+    std::optional<int> diagnosticCurlCode;
+    int statusCode = 0;
     QCBlockingNetworkResult::HeaderList headers;
     QByteArray body;
     QCCookieDelta cookieDelta;
@@ -97,6 +97,20 @@ QCBlockingNetworkResult QCBlockingNetworkResult::failure(NetworkError error,
     return result;
 }
 
+QCBlockingNetworkResult QCBlockingNetworkResult::failure(NetworkError error,
+                                                         const QString &errorMessage,
+                                                         int statusCode,
+                                                         const QByteArray &body,
+                                                         const HeaderList &headers,
+                                                         qint64 bytesReceived)
+{
+    QCBlockingNetworkResult result = failure(error, errorMessage, statusCode);
+    result.d->body                 = body;
+    result.d->headers              = headers;
+    result.d->bytesReceived        = bytesReceived;
+    return result;
+}
+
 bool QCBlockingNetworkResult::isSuccess() const noexcept
 {
     return d->error == NetworkError::NoError;
@@ -112,12 +126,12 @@ QString QCBlockingNetworkResult::errorMessage() const
     return d->errorMessage;
 }
 
-int QCBlockingNetworkResult::diagnosticCurlCode() const noexcept
+std::optional<int> QCBlockingNetworkResult::diagnosticCurlCode() const noexcept
 {
-    return d->diagnosticCurlCode;
+    return d ? d->diagnosticCurlCode : std::nullopt;
 }
 
-void QCBlockingNetworkResult::setDiagnosticCurlCode(int code)
+void QCBlockingNetworkResult::recordDiagnosticCurlCode(int code)
 {
     d->diagnosticCurlCode = code;
 }

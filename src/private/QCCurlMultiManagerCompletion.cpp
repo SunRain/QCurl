@@ -2,6 +2,7 @@
 #include "QCNetworkReply.h"
 #include "private/QCCurlMultiDomain_p.h"
 #include "private/QCCurlMultiTransferRecord_p.h"
+#include "private/QCCurlRequiredOptionAdapter_p.h"
 #include "private/QCNetworkLogRedaction_p.h"
 #include "private/QCNetworkReplyCallbacks_p.h"
 
@@ -66,6 +67,26 @@ void logFinishedTransfer(const QCCurlMultiTransferRecord &record, CURLcode resul
                      : QStringLiteral("none"));
 }
 
+void captureNativeReplyResult(QCCurlMultiTransferRecord *record, CURLcode result)
+{
+    CURL *easy = record->handle();
+    if (const auto &state = record->transferState(); state && !state->lifecycle.isTerminal()) {
+        state->lifecycle.observeNativeResult(result);
+        state->response.completeNativeHeaders(easy, result);
+        curl_off_t seconds = 0;
+        const auto query   = Internal::CurlInfoAdapter::getRetryAfter(easy, &seconds);
+        if (query == CURLE_OK) {
+            state->nativeRetryAfter = std::chrono::seconds(seconds);
+        } else {
+            state->nativeRetryAfter.reset();
+            const QString warning = QStringLiteral("读取 CURLINFO_RETRY_AFTER 失败：%1")
+                                        .arg(QString::fromUtf8(curl_easy_strerror(query)));
+            state->lifecycle.appendWarnings({warning});
+            qWarning().noquote() << warning;
+        }
+    }
+}
+
 } // namespace
 
 std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::takeFinishedTransferLocked(
@@ -103,9 +124,7 @@ std::optional<QCCurlMultiManager::FinishedTransfer> QCCurlMultiManager::takeFini
         transfer.httpStatusCode   = responseCode;
         return transfer;
     }
-    if (const auto &state = record->transferState()) {
-        state->lifecycle.observeNativeResult(message->data.result);
-    }
+    captureNativeReplyResult(record, message->data.result);
     QPointer<QCNetworkReply> safeReply = record->observer();
     long responseCode                  = 0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &responseCode);

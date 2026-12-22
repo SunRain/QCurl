@@ -16,14 +16,15 @@
 #include <curl/curl.h>
 #include <future>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
 using namespace QCurl;
 using namespace std::chrono_literals;
 
-static_assert(
-    std::is_same_v<decltype(std::declval<const QCNetworkReply &>().diagnosticCurlCode()), int>);
+static_assert(std::is_same_v<decltype(std::declval<const QCNetworkReply &>().diagnosticCurlCode()),
+                             std::optional<int>>);
 static_assert(noexcept(std::declval<const QCNetworkReply &>().diagnosticCurlCode()));
 
 namespace {
@@ -113,9 +114,9 @@ void tst_QCNetworkNativeDiagnostics::transferResults()
     QCNetworkAccessManager manager;
     manager.enableRequestScheduler(scheduled);
     auto *reply = manager.get(request);
-    QCOMPARE(reply->diagnosticCurlCode(), 0);
+    QVERIFY(!reply->diagnosticCurlCode().has_value());
     QSignalSpy finished(reply, &QCNetworkReply::finished);
-    int notificationCode = -1;
+    std::optional<int> notificationCode;
     connect(reply, &QCNetworkReply::stateChanged, this, [&](ReplyState) {
         if (reply->isFinished()) {
             notificationCode = reply->diagnosticCurlCode();
@@ -126,11 +127,11 @@ void tst_QCNetworkNativeDiagnostics::transferResults()
              error == NetworkError::NoError ? ReplyState::Finished : ReplyState::Error);
     QCOMPARE(reply->error(), error);
     QCOMPARE(reply->httpStatusCode(), status);
-    QCOMPARE(reply->diagnosticCurlCode(), code);
-    QCOMPARE(notificationCode, code);
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(code));
+    QCOMPARE(notificationCode, std::optional<int>(code));
     reply->cancel();
     reply->execute();
-    QCOMPARE(reply->diagnosticCurlCode(), code);
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(code));
     QCOMPARE(finished.size(), 1);
     auto blocking = std::async(std::launch::async,
                                [request]() { return QCBlockingNetworkClient().get(request); });
@@ -138,7 +139,7 @@ void tst_QCNetworkNativeDiagnostics::transferResults()
     const auto result = blocking.get();
     QCOMPARE(result.error(), error);
     QCOMPARE(result.statusCode(), status);
-    QCOMPARE(result.diagnosticCurlCode(), code);
+    QCOMPARE(result.diagnosticCurlCode(), std::optional<int>(code));
 }
 
 void tst_QCNetworkNativeDiagnostics::tlsFailures_data()
@@ -177,7 +178,7 @@ void tst_QCNetworkNativeDiagnostics::tlsFailures()
     QVERIFY(finished.wait(5000));
     QCOMPARE(reply->error(), NetworkError::SslHandshakeFailed);
     QCOMPARE(reply->httpStatusCode(), 0);
-    QCOMPARE(reply->diagnosticCurlCode(), code);
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(code));
     auto reference = std::async(std::launch::async, [url]() { return directCurlCode(url); });
     QTRY_VERIFY_WITH_TIMEOUT(reference.wait_for(0ms) == std::future_status::ready, 5000);
     QCOMPARE(reference.get(), code);
@@ -187,7 +188,7 @@ void tst_QCNetworkNativeDiagnostics::tlsFailures()
     const auto result = blocking.get();
     QCOMPARE(result.error(), NetworkError::SslHandshakeFailed);
     QCOMPARE(result.statusCode(), 0);
-    QCOMPARE(result.diagnosticCurlCode(), code);
+    QCOMPARE(result.diagnosticCurlCode(), std::optional<int>(code));
     QCOMPARE(server.connectionCount(), 3);
 }
 
@@ -219,7 +220,7 @@ void tst_QCNetworkNativeDiagnostics::deviceReadFailure()
     QVERIFY(finished.wait(5000));
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
     QCOMPARE(reply->httpStatusCode(), 0);
-    QCOMPARE(reply->diagnosticCurlCode(), int(CURLE_ABORTED_BY_CALLBACK));
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(CURLE_ABORTED_BY_CALLBACK));
     auto blocking = std::async(std::launch::async, [request]() {
         FailingIoDevice device;
         if (!device.open(QIODevice::ReadOnly)) {
@@ -231,7 +232,7 @@ void tst_QCNetworkNativeDiagnostics::deviceReadFailure()
     const auto result = blocking.get();
     QCOMPARE(result.error(), NetworkError::InputDeviceError);
     QCOMPARE(result.statusCode(), 0);
-    QCOMPARE(result.diagnosticCurlCode(), int(CURLE_ABORTED_BY_CALLBACK));
+    QCOMPARE(result.diagnosticCurlCode(), std::optional<int>(CURLE_ABORTED_BY_CALLBACK));
 }
 
 void tst_QCNetworkNativeDiagnostics::deviceWriteFailure_data()
@@ -256,7 +257,7 @@ void tst_QCNetworkNativeDiagnostics::deviceWriteFailure()
     // 异步设备由 readyRead 消费，写失败走本地中止，尚未取得原生传输返回码。
     QCOMPARE(job.error(), NetworkError::InvalidRequest);
     QCOMPARE(job.reply()->httpStatusCode(), 200);
-    QCOMPARE(job.reply()->diagnosticCurlCode(), 0);
+    QVERIFY(!job.reply()->diagnosticCurlCode().has_value());
     QCOMPARE(finished.size(), 1);
 }
 

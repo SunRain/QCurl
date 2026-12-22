@@ -33,8 +33,8 @@ contract 记录 suite、pytest 文件、artifact 字段和证据类型；新增�
 - `observed` 记录实际观测，`derived` 可以记录有真实断言支撑的归一化结果；不能仅由
   用例名称或预期值推导成功。pinning mismatch 用例在 QtTest 终态核对
   `diagnosticCurlCode() == CURLE_SSL_PINNEDPUBKEYNOTMATCH`，再归一化为 TLS 错误。
-- 不把归一化错误当作原生诊断码：直接取消可能没有适用的 CURL 完成码，诊断值为 `0`；
-  libcurl 回调取消可能返回 `42`。二者可以满足同一个高层取消合同。
+- 不把归一化错误当作原生诊断码：直接取消可能没有适用的 CURL 完成码，诊断值为 `null`；
+  `0` 只表示真实 `CURLE_OK` 完成，libcurl 回调取消可能返回 `42`。二者可以满足同一个高层取消合同。
 - 二进制 POST 固定用例在 HTTP/1.1、HTTP/2、HTTP/3 上核对每端恰好一条对应请求记录。
   该约束不推广到认证、重定向或重试场景，也不构成所有请求的 exactly-once 保证。
 - QtTest runner 除真实退出码外，还要求 `TestLibcurlConsistency::testCase()` 的 PASS

@@ -106,21 +106,14 @@ void Internal::QCNetworkConnectionPoolManagerInternal::recordRequestStarted()
     ++manager->d_ptr->activeRequests;
 }
 
-void Internal::QCNetworkConnectionPoolManagerInternal::recordRequestCompleted(CURL *handle)
+void Internal::QCNetworkConnectionPoolManagerInternal::recordRequestCompleted(bool connectionReused)
 {
-    long numConnects  = -1;
-    long status       = 0;
-    const bool reused = handle
-                        && curl_easy_getinfo(handle, CURLINFO_NUM_CONNECTS, &numConnects)
-                               == CURLE_OK
-                        && curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK
-                        && numConnects == 0 && status > 0;
     auto *manager     = QCNetworkConnectionPoolManager::instance();
     QMutexLocker locker(&manager->d_ptr->mutex);
     Q_ASSERT(manager->d_ptr->activeRequests > 0);
     --manager->d_ptr->activeRequests;
     manager->d_ptr->totalRequests++;
-    if (reused) {
+    if (connectionReused) {
         manager->d_ptr->reusedConnections++;
     }
 }

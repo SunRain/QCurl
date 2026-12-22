@@ -204,6 +204,7 @@ class tst_QCBlockingNetworkClient : public QObject
 
 private Q_SLOTS:
     void postDeviceWithExplicitSize();
+    void bytesReceivedUsesCompressedTransferSize();
     void putDeviceWithInferredSeekableSize();
     void uploadReadFailures_data();
     void uploadReadFailures();
@@ -219,6 +220,11 @@ private Q_SLOTS:
     void streamPostRedirect();
     void finalResponseHeaders_data();
     void finalResponseHeaders();
+    void trailerDoesNotBecomeBlockingHeader();
+    void syntheticResultsHaveNoNativeCode_data();
+    void syntheticResultsHaveNoNativeCode();
+    void httpStatusMapping_data();
+    void httpStatusMapping();
     void rejectsInvalidDevice_data();
     void rejectsInvalidDevice();
     void rejectsCrossThreadDevice();
@@ -260,6 +266,28 @@ void tst_QCBlockingNetworkClient::postDeviceWithExplicitSize()
     QCOMPARE(result.body(), payload);
     QCOMPARE(server.lastRequest().method, QByteArrayLiteral("POST"));
     QCOMPARE(server.lastRequest().body, payload);
+}
+
+void tst_QCBlockingNetworkClient::bytesReceivedUsesCompressedTransferSize()
+{
+    const QByteArray compressed = QByteArray::fromHex(
+        "1f8b08000000000002ffedc181000000008020d6fd2516a90a0000000000000000000000000000000000000000"
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000006aff"
+        "9120c300000100");
+    UploadEchoServer::ResponsePlan plan;
+    plan.body = compressed;
+    plan.extraHeaders.append(QByteArrayLiteral("Content-Encoding: gzip"));
+    UploadEchoServer server(plan);
+    QVERIFY(server.start());
+
+    auto request = makeRequest(server.url(QStringLiteral("/gzip")));
+    request.setAutoDecompressionEnabled(true);
+    request.setAcceptedEncodings({QStringLiteral("gzip")});
+    const auto result = makeClient().get(request);
+    QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
+    QCOMPARE(result.body(), QByteArray(65536, 'a'));
+    QCOMPARE(result.bytesReceived(), static_cast<qint64>(compressed.size()));
+    QCOMPARE(result.bytesReceived(), 97);
 }
 
 void tst_QCBlockingNetworkClient::putDeviceWithInferredSeekableSize()
@@ -602,6 +630,108 @@ void tst_QCBlockingNetworkClient::finalResponseHeaders()
     QCOMPARE(result.cookieDelta().cookies().size(), 1);
     QCOMPARE(result.cookieDelta().cookies()[0].name(),
              follow ? QByteArray("final") : QByteArray("intermediate"));
+}
+
+void tst_QCBlockingNetworkClient::trailerDoesNotBecomeBlockingHeader()
+{
+    HttpScriptServer::Response response;
+    response.headers = QByteArrayLiteral("HTTP/1.1 200 Test\r\n"
+                                         "X-Scope: initial\r\n"
+                                         "Transfer-Encoding: chunked\r\n"
+                                         "Trailer: X-Scope, X-End\r\n"
+                                         "Connection: close\r\n\r\n");
+    response.body = QByteArrayLiteral("3\r\nabc\r\n0\r\nX-Scope: trailer\r\nX-End: tail\r\n\r\n");
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+
+    auto request = makeRequest(server.url());
+    request.setTimeout(std::chrono::milliseconds(3000));
+    auto pending = std::async(std::launch::async,
+                              [request] { return QCBlockingNetworkClient().get(request); });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
+    QCOMPARE(result.body(), QByteArrayLiteral("abc"));
+    QCOMPARE(result.rawHeaders().value(QByteArrayLiteral("X-Scope")), QByteArrayLiteral("initial"));
+    QVERIFY(!result.rawHeaders().contains(QByteArrayLiteral("X-End")));
+}
+
+void tst_QCBlockingNetworkClient::syntheticResultsHaveNoNativeCode_data()
+{
+    QTest::addColumn<QCBlockingNetworkResult>("result");
+    QTest::newRow("default") << QCBlockingNetworkResult();
+    QTest::newRow("success") << QCBlockingNetworkResult::success(200, "ok");
+    QTest::newRow("success-headers")
+        << QCBlockingNetworkResult::success(200, "ok", {{"X-Test", "synthetic"}});
+    QTest::newRow("success-cookies")
+        << QCBlockingNetworkResult::success(200, "ok", {}, QCCookieDelta());
+    QTest::newRow("success-received")
+        << QCBlockingNetworkResult::success(200, "ok", {}, QCCookieDelta(), 2);
+    QTest::newRow("failure") << QCBlockingNetworkResult::failure(NetworkError::InvalidRequest,
+                                                                 QStringLiteral("本地校验"));
+    QTest::newRow("failure-response")
+        << QCBlockingNetworkResult::failure(NetworkError::HttpNotFound,
+                                            QStringLiteral("人工响应"),
+                                            404,
+                                            "missing",
+                                            {{"X-Test", "synthetic"}},
+                                            7);
+}
+
+void tst_QCBlockingNetworkClient::syntheticResultsHaveNoNativeCode()
+{
+    QFETCH(QCBlockingNetworkResult, result);
+    const std::optional<int> code = result.diagnosticCurlCode();
+    QVERIFY(!code.has_value());
+}
+
+void tst_QCBlockingNetworkClient::httpStatusMapping_data()
+{
+    QTest::addColumn<int>("status");
+    QTest::addColumn<bool>("truncated");
+    QTest::addColumn<QByteArray>("body");
+    QTest::addColumn<NetworkError>("expected");
+    QTest::addColumn<int>("expectedCurlCode");
+    QTest::newRow("success") << 200 << false << QByteArrayLiteral("body") << NetworkError::NoError
+                             << int(CURLE_OK);
+    QTest::newRow("complete-not-found") << 404 << false << QByteArray("not\0found", 9)
+                                        << NetworkError::HttpNotFound << int(CURLE_OK);
+    QTest::newRow("last-server-error") << 599 << false << QByteArrayLiteral("body")
+                                       << static_cast<NetworkError>(599) << int(CURLE_OK);
+    QTest::newRow("out-of-range") << 600 << false << QByteArrayLiteral("body")
+                                  << NetworkError::Unknown << int(CURLE_OK);
+    QTest::newRow("truncated") << 200 << true << QByteArrayLiteral("body")
+                               << fromCurlCode(CURLE_PARTIAL_FILE) << int(CURLE_PARTIAL_FILE);
+}
+
+void tst_QCBlockingNetworkClient::httpStatusMapping()
+{
+    QFETCH(int, status);
+    QFETCH(bool, truncated);
+    QFETCH(QByteArray, body);
+    QFETCH(NetworkError, expected);
+    QFETCH(int, expectedCurlCode);
+    auto response = HttpScriptServer::response(status, body, "X-Result: captured\r\n");
+    if (truncated) {
+        response.body.chop(1);
+    }
+    const QByteArray expectedBody = response.body;
+    HttpScriptServer server({response});
+    QVERIFY(server.start());
+    auto request = makeRequest(server.url());
+    request.setTimeout(std::chrono::milliseconds(3000));
+    auto pending = std::async(std::launch::async,
+                              [request] { return QCBlockingNetworkClient().get(request); });
+    QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const auto result = pending.get();
+    QCOMPARE(result.statusCode(), status);
+    QCOMPARE(result.error(), expected);
+    QCOMPARE(result.isSuccess(), status == 200 && !truncated);
+    QCOMPARE(result.body(), expectedBody);
+    QCOMPARE(result.bytesReceived(), qint64(expectedBody.size()));
+    QCOMPARE(result.rawHeaders().value(QByteArrayLiteral("X-Result")),
+             QByteArrayLiteral("captured"));
+    QCOMPARE(result.diagnosticCurlCode(), expectedCurlCode);
 }
 
 void tst_QCBlockingNetworkClient::rejectsInvalidDevice_data()

@@ -96,7 +96,7 @@ cmake --build consumer-build
 
 manager 与 reply 在 `QCoreApplication` 所在线程使用，事件循环驱动请求。reply 由 manager 持有；在其返回后连接完成信号，读取最终结果后使用 `deleteLater()`。示例接受一个 HTTP/HTTPS URL，2xx 且能读取正文才返回 0；传输/HTTP 失败返回 1，参数错误或 15 秒整体期限返回 2。请求本身另设 10 秒超时。
 
-`diagnosticCurlCode()` 是辅助诊断，不能代替 `error()` 与 HTTP 状态判断；例如 HTTP 404 也可能有 curl code 0。完整生命周期和线程约束见[公开头注释](../../src/QCNetworkReply.h)，本教程不复制 API 参考。
+`diagnosticCurlCode()` 返回可选整数：无真实完成结果时为空，真实 `CURLE_OK` 才有值 0。它不能代替 `error()` 与 HTTP 状态判断；例如 HTTP 404 也可能有 curl code 0。双 Retry-After 查询及无值日志示例见[配置正文](configuration.md#retry-after-dual-api)。完整生命周期和线程约束见[公开头注释](../../src/QCNetworkReply.h)，本教程不复制 API 参考。
 
 ### 使用 CancelToken 时的完成与销毁
 
