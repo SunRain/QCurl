@@ -280,11 +280,17 @@ contracts:
       - id: ws_pingpong_small
         nodeid: tests/libcurl_consistency/test_p0_consistency.py::test_p0_consistency[ws_pingpong_small]
         pytest: tests/libcurl_consistency/test_p0_consistency.py
-        required_fields: [response.body_len, response.body_sha256]
+        websocket_scenario: ws_pingpong_small
+        required_fields: [response.body_len, response.body_sha256, observed.websocket_handshake, observed.handshake_count, observed.websocket_events]
+        artifact_cases:
+          p0_ws/test_20_02_pingpong_small: [observed.websocket_events]
       - id: ws_data_small
         nodeid: tests/libcurl_consistency/test_p0_consistency.py::test_p0_consistency[ws_data_small]
         pytest: tests/libcurl_consistency/test_p0_consistency.py
-        required_fields: [response.body_len, response.body_sha256]
+        websocket_scenario: ws_data_small
+        required_fields: [response.body_len, response.body_sha256, observed.websocket_handshake, observed.handshake_count, observed.websocket_events]
+        artifact_cases:
+          p0_ws/test_20_04_data_small: [observed.websocket_events]
 
   raw_response_headers:
     evidence_type: contract
@@ -698,9 +704,19 @@ contracts:
         pytest: tests/libcurl_consistency/test_ext_http3_success_h3.py
         required_fields: [protocol.observed, response.status]
       - id: websocket_frame_types
-        nodeid: tests/libcurl_consistency/test_ext_ws_suite.py::test_ext_ws_suite
+        nodeid: tests/libcurl_consistency/test_ext_ws_suite.py::test_ext_ws_suite[ext_ws_frame_types_2700]
         pytest: tests/libcurl_consistency/test_ext_ws_suite.py
-        required_fields: [response.body_len, response.body_sha256]
+        websocket_scenario: lc_frame_types
+        required_fields: [response.body_len, response.body_sha256, observed.websocket_handshake, observed.handshake_count, observed.websocket_events]
+        artifact_cases:
+          ext_ws/lc_ext_ws_frame_types_2700: [observed.websocket_events]
+      - id: websocket_ping
+        nodeid: tests/libcurl_consistency/test_ext_ws_suite.py::test_ext_ws_suite[ext_ws_ping_2301]
+        pytest: tests/libcurl_consistency/test_ext_ws_suite.py
+        websocket_scenario: lc_ping
+        required_fields: [response.body_len, response.body_sha256, observed.websocket_handshake, observed.handshake_count, observed.websocket_events]
+        artifact_cases:
+          ext_ws/lc_ext_ws_ping_2301: [observed.websocket_events]
       - id: tls_policy_cache_smoke
         nodeid: tests/libcurl_consistency/test_ext_tls_policy_and_cache.py::test_ext_tls_policy_and_cache_persistence
         pytest: tests/libcurl_consistency/test_ext_tls_policy_and_cache.py

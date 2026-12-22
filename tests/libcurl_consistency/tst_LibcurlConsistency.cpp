@@ -231,31 +231,121 @@ bool waitForReplyFinished(QCNetworkReply *reply, int timeoutMs)
     return timer.isActive() && reply->isFinished();
 }
 
-bool writeWsEventsToFile(const QString &filePath,
-                         const QVector<QPair<QByteArray, QByteArray>> &events)
+void appendWsEvent(QJsonArray &events,
+                   const QString &kind,
+                   const QString &opcode,
+                   const QByteArray &payload)
 {
-    QFile f(filePath);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QJsonObject event;
+    event.insert(QStringLiteral("kind"), kind);
+    event.insert(QStringLiteral("opcode"), opcode);
+    event.insert(QStringLiteral("length"), payload.size());
+    event.insert(QStringLiteral("payload_hex"), QString::fromLatin1(payload.toHex()));
+    event.insert(QStringLiteral("sequence"), events.size() + 1);
+    event.insert(QStringLiteral("direction"), QStringLiteral("qcurl"));
+    events.append(event);
+}
+
+bool writeWsEventsToFile(const QJsonArray &events)
+{
+    QFile file(QStringLiteral("websocket_events.jsonl"));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
-    for (const auto &e : events) {
-        const QByteArray &name    = e.first;
-        const QByteArray &payload = e.second;
-        QByteArray line;
-        line.reserve(name.size() + 1 + 20 + 1 + (payload.size() * 2) + 1);
-        line.append(name);
-        line.append(' ');
-        line.append(QByteArray::number(payload.size()));
-        line.append(' ');
-        line.append(payload.toHex());
-        line.append('\n');
-        if (f.write(line) != line.size()) {
-            f.close();
+    for (const auto &event : events) {
+        const QByteArray line = QJsonDocument(event.toObject()).toJson(QJsonDocument::Compact)
+                                + '\n';
+        if (file.write(line) != line.size()) {
             return false;
         }
     }
-    f.close();
-    return true;
+    return file.flush();
+}
+
+QByteArray wsClosePayload(int code, const QString &reason)
+{
+    QByteArray payload;
+    payload.append(static_cast<char>((code >> 8) & 0xFF));
+    payload.append(static_cast<char>(code & 0xFF));
+    payload.append(reason.toUtf8());
+    return payload;
+}
+
+void recordWebSocketFrames(const QUrl &url)
+{
+    // 所有到达信号写入同一序列；发送记录只表示命令已接受，不冒充实际发包完成。
+    QJsonArray events;
+    bool pongAccepted = false;
+    QCWebSocketOptions options;
+    options.setAutoPongEnabled(false);
+    QCWebSocket ws(url, options);
+    QSignalSpy connected(&ws, &QCWebSocket::connected);
+    QSignalSpy disconnected(&ws, &QCWebSocket::disconnected);
+    QObject::connect(&ws, &QCWebSocket::textMessageReceived, &ws, [&](const QString &text) {
+        appendWsEvent(events, QStringLiteral("receive"), QStringLiteral("TEXT"), text.toUtf8());
+    });
+    QObject::connect(&ws, &QCWebSocket::binaryMessageReceived, &ws, [&](const QByteArray &data) {
+        appendWsEvent(events, QStringLiteral("receive"), QStringLiteral("BINARY"), data);
+    });
+    QObject::connect(&ws, &QCWebSocket::pingReceived, &ws, [&](const QByteArray &payload) {
+        appendWsEvent(events, QStringLiteral("receive"), QStringLiteral("PING"), payload);
+        pongAccepted = ws.pong(payload).isAccepted();
+        if (pongAccepted) {
+            appendWsEvent(events, QStringLiteral("send"), QStringLiteral("PONG"), payload);
+        }
+    });
+    QObject::connect(&ws, &QCWebSocket::pongReceived, &ws, [&](const QByteArray &payload) {
+        appendWsEvent(events, QStringLiteral("receive"), QStringLiteral("PONG"), payload);
+    });
+    QObject::connect(&ws, &QCWebSocket::closeReceived, &ws, [&](int code, const QString &reason) {
+        appendWsEvent(events,
+                      QStringLiteral("receive"),
+                      QStringLiteral("CLOSE"),
+                      wsClosePayload(code, reason));
+    });
+
+    QVERIFY(ws.open().isAccepted());
+    QVERIFY(waitForSpyCountAtLeast(connected, 1, 5000));
+    QVERIFY(waitForSpyCountAtLeast(disconnected, 1, 5000));
+    QVERIFY(pongAccepted);
+    QVERIFY(writeWsEventsToFile(events));
+}
+
+void recordWebSocketSmallMessages(const QUrl &url)
+{
+    QJsonArray events;
+    QCWebSocket ws(url, QCWebSocketOptions{});
+    QSignalSpy connected(&ws, &QCWebSocket::connected);
+    QSignalSpy binary(&ws, &QCWebSocket::binaryMessageReceived);
+    QSignalSpy text(&ws, &QCWebSocket::textMessageReceived);
+    QSignalSpy ping(&ws, &QCWebSocket::pingReceived);
+    QSignalSpy pong(&ws, &QCWebSocket::pongReceived);
+    QSignalSpy close(&ws, &QCWebSocket::closeReceived);
+    QSignalSpy disconnected(&ws, &QCWebSocket::disconnected);
+    QObject::connect(&ws, &QCWebSocket::binaryMessageReceived, &ws, [&](const QByteArray &data) {
+        appendWsEvent(events, QStringLiteral("receive"), QStringLiteral("BINARY"), data);
+    });
+    QVERIFY(ws.open().isAccepted());
+    QVERIFY(waitForSpyCountAtLeast(connected, 1, 5000));
+    const QByteArray pattern("0123456789");
+    for (int length = 1; length <= 10; ++length) {
+        const QByteArray message = pattern.first(length);
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            const int target = binary.count() + 1;
+            QVERIFY(ws.sendBinaryMessage(message).isAccepted());
+            appendWsEvent(events, QStringLiteral("send"), QStringLiteral("BINARY"), message);
+            QVERIFY(waitForSpyCountAtLeast(binary, target, 5000));
+            QCOMPARE(binary.takeFirst().at(0).toByteArray(), message);
+        }
+    }
+    // 收发窗口内只允许二进制回显；正常主动关闭后的信号不参与断言。
+    QCOMPARE(text.count(), 0);
+    QCOMPARE(ping.count(), 0);
+    QCOMPARE(pong.count(), 0);
+    QCOMPARE(close.count(), 0);
+    QVERIFY(writeWsEventsToFile(events));
+    QVERIFY(ws.close().isAccepted());
+    QVERIFY(waitForSpyCountAtLeast(disconnected, 1, 5000));
 }
 
 bool writeAllToFile(const QString &filePath, const QByteArray &data, QIODevice::OpenMode mode)
@@ -3971,171 +4061,56 @@ void TestLibcurlConsistency::testCase()
         QCWebSocket ws(withRequestId(QUrl(QStringLiteral("ws://localhost:%1/").arg(wsPort)),
                                      requestId),
                        QCWebSocketOptions{});
+        QJsonArray events;
+        QObject::connect(&ws, &QCWebSocket::pongReceived, &ws, [&](const QByteArray &data) {
+            appendWsEvent(events, QStringLiteral("receive"), QStringLiteral("PONG"), data);
+        });
         QSignalSpy connectedSpy(&ws, &QCWebSocket::connected);
         QSignalSpy pongSpy(&ws, &QCWebSocket::pongReceived);
+        QSignalSpy textSpy(&ws, &QCWebSocket::textMessageReceived);
+        QSignalSpy binarySpy(&ws, &QCWebSocket::binaryMessageReceived);
+        QSignalSpy pingSpy(&ws, &QCWebSocket::pingReceived);
+        QSignalSpy closeSpy(&ws, &QCWebSocket::closeReceived);
         const int connectedTarget = connectedSpy.count() + 1;
         static_cast<void>(ws.open());
         QVERIFY(waitForSpyCountAtLeast(connectedSpy, connectedTarget, 5000));
         const int pongTarget = pongSpy.count() + 1;
-        static_cast<void>(ws.ping(payload));
+        QVERIFY(ws.ping(payload).isAccepted());
+        appendWsEvent(events, QStringLiteral("send"), QStringLiteral("PING"), payload);
         QVERIFY(waitForSpyCountAtLeast(pongSpy, pongTarget, 5000));
         const QByteArray pongPayload = pongSpy.takeFirst().at(0).toByteArray();
         QCOMPARE(pongPayload, payload);
+        // 收发窗口内只允许 PONG；正常主动关闭后的信号不参与断言。
+        QCOMPARE(textSpy.count(), 0);
+        QCOMPARE(binarySpy.count(), 0);
+        QCOMPARE(pingSpy.count(), 0);
+        QCOMPARE(closeSpy.count(), 0);
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                pongPayload,
                                QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(writeWsEventsToFile(events));
         static_cast<void>(ws.close());
         return;
     }
 
     if (caseId == QStringLiteral("ws_data_small")) {
         QVERIFY(wsPort > 0);
-        QCWebSocket ws(withRequestId(QUrl(QStringLiteral("ws://localhost:%1/").arg(wsPort)),
-                                     requestId),
-                       QCWebSocketOptions{});
-        QSignalSpy connectedSpy(&ws, &QCWebSocket::connected);
-        QSignalSpy binSpy(&ws, &QCWebSocket::binaryMessageReceived);
-        const int connectedTarget = connectedSpy.count() + 1;
-        static_cast<void>(ws.open());
-        QVERIFY(waitForSpyCountAtLeast(connectedSpy, connectedTarget, 5000));
-
-        QByteArray received;
-        QByteArray expected;
-        const int minLen         = 1;
-        const int maxLen         = 10;
-        const int repeats        = 2; // 对齐 cli_ws_data 默认 count=1 => 发送/接收 2 次
-        const QByteArray pattern = QByteArray("0123456789");
-
-        for (int len = minLen; len <= maxLen; ++len) {
-            QByteArray msg;
-            msg.reserve(len);
-            for (int i = 0; i < len; ++i) {
-                msg.append(pattern.at(i % pattern.size()));
-            }
-            for (int r = 0; r < repeats; ++r) {
-                const int binTarget = binSpy.count() + 1;
-                static_cast<void>(ws.sendBinaryMessage(msg));
-                QVERIFY(waitForSpyCountAtLeast(binSpy, binTarget, 5000));
-                const QByteArray echoed = binSpy.takeFirst().at(0).toByteArray();
-                QCOMPARE(echoed, msg);
-                received.append(echoed);
-                expected.append(msg);
-            }
-        }
-
-        QCOMPARE(received, expected);
-        QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
-                               received,
-                               QIODevice::WriteOnly | QIODevice::Truncate));
-        static_cast<void>(ws.close());
+        recordWebSocketSmallMessages(
+            withRequestId(QUrl(QStringLiteral("ws://localhost:%1/").arg(wsPort)), requestId));
         return;
     }
 
     if (caseId == QStringLiteral("ext_ws_ping_2301")) {
         QVERIFY(wsPort > 0);
-        const QUrl url
-            = withRequestId(QUrl(QStringLiteral("ws://localhost:%1/?scenario=lc_ping").arg(wsPort)),
-                            requestId);
-
-        QCWebSocketOptions options;
-        options.setAutoPongEnabled(false);
-        QCWebSocket ws(url, options);
-        QSignalSpy connectedSpy(&ws, &QCWebSocket::connected);
-        QSignalSpy pingSpy(&ws, &QCWebSocket::pingReceived);
-        QSignalSpy closeSpy(&ws, &QCWebSocket::closeReceived);
-
-        const int connectedTarget = connectedSpy.count() + 1;
-        const int pingTarget      = pingSpy.count() + 1;
-        const int closeTarget     = closeSpy.count() + 1;
-        static_cast<void>(ws.open());
-        QVERIFY(waitForSpyCountAtLeast(connectedSpy, connectedTarget, 5000));
-        QVERIFY(waitForSpyCountAtLeast(pingSpy, pingTarget, 5000));
-        const QByteArray pingPayload = pingSpy.takeFirst().at(0).toByteArray();
-        QCOMPARE(pingPayload.size(), 0);
-        static_cast<void>(ws.pong(pingPayload));
-
-        QVERIFY(waitForSpyCountAtLeast(closeSpy, closeTarget, 5000));
-        const QList<QVariant> closeArgs = closeSpy.takeFirst();
-        const int closeCode             = closeArgs.at(0).toInt();
-        const QString closeReason       = closeArgs.at(1).toString();
-        QCOMPARE(closeCode, static_cast<int>(QCWebSocket::CloseCode::Normal));
-        QCOMPARE(closeReason, QStringLiteral("done"));
-
-        QByteArray closePayload;
-        const int wireCloseCode = closeCode;
-        closePayload.append(static_cast<char>((wireCloseCode >> 8) & 0xFF));
-        closePayload.append(static_cast<char>(wireCloseCode & 0xFF));
-        closePayload.append(closeReason.toUtf8());
-
-        QVector<QPair<QByteArray, QByteArray>> events;
-        events.append({QByteArrayLiteral("PING"), pingPayload});
-        events.append({QByteArrayLiteral("CLOSE"), closePayload});
-        QVERIFY(writeWsEventsToFile(QStringLiteral("download_0.data"), events));
+        const QUrl url(QStringLiteral("ws://localhost:%1/?scenario=lc_ping").arg(wsPort));
+        recordWebSocketFrames(withRequestId(url, requestId));
         return;
     }
 
     if (caseId == QStringLiteral("ext_ws_frame_types_2700")) {
         QVERIFY(wsPort > 0);
-        const QUrl url = withRequestId(QUrl(QStringLiteral(
-                                                "ws://localhost:%1/?scenario=lc_frame_types")
-                                                .arg(wsPort)),
-                                       requestId);
-
-        QCWebSocketOptions options;
-        options.setAutoPongEnabled(false);
-        QCWebSocket ws(url, options);
-        QSignalSpy connectedSpy(&ws, &QCWebSocket::connected);
-        QSignalSpy textSpy(&ws, &QCWebSocket::textMessageReceived);
-        QSignalSpy binSpy(&ws, &QCWebSocket::binaryMessageReceived);
-        QSignalSpy pingSpy(&ws, &QCWebSocket::pingReceived);
-        QSignalSpy pongSpy(&ws, &QCWebSocket::pongReceived);
-        QSignalSpy closeSpy(&ws, &QCWebSocket::closeReceived);
-
-        const int connectedTarget = connectedSpy.count() + 1;
-        const int textTarget      = textSpy.count() + 1;
-        const int binTarget       = binSpy.count() + 1;
-        const int pingTarget      = pingSpy.count() + 1;
-        const int pongTarget      = pongSpy.count() + 1;
-        const int closeTarget     = closeSpy.count() + 1;
-        static_cast<void>(ws.open());
-        QVERIFY(waitForSpyCountAtLeast(connectedSpy, connectedTarget, 5000));
-        QVERIFY(waitForSpyCountAtLeast(textSpy, textTarget, 5000));
-        const QString text = textSpy.takeFirst().at(0).toString();
-        QCOMPARE(text, QStringLiteral("txt"));
-
-        QVERIFY(waitForSpyCountAtLeast(binSpy, binTarget, 5000));
-        const QByteArray bin = binSpy.takeFirst().at(0).toByteArray();
-        QCOMPARE(bin, QByteArrayLiteral("bin"));
-
-        QVERIFY(waitForSpyCountAtLeast(pingSpy, pingTarget, 5000));
-        const QByteArray pingPayload = pingSpy.takeFirst().at(0).toByteArray();
-        QCOMPARE(pingPayload, QByteArrayLiteral("ping"));
-        static_cast<void>(ws.pong(pingPayload));
-
-        QVERIFY(waitForSpyCountAtLeast(pongSpy, pongTarget, 5000));
-        const QByteArray pongPayload = pongSpy.takeFirst().at(0).toByteArray();
-        QCOMPARE(pongPayload, QByteArrayLiteral("pong"));
-
-        QVERIFY(waitForSpyCountAtLeast(closeSpy, closeTarget, 5000));
-        const QList<QVariant> closeArgs = closeSpy.takeFirst();
-        const int closeCode             = closeArgs.at(0).toInt();
-        const QString closeReason       = closeArgs.at(1).toString();
-        QCOMPARE(closeCode, static_cast<int>(QCWebSocket::CloseCode::Normal));
-        QCOMPARE(closeReason, QStringLiteral("close"));
-
-        QByteArray closePayload;
-        const int wireCloseCode = closeCode;
-        closePayload.append(static_cast<char>((wireCloseCode >> 8) & 0xFF));
-        closePayload.append(static_cast<char>(wireCloseCode & 0xFF));
-        closePayload.append(closeReason.toUtf8());
-
-        QVector<QPair<QByteArray, QByteArray>> events;
-        events.append({QByteArrayLiteral("TEXT"), text.toUtf8()});
-        events.append({QByteArrayLiteral("BINARY"), bin});
-        events.append({QByteArrayLiteral("PING"), pingPayload});
-        events.append({QByteArrayLiteral("PONG"), pongPayload});
-        events.append({QByteArrayLiteral("CLOSE"), closePayload});
-        QVERIFY(writeWsEventsToFile(QStringLiteral("download_0.data"), events));
+        const QUrl url(QStringLiteral("ws://localhost:%1/?scenario=lc_frame_types").arg(wsPort));
+        recordWebSocketFrames(withRequestId(url, requestId));
         return;
     }
 

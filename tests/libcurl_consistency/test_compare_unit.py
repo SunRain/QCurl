@@ -22,6 +22,7 @@ from tests.libcurl_consistency.pytest_support.observe_raw_headers import (
     normalize_raw_response_lines,
     raw_response_fields,
 )
+from tests.libcurl_consistency.pytest_support.ws_baseline import assert_ws_event_contract, read_ws_events
 
 
 def _payload() -> dict[str, object]:
@@ -535,6 +536,59 @@ def test_raw_header_capture_preserves_interleaved_lines_and_crlf() -> None:
     assert fields["headers_raw_sha256"] == hashlib.sha256(expected).hexdigest()
 
 
+def _write_event_fixture(path, triples, runner="libcurl"):
+    # 仅生成反控输入；两端的实际工件必须由各自进程独立写出。
+    events = [
+        {"kind": kind, "opcode": opcode, "length": len(payload), "payload_hex": payload.hex(),
+         "sequence": index, "direction": runner}
+        for index, (kind, opcode, payload) in enumerate(triples, 1)
+    ]
+    path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    return events
+
+
+def test_ws_evidence_negative_controls(tmp_path: Path) -> None:
+    path = tmp_path / "websocket_events.jsonl"
+    valid = []
+    for length in range(1, 11):
+        for _ in range(2):
+            payload = b"0123456789"[:length]
+            valid.extend((("send", "BINARY", payload), ("receive", "BINARY", payload)))
+    _write_event_fixture(path, valid)
+    assert_ws_event_contract(read_ws_events(path, "libcurl"), "ws_data_small")
+
+    legacy = []
+    for length in (1, *range(1, 11)):
+        payload = b"0123456789"[:length]
+        legacy.extend((("send", "BINARY", payload), ("receive", "BINARY", payload)))
+    variants = [legacy, [], valid[:-1], [valid[1], valid[0], *valid[2:]],
+                [*valid[:-1], ("receive", "BINARY", b"x" * 10)]]
+    for events in variants:
+        _write_event_fixture(path, events)
+        with pytest.raises(AssertionError, match="帧序列不匹配"):
+            assert_ws_event_contract(read_ws_events(path, "libcurl"), "ws_data_small")
+
+    for field, value in (("sequence", True), ("sequence", 2), ("length", True),
+                         ("direction", "qcurl"), ("payload_hex", None)):
+        events = _write_event_fixture(path, valid)
+        events[0][field] = value
+        path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+        with pytest.raises(AssertionError):
+            read_ws_events(path, "libcurl")
+
+    ping = [("receive", "CLOSE", b"\x03\xe8done"), ("send", "PONG", b""),
+            ("receive", "PING", b"")]
+    _write_event_fixture(path, ping)
+    with pytest.raises(AssertionError, match="帧序列不匹配"):
+        assert_ws_event_contract(read_ws_events(path, "libcurl"), "lc_ping")
+    five = [("receive", "BINARY", b"bin"), ("receive", "TEXT", b"txt"),
+            ("receive", "PING", b"ping"), ("send", "PONG", b"ping"),
+            ("receive", "PONG", b"pong"), ("receive", "CLOSE", b"\x03\xe8close")]
+    _write_event_fixture(path, five)
+    with pytest.raises(AssertionError, match="帧序列不匹配"):
+        assert_ws_event_contract(read_ws_events(path, "libcurl"), "lc_frame_types")
+
+
 def test_proxy_tls_configuration_requires_actual_core_error() -> None:
     payload = {"runner": "qcurl"}
     apply_error_namespaces(
@@ -934,6 +988,63 @@ def test_speed_limit_case_requires_real_direct_cancel_contract(tmp_path, mutatio
         _write(path, payload)
     ok, diffs = compare_artifacts(left, right)
     assert ok is (mutation == "valid"), diffs
+
+
+def _websocket_payload(tmp_path, scenario, runner):
+    from tests.libcurl_consistency.pytest_support.ws_baseline import expected_ws_events
+    events = _write_event_fixture(tmp_path / f"{runner}.jsonl",
+                                  expected_ws_events(scenario), runner)
+    received = b"".join(bytes.fromhex(event["payload_hex"]) for event in events
+                        if event["kind"] == "receive")
+    handshake = {"url": "/", "headers": {"upgrade": "websocket"}}
+    return {
+        "schema": "qcurl-lc/artifacts@v1", "runner": runner,
+        "request": {"method": "unknown", **handshake,
+                    "body_len": None, "body_sha256": "unknown"},
+        "response": {"status": "unknown", "http_version": "unknown", "headers": {},
+                     "body_len": len(received), "body_sha256": hashlib.sha256(received).hexdigest(),
+                     "body_kind": "websocket_received_frame_payloads"},
+        "observed": {"websocket_handshake": handshake, "handshake_count": 1,
+                     "websocket_events": events},
+    }
+
+
+@pytest.mark.parametrize("scenario,case", [
+    ("ws_pingpong_small", "p0_ws/test_20_02_pingpong_small"),
+    ("ws_data_small", "p0_ws/test_20_04_data_small"),
+    ("lc_ping", "ext_ws/lc_ext_ws_ping_2301"),
+    ("lc_frame_types", "ext_ws/lc_ext_ws_frame_types_2700"),
+])
+@pytest.mark.parametrize("mutation", ["valid", "invented_http", "missing_events", "bad_frames",
+                                      "missing_nullable", "wrong_body_hash"])
+def test_websocket_static_contract(tmp_path, scenario, case, mutation):
+    from tests.libcurl_consistency.pytest_support.gate_postflight import _artifact_violations
+    directory = tmp_path / case
+    directory.mkdir(parents=True)
+    paths = [directory / f"{side}.json" for side in ("baseline", "qcurl")]
+    for path, runner in zip(paths, ("libcurl", "qcurl")):
+        payload = _websocket_payload(tmp_path, scenario, runner)
+        if mutation == "invented_http":
+            payload["request"].update(method="GET", body_len=0, body_sha256="")
+            payload["response"].update(status=101, http_version="http/1.1")
+        elif mutation == "missing_events":
+            payload["observed"].pop("websocket_events")
+        elif mutation == "bad_frames":
+            payload["observed"]["websocket_events"].reverse()
+        elif mutation == "missing_nullable":
+            payload["request"].pop("body_len")
+        elif mutation == "wrong_body_hash":
+            payload["response"]["body_sha256"] = "invented"
+        _write(path, payload)
+    ok, diffs = compare_artifacts(*paths)
+    reasons = [item for path in paths
+               for item in _artifact_violations(path, tmp_path, "qcurl-lc/artifacts@v1")]
+    if mutation == "valid":
+        assert ok, diffs
+        assert not reasons
+    else:
+        assert not ok
+        assert reasons
 
 
 @pytest.mark.parametrize("origin,proxy", _TLS_ROUTES)

@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -25,6 +26,7 @@ struct WsEvent
 {
     WsEventType type;
     std::vector<std::uint8_t> payload;
+    std::string kind = "receive";
 };
 
 std::string toEventName(WsEventType type)
@@ -56,18 +58,33 @@ std::string hexEncode(const std::vector<std::uint8_t> &data)
     return out;
 }
 
-bool writeEventsFile(const std::string &path, const std::vector<WsEvent> &events)
+class EventRecorder
 {
-    std::ofstream fp(path, std::ios::binary | std::ios::trunc);
-    if (!fp.is_open()) {
-        return false;
+public:
+    explicit EventRecorder(const std::string &path)
+        : m_output(path, std::ios::binary | std::ios::trunc)
+    {}
+
+    bool isOpen() const { return m_output.is_open(); }
+
+    bool record(WsEvent event)
+    {
+        m_output << "{\"kind\":\"" << event.kind << "\",\"opcode\":\"" << toEventName(event.type)
+                 << "\",\"length\":" << event.payload.size() << ",\"payload_hex\":\""
+                 << hexEncode(event.payload) << "\",\"sequence\":" << m_sequence + 1
+                 << ",\"direction\":\"libcurl\"}\n";
+        m_output.flush();
+        if (!m_output.good()) {
+            return false;
+        }
+        ++m_sequence;
+        return true;
     }
-    for (const WsEvent &e : events) {
-        fp << toEventName(e.type) << " " << e.payload.size() << " " << hexEncode(e.payload) << "\n";
-    }
-    fp.flush();
-    return fp.good();
-}
+
+private:
+    std::ofstream m_output;
+    std::size_t m_sequence = 0;
+};
 
 struct BufferedMessage
 {
@@ -95,36 +112,188 @@ std::optional<WsEventType> eventTypeFromFlags(unsigned int flags)
     return std::nullopt;
 }
 
-bool payloadEquals(const std::vector<std::uint8_t> &payload, const std::string &ascii)
+CURLcode receivePayload(CURL *curl,
+                        const std::vector<std::uint8_t> &expected,
+                        unsigned int expectedFlag,
+                        std::chrono::steady_clock::time_point deadline,
+                        std::vector<std::uint8_t> &received)
 {
-    if (payload.size() != ascii.size()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < payload.size(); ++i) {
-        if (payload[i] != static_cast<std::uint8_t>(ascii[i])) {
-            return false;
+    bool messageComplete   = false;
+    curl_off_t frameOffset = 0;
+
+    while (!messageComplete) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return CURLE_OPERATION_TIMEDOUT;
+        }
+
+        std::uint8_t buffer[4096];
+        std::size_t nread                = 0;
+        const struct curl_ws_frame *meta = nullptr;
+        const CURLcode result = curl_ws_recv(curl, buffer, sizeof(buffer), &nread, &meta);
+        if (result == CURLE_AGAIN) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (result != CURLE_OK) {
+            return result;
+        }
+        if (!meta || !(static_cast<unsigned int>(meta->flags) & expectedFlag)
+            || (meta->flags & CURLWS_CLOSE)) {
+            return CURLE_RECV_ERROR;
+        }
+        if (meta->offset != frameOffset || meta->bytesleft < 0
+            || received.size() + nread > expected.size()) {
+            return CURLE_RECV_ERROR;
+        }
+
+        received.insert(received.end(), buffer, buffer + nread);
+        frameOffset += static_cast<curl_off_t>(nread);
+        if (meta->bytesleft == 0) {
+            if (meta->flags & CURLWS_CONT) {
+                frameOffset = 0;
+            } else {
+                messageComplete = true;
+            }
         }
     }
-    return true;
+
+    return CURLE_OK;
 }
 
-bool closePayloadEquals(const std::vector<std::uint8_t> &payload,
-                        std::uint16_t code,
-                        const std::string &reason)
+CURLcode sendPayload(CURL *curl,
+                     const std::vector<std::uint8_t> &payload,
+                     unsigned int flags,
+                     std::chrono::steady_clock::time_point deadline)
 {
-    if (payload.size() != 2 + reason.size()) {
-        return false;
+    std::size_t offset = 0;
+    do {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return CURLE_OPERATION_TIMEDOUT;
+        }
+        std::size_t sent   = 0;
+        const void *buffer = payload.empty() ? static_cast<const void *>("")
+                                             : payload.data() + offset;
+        const CURLcode result = curl_ws_send(curl, buffer, payload.size() - offset, &sent, 0, flags);
+        if (sent > payload.size() - offset) {
+            return CURLE_SEND_ERROR;
+        }
+        offset += sent;
+        if (result != CURLE_OK && result != CURLE_AGAIN) {
+            return result;
+        }
+        if (result == CURLE_OK && offset == payload.size()) {
+            return CURLE_OK;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (offset < payload.size() || payload.empty());
+    return CURLE_SEND_ERROR;
+}
+
+CURLcode exchangePayload(CURL *curl,
+                         const std::vector<std::uint8_t> &payload,
+                         bool ping,
+                         std::chrono::steady_clock::time_point deadline,
+                         EventRecorder &recorder)
+{
+    const CURLcode sent = sendPayload(curl, payload, ping ? CURLWS_PING : CURLWS_BINARY, deadline);
+    if (sent != CURLE_OK) {
+        return sent;
     }
-    const std::uint16_t gotCode = (static_cast<std::uint16_t>(payload[0]) << 8) | payload[1];
-    if (gotCode != code) {
-        return false;
+    // SEND 只证明原生发送调用消费了全部载荷，对端回显必须另记 receive。
+    if (!recorder.record(WsEvent{ping ? WsEventType::Ping : WsEventType::Binary, payload, "send"})) {
+        return CURLE_WRITE_ERROR;
     }
-    for (std::size_t i = 0; i < reason.size(); ++i) {
-        if (payload[2 + i] != static_cast<std::uint8_t>(reason[i])) {
-            return false;
+    std::vector<std::uint8_t> received;
+    const CURLcode result = receivePayload(curl,
+                                           payload,
+                                           ping ? CURLWS_PONG : CURLWS_BINARY,
+                                           deadline,
+                                           received);
+    if (result != CURLE_OK) {
+        return result;
+    }
+    const bool payloadMatches = received == payload;
+    if (!recorder.record(
+            WsEvent{ping ? WsEventType::Pong : WsEventType::Binary, std::move(received)})) {
+        return CURLE_WRITE_ERROR;
+    }
+    return payloadMatches ? CURLE_OK : CURLE_RECV_ERROR;
+}
+
+CURLcode runSmallMessageScenario(CURL *curl,
+                                 std::chrono::milliseconds timeout,
+                                 EventRecorder &recorder)
+{
+    static constexpr char kPattern[] = "0123456789";
+    const auto deadline              = std::chrono::steady_clock::now() + timeout;
+    for (std::size_t length = 1; length <= 10; ++length) {
+        std::vector<std::uint8_t> payload;
+        payload.reserve(length);
+        for (std::size_t index = 0; index < length; ++index) {
+            payload.push_back(static_cast<std::uint8_t>(kPattern[index]));
+        }
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            const CURLcode result = exchangePayload(curl, payload, false, deadline, recorder);
+            if (result != CURLE_OK) {
+                return result;
+            }
         }
     }
-    return true;
+    return CURLE_OK;
+}
+
+CURLcode receiveServerFrames(CURL *curl, std::chrono::milliseconds timeout, EventRecorder &recorder)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::optional<BufferedMessage> buffered;
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::uint8_t buffer[4096];
+        std::size_t nread                = 0;
+        const struct curl_ws_frame *meta = nullptr;
+        const CURLcode result = curl_ws_recv(curl, buffer, sizeof(buffer), &nread, &meta);
+        if (result == CURLE_AGAIN) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        if (result != CURLE_OK) {
+            return result;
+        }
+        if (!meta) {
+            return CURLE_RECV_ERROR;
+        }
+        const auto maybeType = eventTypeFromFlags(meta->flags);
+        if (!maybeType.has_value()) {
+            return CURLE_RECV_ERROR;
+        }
+        if (!buffered.has_value()) {
+            buffered = BufferedMessage{static_cast<unsigned int>(meta->flags), {}};
+        }
+        if (meta->offset != static_cast<curl_off_t>(buffered->data.size())) {
+            return CURLE_RECV_ERROR;
+        }
+        buffered->data.insert(buffered->data.end(), buffer, buffer + nread);
+        if (meta->bytesleft != 0) {
+            continue;
+        }
+        const WsEvent event{*maybeType, std::move(buffered->data)};
+        buffered.reset();
+        if (!recorder.record(event)) {
+            return CURLE_WRITE_ERROR;
+        }
+        if (event.type == WsEventType::Ping) {
+            const CURLcode pong = sendPayload(curl, event.payload, CURLWS_PONG, deadline);
+            if (pong != CURLE_OK) {
+                return pong;
+            }
+            if (!recorder.record(WsEvent{WsEventType::Pong, event.payload, "send"})) {
+                return CURLE_WRITE_ERROR;
+            }
+        }
+        if (event.type == WsEventType::Close) {
+            return CURLE_OK;
+        }
+    }
+    return CURLE_OPERATION_TIMEDOUT;
 }
 
 int runScenario(const std::string &scenario,
@@ -132,9 +301,9 @@ int runScenario(const std::string &scenario,
                 const std::string &outFile,
                 std::chrono::milliseconds timeout)
 {
-    CURLcode res = curl_global_init(CURL_GLOBAL_ALL);
-    if (res != CURLE_OK) {
-        std::cerr << "curl_global_init failed: " << curl_easy_strerror(res) << "\n";
+    CURLcode result = curl_global_init(CURL_GLOBAL_ALL);
+    if (result != CURLE_OK) {
+        std::cerr << "curl_global_init failed: " << curl_easy_strerror(result) << "\n";
         return 2;
     }
 
@@ -149,135 +318,39 @@ int runScenario(const std::string &scenario,
     curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
     curl_easy_setopt(curl, CURLOPT_WS_OPTIONS, CURLWS_NOAUTOPONG);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout.count()));
-
-    res = curl_easy_perform(curl);
-    if (res != CURLE_OK) {
-        std::cerr << "curl_easy_perform failed: " << curl_easy_strerror(res) << "\n";
+    result = curl_easy_perform(curl);
+    if (result != CURLE_OK) {
+        std::cerr << "curl_easy_perform failed: " << curl_easy_strerror(result) << "\n";
         curl_easy_cleanup(curl);
         curl_global_cleanup();
         return 3;
     }
 
-    const auto started = std::chrono::steady_clock::now();
-    std::vector<WsEvent> events;
-    std::optional<BufferedMessage> buffered;
-
-    for (;;) {
-        if (std::chrono::steady_clock::now() - started > timeout) {
-            std::cerr << "timeout waiting for frames\n";
-            res = CURLE_OPERATION_TIMEDOUT;
-            break;
-        }
-
-        std::uint8_t buf[4096];
-        std::size_t nread                = 0;
-        const struct curl_ws_frame *meta = nullptr;
-        res                              = curl_ws_recv(curl, buf, sizeof(buf), &nread, &meta);
-        if (res == CURLE_AGAIN) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            continue;
-        }
-        if (res != CURLE_OK) {
-            std::cerr << "curl_ws_recv failed: " << curl_easy_strerror(res) << "\n";
-            break;
-        }
-        if (!meta) {
-            continue;
-        }
-
-        const auto maybeType = eventTypeFromFlags(meta->flags);
-        if (!maybeType.has_value()) {
-            continue;
-        }
-        const WsEventType type = *maybeType;
-
-        if (type == WsEventType::Ping) {
-            std::size_t sent = 0;
-            CURLcode sres    = curl_ws_send(curl, buf, nread, &sent, 0, CURLWS_PONG);
-            if (sres != CURLE_OK) {
-                std::cerr << "curl_ws_send(PONG) failed: " << curl_easy_strerror(sres) << "\n";
-                res = sres;
-                break;
-            }
-        }
-
-        const bool isDataFrame = (type == WsEventType::Text) || (type == WsEventType::Binary);
-        if (!isDataFrame) {
-            WsEvent e{type, std::vector<std::uint8_t>(buf, buf + nread)};
-            events.push_back(std::move(e));
-            if (type == WsEventType::Close) {
-                break;
-            }
-            continue;
-        }
-
-        if (!buffered.has_value()) {
-            buffered = BufferedMessage{static_cast<unsigned int>(meta->flags), {}};
-        }
-        buffered->data.insert(buffered->data.end(), buf, buf + nread);
-
-        if (meta->bytesleft == 0) {
-            WsEvent e{type, std::move(buffered->data)};
-            events.push_back(std::move(e));
-            buffered.reset();
-        }
-    }
-
-    const bool okWrite = writeEventsFile(outFile, events);
-
-    curl_easy_cleanup(curl);
-    curl_global_cleanup();
-
-    if (res != CURLE_OK) {
-        return 4;
-    }
-    if (!okWrite) {
+    EventRecorder recorder(outFile);
+    if (!recorder.isOpen()) {
+        curl_easy_cleanup(curl);
+        curl_global_cleanup();
         return 5;
     }
-
-    if (scenario == "lc_ping") {
-        if (events.size() != 2) {
-            return 6;
-        }
-        if (events[0].type != WsEventType::Ping) {
-            return 6;
-        }
-        if (!events[0].payload.empty()) {
-            return 6;
-        }
-        if (events[1].type != WsEventType::Close) {
-            return 6;
-        }
-        if (!closePayloadEquals(events[1].payload, 1000, "done")) {
-            return 6;
-        }
-        return 0;
+    if (scenario == "ws_data_small") {
+        result = runSmallMessageScenario(curl, timeout, recorder);
+    } else if (scenario == "ws_pingpong_small") {
+        const std::vector<std::uint8_t> payload(125, static_cast<std::uint8_t>('x'));
+        result = exchangePayload(curl,
+                                 payload,
+                                 true,
+                                 std::chrono::steady_clock::now() + timeout,
+                                 recorder);
+    } else {
+        result = receiveServerFrames(curl, timeout, recorder);
     }
-
-    if (scenario == "lc_frame_types") {
-        if (events.size() != 5) {
-            return 7;
-        }
-        if (events[0].type != WsEventType::Text || !payloadEquals(events[0].payload, "txt")) {
-            return 7;
-        }
-        if (events[1].type != WsEventType::Binary || !payloadEquals(events[1].payload, "bin")) {
-            return 7;
-        }
-        if (events[2].type != WsEventType::Ping || !payloadEquals(events[2].payload, "ping")) {
-            return 7;
-        }
-        if (events[3].type != WsEventType::Pong || !payloadEquals(events[3].payload, "pong")) {
-            return 7;
-        }
-        if (events[4].type != WsEventType::Close
-            || !closePayloadEquals(events[4].payload, 1000, "close")) {
-            return 7;
-        }
-        return 0;
+    curl_easy_cleanup(curl);
+    curl_global_cleanup();
+    if (result != CURLE_OK) {
+        std::cerr << "WebSocket scenario failed: " << curl_easy_strerror(result) << "\n";
+        return 4;
     }
-
-    return 8;
+    return 0;
 }
 
 } // namespace

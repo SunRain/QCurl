@@ -12,6 +12,7 @@ from .compare_flow_contracts import flow_observation_violations
 from .contract_map import comparison_contract
 from .tls_evidence import tls_observation_violations
 from .retry_501_evidence import retry_501_violations
+from .ws_baseline import websocket_observation_violations
 
 
 _REQUIRED_REQUEST_FIELDS = ("method", "url", "headers", "body_len", "body_sha256")
@@ -139,6 +140,7 @@ def _artifact_violations(path: Path, repo_root: Path, expected_schema: str) -> l
     reasons.extend(tls_observation_violations(
         payload, required_stages=contract.get("tls_required_stages", [])))
     reasons.extend(retry_501_violations(payload, required="server_responses" in fields))
+    reasons.extend(websocket_observation_violations(payload, contract.get("websocket_scenario")))
     reasons.extend(flow_observation_violations(
         payload, side=runner or "artifact", response=payload.get("response") or {}))
     if "error_contract" in contract and payload.get("error_contract") != contract["error_contract"]:

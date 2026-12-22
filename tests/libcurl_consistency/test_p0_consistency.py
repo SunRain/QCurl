@@ -26,12 +26,17 @@ from tests.libcurl_consistency.pytest_support.observed import (
     httpd_observed_list_for_id,
     nghttpx_observed_for_id,
     nghttpx_observed_list_for_id,
-    ws_observed_for_id,
 )
 from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
 from tests.libcurl_consistency.pytest_support.service_logs import (
     collect_service_logs_for_case,
     should_collect_service_logs,
+)
+from tests.libcurl_consistency.pytest_support.ws_baseline import (
+    attach_ws_case_evidence,
+    assert_ws_payloads_match,
+    run_ws_baseline_case,
+    ws_baseline_binary,
 )
 
 
@@ -43,19 +48,6 @@ def _append_req_id(url: str, req_id: str) -> str:
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}id={req_id}"
 
-def _ws_expected_pingpong() -> bytes:
-    return b"x" * 125
-
-
-def _ws_expected_data_small() -> bytes:
-    pattern = b"0123456789"
-    repeats = 2  # 对齐 cli_ws_data 默认 count=1 => 发送/接收 2 次
-    out = bytearray()
-    for length in range(1, 11):
-        msg = bytes(pattern[i % len(pattern)] for i in range(length))
-        for _ in range(repeats):
-            out.extend(msg)
-    return bytes(out)
 
 def _download_files_for_baseline(env, client_name: str, count: int) -> List[Path]:
     run_dir = Path(env.gen_dir) / client_name
@@ -87,7 +79,7 @@ def _build_request_proto(case_id: str, defaults: Dict) -> Dict:
     if case_id.startswith("upload_"):
         method = "POST" if "post" in case_id else "PUT"
     elif case_id.startswith("ws_"):
-        method = "GET"  # WS 握手
+        method = "unknown"
 
     headers: Dict[str, str] = {}
     body = b""
@@ -109,16 +101,17 @@ def _build_request_proto(case_id: str, defaults: Dict) -> Dict:
 
 
 def _build_response_proto(case_id: str, defaults: Dict) -> Dict:
+    if case_id.startswith("ws_"):
+        return {
+            "status": "unknown",
+            "http_version": "unknown",
+            "headers": {},
+            "body": None,
+        }
+
     status = 200
     http_version = defaults.get("proto", "h2")
     body = None
-    if case_id.startswith("ws_"):
-        status = 101
-        http_version = "ws"
-        if case_id == "ws_pingpong_small":
-            body = _ws_expected_pingpong()
-        elif case_id == "ws_data_small":
-            body = _ws_expected_data_small()
     return {
         "status": status,
         "http_version": http_version,
@@ -197,26 +190,35 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
 
         try:
             try:
-                baseline = run_libtest_case(
-                    env=env,
-                    suite=case["suite"],
-                    case=case_variant,
-                    client_name=case["client"],
-                    args=args,
-                    request_meta=req_meta,
-                    response_meta=resp_meta,
-                    download_count=baseline_download_count,
-                )
+                if is_ws_case:
+                    baseline_binary = ws_baseline_binary(qt_path)
+                    baseline = run_ws_baseline_case(
+                        env=env,
+                        suite=case["suite"],
+                        case=case_variant,
+                        baseline_executable=baseline_binary,
+                        scenario=case_id,
+                        url=resolved_defaults["url"],
+                    )
+                else:
+                    baseline = run_libtest_case(
+                        env=env,
+                        suite=case["suite"],
+                        case=case_variant,
+                        client_name=case["client"],
+                        args=args,
+                        request_meta=req_meta,
+                        response_meta=resp_meta,
+                        download_count=baseline_download_count,
+                    )
             except FileNotFoundError as exc:
                 raise AssertionError(f"gate preflight should have failed before pytest started: {exc}") from exc
 
-            # request/response 语义以服务端观测结果为准，避免仅依赖本地构造值。
+            # WebSocket 只写握手服务端日志和客户端帧记录独立可观察的事实。
             if case_id.startswith("ws_"):
-                ws_log = Path(ws_logs["ws_handshake_log"])
-                obs = ws_observed_for_id(ws_log, baseline_req_id)
-                baseline["payload"]["request"]["method"] = obs.method
-                baseline["payload"]["request"]["url"] = obs.url
-                baseline["payload"]["request"]["headers"] = obs.headers
+                attach_ws_case_evidence(
+                    baseline, Path(ws_logs["ws_handshake_log"]), baseline_req_id, case_id
+                )
             else:
                 require_range = case_id == "download_range_resume"
                 expected_proto = str(resolved_defaults.get("proto", "h2"))
@@ -300,18 +302,17 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
                 qt_executable=qt_path,
                 args=[],
                 request_meta=req_meta,
-                response_meta=resp_meta,
+                response_meta=None if is_ws_case else resp_meta,
                 download_files=None,
-                download_count=qcurl_download_count,
+                download_count=None if is_ws_case else qcurl_download_count,
                 case_env=case_env,
             )
 
             if case_id.startswith("ws_"):
-                ws_log = Path(ws_logs["ws_handshake_log"])
-                obs = ws_observed_for_id(ws_log, qcurl_req_id)
-                qcurl["payload"]["request"]["method"] = obs.method
-                qcurl["payload"]["request"]["url"] = obs.url
-                qcurl["payload"]["request"]["headers"] = obs.headers
+                attach_ws_case_evidence(
+                    qcurl, Path(ws_logs["ws_handshake_log"]), qcurl_req_id, case_id
+                )
+                assert_ws_payloads_match(baseline["payload"], qcurl["payload"])
             else:
                 require_range = case_id == "download_range_resume"
                 expected_proto = str(resolved_defaults.get("proto", "h2"))
@@ -385,7 +386,8 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
                     qcurl["payload"]["responses"] = _response_items_from_files(files, proto=expected_proto, status=obs.status)
             write_json(qcurl["path"], qcurl["payload"])
 
-            assert_artifacts_match(baseline["path"], qcurl["path"])
+            if not is_ws_case:
+                assert_artifacts_match(baseline["path"], qcurl["path"])
         except Exception:
             if collect_logs:
                 collect_service_logs_for_case(

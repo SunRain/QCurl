@@ -17,6 +17,7 @@ from .compare_sections import compare_sections
 from .tls_evidence import compare_tls_evidence
 from .retry_501_evidence import compare_retry_501
 from .compare_shared import validate_required_fields
+from .ws_baseline import compare_websocket_evidence
 
 
 _DEFAULT_REQUIRED_FIELDS: dict[str, type | tuple[type, ...]] = {
@@ -40,6 +41,8 @@ def _load(path: Path) -> Dict:
 
 def _required_field_types(contract: Dict, required_fields: Mapping | None) -> Dict:
     required = dict(_DEFAULT_REQUIRED_FIELDS)
+    if contract.get("websocket_scenario"):
+        required.update({"request.body_len": type(None), "response.status": str})
     required.update(required_fields or {})
     required.update({field: object for field in contract.get("required_fields", [])
                      if field not in required})
@@ -72,6 +75,7 @@ def compare_artifacts(
     required = _required_field_types(contract, required_fields)
     diffs = _required_observation_violations(baseline, "baseline", required)
     diffs.extend(_required_observation_violations(qcurl, "qcurl", required))
+    diffs.extend(compare_websocket_evidence(baseline, qcurl, contract.get("websocket_scenario")))
     section_diffs, baseline_response, qcurl_response = compare_sections(
         baseline, qcurl, error_contract=contract.get("error_contract", "native")
     )
