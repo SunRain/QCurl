@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 import json
 
@@ -12,6 +13,10 @@ from tests.libcurl_consistency.pytest_support.observe_auth import AUTH_USER
 from tests.libcurl_consistency.pytest_support.observe_auth import basic_auth_valid
 from tests.libcurl_consistency.pytest_support.observe_auth import digest_auth_valid
 from tests.libcurl_consistency.pytest_support.observe_multipart import multipart_semantic_summary
+from tests.libcurl_consistency.pytest_support.observe_logging import write_observe_log
+
+
+_STATUS_501_LOCK = Lock()
 
 
 class ObserveMethodMixin:
@@ -21,7 +26,9 @@ class ObserveMethodMixin:
     headers: object
     wfile: object
 
-    def _write_log(self, status: int, response_headers: dict[str, str], request_body: bytes = b"") -> None:
+    def _write_log(
+        self, status: int, response_headers: dict[str, str], request_body: bytes | None = b""
+    ) -> None:
         raise NotImplementedError
 
     def _handle_expect_417(self) -> bool:
@@ -32,20 +39,24 @@ class ObserveMethodMixin:
 
         expect = str(self.headers.get("expect") or "")  # type: ignore[attr-defined]
         if "100-continue" in expect.lower():
+            write_observe_log(
+                self, 417, {"Content-Length": "0"}, None, response_body=b""
+            )
             self.send_response(417)  # type: ignore[attr-defined]
             self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
             self.end_headers()  # type: ignore[attr-defined]
-            self._write_log(417, {})
             return True
 
         body = self._read_body()
+        write_observe_log(
+            self, 200, {"Content-Length": str(len(body))}, body, response_body=body
+        )
         self.send_response(200)  # type: ignore[attr-defined]
         self.send_header("Content-Type", "application/octet-stream")  # type: ignore[attr-defined]
         self.send_header("Content-Length", str(len(body)))  # type: ignore[attr-defined]
         self.end_headers()  # type: ignore[attr-defined]
         if body:
             self.wfile.write(body)  # type: ignore[attr-defined]
-        self._write_log(200, {})
         return True
 
     def do_HEAD(self) -> None:
@@ -183,6 +194,8 @@ class ObserveMethodMixin:
             return
         if self._handle_cookie_flow():  # type: ignore[attr-defined]
             return
+        if self._handle_repeated_501():
+            return
         if self._handle_status():  # type: ignore[attr-defined]
             return
         self._send_not_found(empty=False)
@@ -190,13 +203,19 @@ class ObserveMethodMixin:
     def _handle_307_redirect(self) -> bool:
         if not self.path.startswith("/redir_307"):
             return False
-        _ = self._read_body()
-        self.send_response(307)  # type: ignore[attr-defined]
+        body = self._read_body()
         next_path = self._request_id_path("/method")
+        write_observe_log(
+            self,
+            307,
+            {"Location": next_path, "Content-Length": "0"},
+            body,
+            response_body=b"",
+        )
+        self.send_response(307)  # type: ignore[attr-defined]
         self.send_header("Location", next_path)  # type: ignore[attr-defined]
         self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
         self.end_headers()  # type: ignore[attr-defined]
-        self._write_log(307, {"Location": next_path})
         return True
 
     def _request_id_path(self, target: str) -> str:
@@ -233,9 +252,11 @@ class ObserveMethodMixin:
             expected_realm=AUTH_REALM,
             expected_nonce=AUTH_DIGEST_NONCE,
         ):
-            self._send_octet_body(body, request_body=body if method == "PUT" else b"")
+            self._send_octet_body(body, request_body=body)
             return True
-        self._send_auth_challenge(f"Digest realm=\"{AUTH_REALM}\", nonce=\"{AUTH_DIGEST_NONCE}\"")
+        self._send_auth_challenge(
+            f"Digest realm=\"{AUTH_REALM}\", nonce=\"{AUTH_DIGEST_NONCE}\"", body
+        )
         return True
 
     def _handle_method_echo(self) -> bool:
@@ -255,22 +276,61 @@ class ObserveMethodMixin:
         self._write_log(200, {}, request_body)
 
     def _send_auth_challenge(self, value: str, request_body: bytes = b"") -> None:
+        write_observe_log(
+            self,
+            401,
+            {"WWW-Authenticate": value, "Content-Length": "0"},
+            request_body,
+            response_body=b"",
+        )
         self.send_response(401)  # type: ignore[attr-defined]
         self.send_header("WWW-Authenticate", value)  # type: ignore[attr-defined]
         self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
         self.end_headers()  # type: ignore[attr-defined]
-        self._write_log(401, {"WWW-Authenticate": value}, request_body)
 
     def _handle_redir_post_301(self) -> bool:
         if not self.path.startswith("/redir_post_301"):
             return False
-        _ = self._read_body()
+        body = self._read_body()
         next_path = self._request_id_path("/final_post_301")
+        write_observe_log(
+            self,
+            301,
+            {"Location": next_path, "Content-Length": "0"},
+            body,
+            response_body=b"",
+        )
         self.send_response(301)  # type: ignore[attr-defined]
         self.send_header("Location", next_path)  # type: ignore[attr-defined]
         self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
         self.end_headers()  # type: ignore[attr-defined]
-        self._write_log(301, {"Location": next_path})
+        return True
+
+    def _handle_repeated_501(self) -> bool:
+        """记录可区分的 501 重试响应及其服务端实发字节。"""
+
+        if urlsplit(self.path).path != "/status/501":
+            return False
+        req_id = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("id", [""])[0]
+        # 序号、短响应发送及落盘串行化，避免跨连接重试先记下第二跳。
+        with _STATUS_501_LOCK:
+            attempts = self.server.__dict__.setdefault("_status_501_attempts", {})  # type: ignore[attr-defined]
+            attempt = int(attempts.get(req_id, 0)) + 1
+            attempts[req_id] = attempt
+            body = bytes.fromhex("0061feff6235303100") if attempt == 1 else (
+                b"\x00retry-501-" + str(attempt).encode("ascii") + b"\xff"
+            )
+            headers = {"Content-Length": str(len(body))}
+            self.send_response(501)  # type: ignore[attr-defined]
+            self.send_header("Content-Type", "application/octet-stream")  # type: ignore[attr-defined]
+            self.send_header("Content-Length", str(len(body)))  # type: ignore[attr-defined]
+            self.end_headers()  # type: ignore[attr-defined]
+            written = self.wfile.write(body)  # type: ignore[attr-defined]
+            if written != len(body):
+                raise OSError(f"501 响应短写：{written}/{len(body)}")
+            write_observe_log(
+                self, 501, headers, b"", response_body=body, attempt=attempt
+            )
         return True
 
     def _handle_final_post_301(self) -> bool:

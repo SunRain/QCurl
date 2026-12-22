@@ -4,15 +4,18 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
-import shutil
+import tempfile
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 if TYPE_CHECKING:
     from testenv import Env
+
+from .diagnostics import qcurl_diagnostic_violations
 
 from .artifacts import (
     ARTIFACTS_SCHEMA,
@@ -52,6 +55,32 @@ def _parse_qttest_totals(stdout: str) -> Optional[Dict[str, int]]:
         return None
     return {key: int(value) for key, value in matches[0].groupdict().items()}
 
+def read_qcurl_diagnostics(qcurl_result: Dict) -> Dict[str, object]:
+    """严格读取 Qt Test 实际执行写出的诊断，不补默认码或推断失败阶段。"""
+
+    if not isinstance(qcurl_result, dict):
+        raise TypeError("qcurl_result must be a dict returned by run_qt_test")
+    run_dir = qcurl_result.get("run_dir")
+    if not isinstance(run_dir, (str, Path)):
+        raise RuntimeError("qcurl result has no run_dir for actual diagnostics")
+    path = Path(run_dir) / "diagnostics.json"
+    try:
+        diagnostics = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"Qt diagnostics missing: {path}") from exc
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Qt diagnostics unreadable: {path}: {exc}") from exc
+    if not isinstance(diagnostics, dict):
+        raise RuntimeError(f"Qt diagnostics must be a JSON object: {path}")
+
+    violations = qcurl_diagnostic_violations(diagnostics)
+    if violations:
+        raise RuntimeError(f"Qt diagnostic invalid: {path}: {'; '.join(violations)}")
+    if isinstance(qcurl_result.get("payload"), dict):
+        qcurl_result["payload"]["diagnostics"] = diagnostics
+    return diagnostics
+
+
 def run_qt_test(
     env: Env,
     suite: str,
@@ -63,6 +92,7 @@ def run_qt_test(
     download_files: Optional[List[Path]] = None,
     download_count: Optional[int] = None,
     case_env: Optional[Dict[str, str]] = None,
+    capture_only: bool = False,
 ) -> Dict:
     """
     执行 Qt Test 可执行，生成 QCurl artifacts。
@@ -70,6 +100,7 @@ def run_qt_test(
     - args：传给 Qt Test 的参数（如 gtest filter/自定义输出路径）
     - request_meta/response_meta：Qt Test 侧填充 method/url/headers/http_version/status 等
     - download_files：下载场景传入文件路径以计算 len/hash
+    - capture_only：只保留进程实测输出，不为 Job 构造 HTTP 响应工件
     """
     qt_executable = qt_executable.expanduser().resolve()
     if not qt_executable.exists():
@@ -80,10 +111,8 @@ def run_qt_test(
 
     root = artifacts_root(env)
     case_dir = ensure_case_dir(root, suite=suite, case=case)
-    run_dir = case_dir / "qcurl_run"
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
-    run_dir.mkdir(parents=True, exist_ok=True)
+    # 每次独立目录保留旧 WIP 证据，不递归删除上次运行。
+    run_dir = Path(tempfile.mkdtemp(prefix="qcurl_run_", dir=case_dir))
 
     run_env = os.environ.copy()
     if case_env:
@@ -104,6 +133,15 @@ def run_qt_test(
         raise RuntimeError(
             f"Qt Test timeout after {timeout_s}s: {cmd}\n{(exc.stdout or '')}\n{(exc.stderr or '')}"
         ) from exc
+    execution = {
+        "binary": str(qt_executable),
+        "args": args or [],
+        "returncode": proc.returncode,
+        "stdout": proc.stdout.splitlines(),
+        "stderr": proc.stderr.splitlines(),
+    }
+    execution_path = run_dir / "execution.json"
+    write_json(execution_path, execution)
     if proc.returncode != 0:
         raise RuntimeError(f"Qt Test failed ({proc.returncode}): {cmd}\n{proc.stdout}\n{proc.stderr}")
 
@@ -122,6 +160,9 @@ def run_qt_test(
             "complete zero-failure/skip/blacklist Totals: "
             f"{cmd}\n{proc.stdout}\n{proc.stderr}"
         )
+
+    if capture_only:
+        return {"path": execution_path, "payload": execution, "run_dir": run_dir}
 
     req_semantic = None
     if request_meta:
@@ -163,4 +204,4 @@ def run_qt_test(
     }
     path = artifact_path(root, suite=suite, case=case, flavor="qcurl")
     write_json(path, payload)
-    return {"path": path, "payload": payload}
+    return {"path": path, "payload": payload, "run_dir": run_dir}

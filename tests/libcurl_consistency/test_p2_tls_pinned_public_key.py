@@ -7,8 +7,6 @@ P2：TLS pinned public key 语义一致性。
 from __future__ import annotations
 
 import base64
-import os
-import re
 import uuid
 from pathlib import Path
 
@@ -17,23 +15,25 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
 
-from tests.libcurl_consistency.pytest_support.artifacts import apply_error_namespaces, write_json
+from tests.libcurl_consistency.http_observe_server import (
+    attach_tls_evidence,
+    begin_tls_observation,
+)
+from tests.libcurl_consistency.pytest_support.artifacts import (
+    apply_error_namespaces,
+    read_native_diagnostics,
+    write_json,
+)
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.capability_manifest import guard_planned_test
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
-from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
+from tests.libcurl_consistency.pytest_support.tls_trace import isolate_tls_environment
+from tests.libcurl_consistency.pytest_support.qcurl_runner import (
+    read_qcurl_diagnostics,
+    require_qcurl_qttest,
+    run_qt_test,
+)
 from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
-
-
-_CURLCODE_RE = re.compile(r"curlcode=(\d+)")
-
-
-def _parse_curlcode(stderr_lines) -> int:
-    for line in stderr_lines or []:
-        m = _CURLCODE_RE.search(str(line))
-        if m:
-            return int(m.group(1))
-    return -1
 
 
 def _tls_boundary(*, proto: str) -> dict[str, object]:
@@ -101,13 +101,15 @@ def _mutate_pinned(pinned: str) -> str:
 
 
 @pytest.mark.parametrize("mode", ["match", "mismatch"])
-def test_p2_tls_pinned_public_key(mode: str, env, lc_logs, lc_observe_https, tmp_path):
+def test_p2_tls_pinned_public_key(mode: str, env, lc_logs, lc_observe_https, tmp_path, monkeypatch):
+    isolate_tls_environment(monkeypatch)
     guard_planned_test(Path(__file__).name)
     qt_path = require_qcurl_qttest()
 
     collect_logs = should_collect_service_logs()
     port = int(lc_observe_https["port"])
     ca_cert = str(lc_observe_https["ca_cert"])
+    observe_log = Path(str(lc_observe_https["log_file"]))
     pinned = _pinned_public_key_for_cert(Path(str(lc_observe_https["cert"])))
 
     if mode == "mismatch":
@@ -130,6 +132,7 @@ def test_p2_tls_pinned_public_key(mode: str, env, lc_logs, lc_observe_https, tmp
 
     try:
         baseline_args = ["-V", proto, "--secure", "--cainfo", ca_cert, "--pinned-public-key", pinned, url]
+        baseline_marker = begin_tls_observation(observe_log)
         baseline = run_libtest_case(
             env=env,
             suite=suite,
@@ -142,10 +145,18 @@ def test_p2_tls_pinned_public_key(mode: str, env, lc_logs, lc_observe_https, tmp
         )
         if int(baseline["payload"].get("exit_code") or 0) == 6:
             pytest.fail("gate/planner should have excluded pinned public key case for this runtime")
+        native_diagnostics = read_native_diagnostics(baseline)
+        attach_tls_evidence(baseline, observe_log, baseline_marker, native_diagnostics)
         if mode != "match":
-            curlcode = _parse_curlcode(baseline["payload"].get("stderr"))
-            assert curlcode == 90, f"unexpected curlcode: {curlcode}"
-            apply_error_namespaces(baseline["payload"], kind="tls", http_status=0)
+            # 从原生执行记录读取实际 pinning 诊断，不从用例名称推导。
+            assert native_diagnostics["curlcode"] == 90
+            assert native_diagnostics["http_code"] == 0
+            apply_error_namespaces(
+                baseline["payload"],
+                kind="tls",
+                http_status=0,
+                **native_diagnostics,
+            )
         baseline["payload"]["ctbp"] = _make_ctbp_payload(proto=proto, mode=mode)
         write_json(baseline["path"], baseline["payload"])
 
@@ -157,6 +168,7 @@ def test_p2_tls_pinned_public_key(mode: str, env, lc_logs, lc_observe_https, tmp
             "QCURL_LC_CA_CERT_PATH": ca_cert,
             "QCURL_LC_PINNED_PUBLIC_KEY": pinned,
         }
+        qcurl_marker = begin_tls_observation(observe_log)
         qcurl = run_qt_test(
             env=env,
             suite=suite,
@@ -167,9 +179,22 @@ def test_p2_tls_pinned_public_key(mode: str, env, lc_logs, lc_observe_https, tmp
             response_meta=resp_meta,
             case_env=qcurl_env,
         )
+        qcurl_diagnostics = read_qcurl_diagnostics(qcurl)
+        attach_tls_evidence(qcurl, observe_log, qcurl_marker, qcurl_diagnostics)
         if mode != "match":
-            # QtTest 已核对实际 pinning 返回码；此处只记录有断言依据的归一化分类。
-            apply_error_namespaces(qcurl["payload"], kind="tls", http_status=0)
+            assert qcurl_diagnostics["curlcode"] == 90
+            assert qcurl_diagnostics["http_code"] == 0
+            assert baseline["payload"]["derived"]["tls_stages"]["origin_tls"]["outcome"] == "pin_rejected"
+            assert qcurl["payload"]["derived"]["tls_stages"]["origin_tls"]["outcome"] == "pin_rejected"
+            apply_error_namespaces(
+                qcurl["payload"],
+                kind="tls",
+                http_status=0,
+                **{
+                    key: qcurl_diagnostics[key]
+                    for key in ("curlcode", "http_code", "network_error", "stage")
+                },
+            )
         qcurl["payload"]["ctbp"] = _make_ctbp_payload(proto=proto, mode=mode)
         write_json(qcurl["path"], qcurl["payload"])
 

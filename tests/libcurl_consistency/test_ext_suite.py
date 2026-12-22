@@ -17,6 +17,7 @@ import pytest
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.case_defs import EXT_CASES
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
+from tests.libcurl_consistency.pytest_support.compare_sections import ordered_http_observations
 from tests.libcurl_consistency.pytest_support.artifacts import build_request_semantic, sha256_file, write_json
 from tests.libcurl_consistency.pytest_support.observed import (
     httpd_observed_for_id,
@@ -93,8 +94,7 @@ def _download_files_for_baseline(env, client_name: str, count: int) -> List[Path
     run_dir = Path(env.gen_dir) / client_name
     return [run_dir / f"download_{i}.data" for i in range(count)]
 
-def _download_files_for_qcurl(qcurl_artifact_path: Path, count: int) -> List[Path]:
-    run_dir = qcurl_artifact_path.parent / "qcurl_run"
+def _download_files_for_qcurl(run_dir: Path, count: int) -> List[Path]:
     return [run_dir / f"download_{i}.data" for i in range(count)]
 
 def _response_items_from_files(files: List[Path], *, proto: str, status: int, urls: List[str]) -> List[Dict]:
@@ -201,6 +201,8 @@ def test_ext_suite(case_id, env, lc_logs, tmp_path):
                 else:
                     access_log = Path(lc_logs["httpd_access_log"])
                     obs_list = httpd_observed_list_for_id(access_log, baseline_req_id, expected_count=expected_requests)
+                # 并发请求按 URL 身份匹配文件；不要求独立连接的到达次序相同。
+                obs_list = ordered_http_observations(obs_list, proto=proto, range_resume=False)
                 assert all(o.http_version == proto for o in obs_list)
                 assert all(o.status == 200 for o in obs_list)
                 baseline["payload"]["requests"] = [{
@@ -257,6 +259,8 @@ def test_ext_suite(case_id, env, lc_logs, tmp_path):
                 else:
                     access_log = Path(lc_logs["httpd_access_log"])
                     obs_list = httpd_observed_list_for_id(access_log, qcurl_req_id, expected_count=expected_requests)
+                # 并发请求按 URL 身份匹配文件；不要求独立连接的到达次序相同。
+                obs_list = ordered_http_observations(obs_list, proto=proto, range_resume=False)
                 assert all(o.http_version == proto for o in obs_list)
                 assert all(o.status == 200 for o in obs_list)
                 qcurl["payload"]["requests"] = [{
@@ -271,7 +275,7 @@ def test_ext_suite(case_id, env, lc_logs, tmp_path):
                 qcurl["payload"]["request"]["headers"] = obs_list[0].headers
                 qcurl["payload"]["response"]["status"] = obs_list[0].status
                 qcurl["payload"]["response"]["http_version"] = obs_list[0].http_version
-                qcurl_files = _download_files_for_qcurl(qcurl["path"], expected_requests)
+                qcurl_files = _download_files_for_qcurl(Path(qcurl["run_dir"]), expected_requests)
                 qcurl["payload"]["responses"] = _response_items_from_files(
                     qcurl_files,
                     proto=proto,

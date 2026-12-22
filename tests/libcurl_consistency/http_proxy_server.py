@@ -17,12 +17,20 @@ import logging
 import select
 import socket
 import ssl
+import sys
 import threading
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit, urlencode, urlunsplit
+
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tests.libcurl_consistency.http_observe_server import TlsEventLog
 
 
 log = logging.getLogger(__name__)
@@ -94,11 +102,15 @@ class ProxyServer:
         self._host = host
         self._port = port
         self._log_file = log_file
+        self._connect_log = log_file.with_name("connect_events.jsonl")
+        self._connect_log.parent.mkdir(parents=True, exist_ok=True)
+        self._connect_log.write_text("", encoding="utf-8")
         userpass = f"{username}:{password}".encode("utf-8")
         self._auth_value = "Basic " + base64.b64encode(userpass).decode("ascii")
         self._sock: Optional[socket.socket] = None
         self._stop = threading.Event()
         self._tls_context = tls_context
+        self._tls_events = TlsEventLog(log_file, "https_proxy") if tls_context else None
 
     def serve_forever(self) -> None:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -117,10 +129,11 @@ class ProxyServer:
                 break
             if self._tls_context is not None:
                 try:
-                    conn = self._tls_context.wrap_socket(conn, server_side=True)
-                except ssl.SSLError as exc:
-                    log.debug("proxy TLS handshake failed: %s", exc)
-                    conn.close()
+                    conn = self._tls_events.wrap_socket(self._tls_context, conn, addr)
+                except OSError:
+                    # 失败原因已由真实接入点记录；不把探测或握手错误写成 HTTP 请求。
+                    continue
+                if conn is None:
                     continue
             t = threading.Thread(target=self._handle_conn, args=(conn, addr), daemon=True)
             t.start()
@@ -138,57 +151,16 @@ class ProxyServer:
         with self._log_file.open("a", encoding="utf-8") as fp:
             fp.write(json.dumps(asdict(entry), ensure_ascii=False) + "\n")
 
+    def _record_connect_response(self, target: str, status: int) -> None:
+        row = {"target": target, "status": status, "monotonic_ns": time.monotonic_ns()}
+        with self._connect_log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\n")
+
     def _handle_conn(self, conn: socket.socket, addr: Tuple[str, int]) -> None:
         try:
             conn.settimeout(10.0)
-            req_line, headers_raw = self._read_request_head(conn)
-            if not req_line:
-                return
-
-            parts = req_line.split()
-            if len(parts) < 3:
-                return
-            method, target, version = parts[0], parts[1], parts[2]
-
-            headers = {k.lower().strip(): v.strip() for k, v in headers_raw.items()}
-            proxy_auth = headers.get("proxy-authorization", "")
-            auth_ok = (proxy_auth == self._auth_value)
-
-            req_id = ""
-            if method.upper() != "CONNECT":
-                req_id = _extract_id_from_url(target)
-
-            headers_allowlist = {}
-            for name in ("host", "proxy-authorization", "proxy-connection", "user-agent"):
-                v = headers.get(name)
-                if v:
-                    if name == "proxy-authorization":
-                        scheme = _auth_scheme(v)
-                        if scheme:
-                            headers_allowlist[name] = scheme
-                    else:
-                        headers_allowlist[name] = v
-
-            self._append_log(ProxyLogEntry(
-                ts=_utc_ts(),
-                id=req_id,
-                method=method.upper(),
-                target=target,
-                version=version,
-                auth_ok=auth_ok,
-                headers=headers_allowlist,
-                tls=self._tls_summary(conn),
-            ))
-
-            if not auth_ok:
-                self._send_407(conn)
-                return
-
-            if method.upper() == "CONNECT":
-                self._handle_connect(conn, target)
-                return
-
-            self._handle_forward(conn, method.upper(), target, version, headers_raw)
+            while self._handle_request(conn):
+                pass
         except Exception as exc:
             log.debug("conn error: %s", exc)
         finally:
@@ -196,6 +168,61 @@ class ProxyServer:
                 conn.close()
             except OSError:
                 pass
+
+    def _handle_request(self, conn: socket.socket) -> bool:
+        req_line, headers_raw = self._read_request_head(conn)
+        if not req_line:
+            return False
+
+        parts = req_line.split()
+        if len(parts) < 3:
+            return False
+        method, target, version = parts[0], parts[1], parts[2]
+
+        headers = {k.lower().strip(): v.strip() for k, v in headers_raw.items()}
+        proxy_auth = headers.get("proxy-authorization", "")
+        auth_ok = (proxy_auth == self._auth_value)
+
+        req_id = ""
+        if method.upper() != "CONNECT":
+            req_id = _extract_id_from_url(target)
+
+        headers_allowlist = {}
+        for name in ("host", "proxy-authorization", "proxy-connection", "user-agent"):
+            v = headers.get(name)
+            if v:
+                if name == "proxy-authorization":
+                    scheme = _auth_scheme(v)
+                    if scheme:
+                        headers_allowlist[name] = scheme
+                else:
+                    headers_allowlist[name] = v
+
+        self._append_log(ProxyLogEntry(
+            ts=_utc_ts(),
+            id=req_id,
+            method=method.upper(),
+            target=target,
+            version=version,
+            auth_ok=auth_ok,
+            headers=headers_allowlist,
+            tls=self._tls_summary(conn),
+        ))
+
+        if not auth_ok:
+            # 首次挑战允许同连接重试；凭据明确错误时结束，避免认证循环。
+            keep_alive = method.upper() == "CONNECT" and not proxy_auth
+            self._send_407(conn, keep_alive=keep_alive)
+            if method.upper() == "CONNECT":
+                self._record_connect_response(target, 407)
+            return keep_alive
+
+        if method.upper() == "CONNECT":
+            self._handle_connect(conn, target)
+            return False
+
+        self._handle_forward(conn, method.upper(), target, version, headers_raw)
+        return False
 
     @staticmethod
     def _tls_summary(conn: socket.socket) -> dict[str, object]:
@@ -231,12 +258,12 @@ class ProxyServer:
         return req_line, headers
 
     @staticmethod
-    def _send_407(conn: socket.socket) -> None:
+    def _send_407(conn: socket.socket, *, keep_alive: bool = False) -> None:
         resp = (
             "HTTP/1.1 407 Proxy Authentication Required\r\n"
             "Proxy-Authenticate: Basic realm=\"qcurl_lc\"\r\n"
             "Content-Length: 0\r\n"
-            "Connection: close\r\n"
+            f"Connection: {'keep-alive' if keep_alive else 'close'}\r\n"
             "\r\n"
         )
         conn.sendall(resp.encode("ascii"))
@@ -292,22 +319,23 @@ class ProxyServer:
 
     @staticmethod
     def _relay_bidirectional(a: socket.socket, b: socket.socket, *, timeout_s: float) -> None:
-        a.setblocking(False)
-        b.setblocking(False)
-        end = datetime.now(tz=timezone.utc).timestamp() + timeout_s
-        while datetime.now(tz=timezone.utc).timestamp() < end:
-            r, _, _ = select.select([a, b], [], [], 0.5)
-            if not r:
-                continue
-            for s in r:
+        # SSL socket 可能已解密出缓存数据；不能只等底层 fd 再次可读。
+        a.settimeout(timeout_s)
+        b.settimeout(timeout_s)
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            pending = [item for item in (a, b)
+                       if isinstance(item, ssl.SSLSocket) and item.pending()]
+            readable = pending or select.select([a, b], [], [], 0.5)[0]
+            for source in readable:
                 try:
-                    data = s.recv(16384)
-                except BlockingIOError:
+                    data = source.recv(16384)
+                except ssl.SSLWantReadError:
                     continue
                 if not data:
                     return
-                dst = b if s is a else a
-                dst.sendall(data)
+                destination = b if source is a else a
+                destination.sendall(data)
 
     def _handle_connect(self, conn: socket.socket, target: str) -> None:
         if ":" not in target:
@@ -332,6 +360,7 @@ class ProxyServer:
                 "\r\n"
             )
             conn.sendall(resp.encode("iso-8859-1"))
+            self._record_connect_response(target, 200)
             self._relay_bidirectional(conn, upstream, timeout_s=30.0)
         finally:
             try:

@@ -35,6 +35,13 @@ contract 记录 suite、pytest 文件、artifact 字段和证据类型；新增�
   `diagnosticCurlCode() == CURLE_SSL_PINNEDPUBKEYNOTMATCH`，再归一化为 TLS 错误。
 - 不把归一化错误当作原生诊断码：直接取消可能没有适用的 CURL 完成码，诊断值为 `null`；
   `0` 只表示真实 `CURLE_OK` 完成，libcurl 回调取消可能返回 `42`。二者可以满足同一个高层取消合同。
+- TLS 客户端证据由各端实际主 easy 的 debug callback 独立采集。QCurl 使用不安装的
+  test-internals 窄观察入口，不从公开 logger 恢复原文，也不改变生产脱敏。仅保存可信完整行的
+  静态诊断前缀；私钥、证书路径、目标及参数过滤，版本和 cipher 仅取本端实际协商行。
+  歧义、截断和 DATA/BODY 不进入采集；缺证据保持 `unknown/null`，不由另一端补齐。
+  证书校验失败但明确 `continuing anyway!` 的静态诊断与握手事实分开保存：
+  `certificate_verified=false` 不覆盖本端 `SSL connection using` 已证明的连接建立；
+  没有握手原文则仍为未知，不能用 HTTP/native 成功码补齐。每条 trace 的来源必须属于本端。
 - 二进制 POST 固定用例在 HTTP/1.1、HTTP/2、HTTP/3 上核对每端恰好一条对应请求记录。
   该约束不推广到认证、重定向或重试场景，也不构成所有请求的 exactly-once 保证。
 - QtTest runner 除真实退出码外，还要求 `TestLibcurlConsistency::testCase()` 的 PASS
@@ -89,13 +96,16 @@ QCURL_LC_EXT=1 python3 tests/libcurl_consistency/run_gate.py --suite all --with-
 
 - `curl/tests/http/gen/artifacts/<suite>/<case>/baseline.json`
 - `curl/tests/http/gen/artifacts/<suite>/<case>/qcurl.json`
-- `curl/tests/http/gen/artifacts/<suite>/<case>/qcurl_run/download_*.data`
+- `curl/tests/http/gen/artifacts/<suite>/<case>/qcurl_run_<唯一后缀>/download_*.data`
+
+runner 每次创建独占子目录，调用方必须使用返回的 `run_dir` 读取原件，不再拼固定
+`qcurl_run` 路径，也不递归清空既有结果。
 
 其中以下专题字段会被 UCE 继续消费：
 
 - `payload.hes`：HES（headers / encoding / `Expect: 100-continue` / Blocking Extras 显式长度上传）专题证据
 - `payload.ctbp`：CTBP（连接复用 / TLS 边界）专题证据
-- `qcurl_run/dci_evidence_*.jsonl`：Qt/DCI timeline 证据（由 QtTest 直接落盘）
+- `<run_dir>/dci_evidence_*.jsonl`：Qt/DCI timeline 证据（由 QtTest 直接落盘）
 
 ### 4.2 gate 报告
 
@@ -139,15 +149,17 @@ QCURL_REQUIRE_HTTP3=1
 
 ### 6.1 pause/resume
 
-- 弱判据与强判据都已落地
-- 强判据不依赖 `cli_hx_download -P` 的 stderr 打点窗口
-- 详细说明见：
-  - `tests/libcurl_consistency/LC-15_handoff.md`
+- P0 的 `download_serial_resume` 和 `download_parallel_resume` 只对照最终下载结果，
+  按文件比较字节长度和 SHA-256。两例仅在 `cli_hx_download` 基线设置暂停偏移，
+  后者还设置并行度；QCurl 逐个下载，不能据此断言暂停恢复或传输重叠。
+- 单路 HTTP/2 暂停恢复由 P2 的 [事件顺序用例](test_p2_pause_resume_strict.py)独立验证，
+  详见 [LC-15](LC-15_handoff.md)。并发需要另行观测同时活跃的传输数。
 
 ### 6.2 响应头
 
-- 响应头一致性以 `rawHeaderData()` 路径为准
-- 重复头/折叠头等专题在专门用例中验证，不靠 README 文字描述兜底
+- 原始行用 `rawHeaderData()` 对照 `cli_lc_http`，过滤动态字段后比较大小写和跨字段行序。
+- 展开字段用 `rawHeaders()` 对照 `lib1940` 的 `curl_easy_header()` 输出，检查折叠行、
+  空值及重复 `Set-Cookie` 的值和先后。按字段分组的结果不表示跨字段行序。
 
 ### 6.3 空 body / cancel / timeout
 

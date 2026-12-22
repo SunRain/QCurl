@@ -12,7 +12,11 @@ from .baseline import run_libtest_case
 from .case_defs import P1_NETWORK_PATH_CASES
 from .compare import assert_artifacts_match
 from .observed import observe_http_observed_list_for_id, parse_observe_http_log
-from .qcurl_runner import require_qcurl_qttest, run_qt_test
+from .qcurl_runner import (
+    read_qcurl_diagnostics,
+    require_qcurl_qttest,
+    run_qt_test,
+)
 from .service_logs import collect_service_logs_for_case, should_collect_service_logs
 
 _SUITE = "p1_network_path"
@@ -118,8 +122,20 @@ def _record_observation(artifact: dict, spec: dict, servers: dict, req_id: str) 
         payload["response"]["headers"] = observed.response_headers
     else:
         assert payload["response"]["body_len"] == 0
+        error_details = {"curlcode": curlcode, "http_code": http_code}
+        if payload["runner"] == "qcurl":
+            # 高层错误只能取自同次 Qt 执行的实际诊断，不能由 curlcode 推导。
+            diagnostics = read_qcurl_diagnostics(artifact)
+            assert (diagnostics["curlcode"], diagnostics["http_code"]) == (
+                curlcode, http_code
+            ), "Qt 诊断文件与同次标准输出的传输结果不一致"
+            payload["diagnostics"] = diagnostics
+            error_details.update(
+                network_error=diagnostics["network_error"],
+                stage=diagnostics["stage"],
+            )
         apply_error_namespaces(
-            payload, kind="dns", http_status=0, curlcode=curlcode, http_code=http_code
+            payload, kind="dns", http_status=0, **error_details
         )
     for name, log in logs.items():
         if name != target:

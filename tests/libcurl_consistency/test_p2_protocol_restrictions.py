@@ -7,7 +7,6 @@ P2：协议白名单与重定向协议限制一致性。
 from __future__ import annotations
 
 import os
-import re
 import uuid
 from pathlib import Path
 
@@ -15,6 +14,7 @@ import pytest
 
 from tests.libcurl_consistency.pytest_support.artifacts import (
     apply_error_namespaces,
+    read_native_diagnostics,
     build_request_semantic,
     write_json,
 )
@@ -25,19 +25,12 @@ from tests.libcurl_consistency.pytest_support.observed import (
     observe_http_observed_list_for_id,
     parse_observe_http_log,
 )
-from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
+from tests.libcurl_consistency.pytest_support.qcurl_runner import (
+    read_qcurl_diagnostics,
+    require_qcurl_qttest,
+    run_qt_test,
+)
 from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
-
-
-_CURLINFO_RE = re.compile(r"curlcode=(\d+)\s+http_code=(\d+)")
-
-
-def _parse_curlcode_http_code(stderr_lines: list[str]) -> tuple[int, int]:
-    for line in stderr_lines:
-        m = _CURLINFO_RE.search(line)
-        if m:
-            return int(m.group(1)), int(m.group(2))
-    return -1, -1
 
 
 def _append_req_id(url: str, req_id: str) -> str:
@@ -80,10 +73,15 @@ def test_p2_protocols_block_http_http_1_1(env, lc_logs, lc_observe_http):
         )
 
         assert not parse_observe_http_log(observe_log), "协议白名单拒绝场景不应产生真实 HTTP 请求（baseline）"
-        curlcode, http_code = _parse_curlcode_http_code(list(baseline["payload"].get("stderr") or []))
-        assert curlcode == 1, f"baseline curlcode 期望为 1（UNSUPPORTED_PROTOCOL），实际为 {curlcode}"
+        native_diagnostics = read_native_diagnostics(baseline)
+        curlcode, http_code = native_diagnostics["curlcode"], native_diagnostics["http_code"]
         assert http_code == 0, f"baseline http_code 期望为 0，实际为 {http_code}"
-        apply_error_namespaces(baseline["payload"], kind="protocol", http_status=0, curlcode=curlcode, http_code=http_code)
+        apply_error_namespaces(
+            baseline["payload"],
+            kind="protocol",
+            http_status=native_diagnostics["http_code"],
+            **native_diagnostics,
+        )
         write_json(baseline["path"], baseline["payload"])
 
         observe_log.write_text("", encoding="utf-8")
@@ -103,7 +101,17 @@ def test_p2_protocols_block_http_http_1_1(env, lc_logs, lc_observe_http):
             },
         )
         assert not parse_observe_http_log(observe_log), "协议白名单拒绝场景不应产生真实 HTTP 请求（qcurl）"
-        apply_error_namespaces(qcurl["payload"], kind="protocol", http_status=0, curlcode=1, http_code=0)
+        qcurl_diagnostics = read_qcurl_diagnostics(qcurl)
+        assert qcurl_diagnostics["network_error"] == 1001, qcurl_diagnostics
+        apply_error_namespaces(
+            qcurl["payload"],
+            kind="protocol",
+            http_status=qcurl_diagnostics["http_code"],
+            curlcode=qcurl_diagnostics["curlcode"],
+            http_code=qcurl_diagnostics["http_code"],
+            network_error=qcurl_diagnostics["network_error"],
+            stage=qcurl_diagnostics["stage"],
+        )
         write_json(qcurl["path"], qcurl["payload"])
 
         assert_artifacts_match(baseline["path"], qcurl["path"])
@@ -170,15 +178,20 @@ def test_p2_redir_protocols_block_http_http_1_1(env, lc_logs, lc_observe_http):
 
         obs_list = observe_http_observed_list_for_id(observe_log, baseline_req_id, expected_count=1)
         obs = obs_list[0]
-        curlcode, http_code = _parse_curlcode_http_code(list(baseline["payload"].get("stderr") or []))
-        assert curlcode == 1, f"baseline curlcode 期望为 1（UNSUPPORTED_PROTOCOL），实际为 {curlcode}"
+        native_diagnostics = read_native_diagnostics(baseline)
+        curlcode, http_code = native_diagnostics["curlcode"], native_diagnostics["http_code"]
         assert http_code == obs.status, f"baseline http_code 与服务端观测不一致：{http_code} != {obs.status}"
 
         baseline["payload"]["request"] = build_request_semantic(obs.method, obs.url, dict(obs.headers), b"")
         baseline["payload"]["response"]["status"] = obs.status
         baseline["payload"]["response"]["http_version"] = proto
         baseline["payload"]["response"]["headers"] = obs.response_headers
-        apply_error_namespaces(baseline["payload"], kind="protocol", http_status=0, curlcode=curlcode, http_code=http_code)
+        apply_error_namespaces(
+            baseline["payload"],
+            kind="protocol",
+            http_status=native_diagnostics["http_code"],
+            **native_diagnostics,
+        )
         write_json(baseline["path"], baseline["payload"])
 
         observe_log.write_text("", encoding="utf-8")
@@ -204,7 +217,17 @@ def test_p2_redir_protocols_block_http_http_1_1(env, lc_logs, lc_observe_http):
         qcurl["payload"]["response"]["status"] = obs.status
         qcurl["payload"]["response"]["http_version"] = proto
         qcurl["payload"]["response"]["headers"] = obs.response_headers
-        apply_error_namespaces(qcurl["payload"], kind="protocol", http_status=0, curlcode=1, http_code=obs.status)
+        qcurl_diagnostics = read_qcurl_diagnostics(qcurl)
+        assert qcurl_diagnostics["network_error"] == 1001, qcurl_diagnostics
+        apply_error_namespaces(
+            qcurl["payload"],
+            kind="protocol",
+            http_status=qcurl_diagnostics["http_code"],
+            curlcode=qcurl_diagnostics["curlcode"],
+            http_code=qcurl_diagnostics["http_code"],
+            network_error=qcurl_diagnostics["network_error"],
+            stage=qcurl_diagnostics["stage"],
+        )
         write_json(qcurl["path"], qcurl["payload"])
 
         assert_artifacts_match(baseline["path"], qcurl["path"])

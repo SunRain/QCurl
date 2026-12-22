@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
+from .compare import compare_artifacts
+
 
 EVIDENCE_TYPES = {"contract", "smoke", "diagnostic"}
 
@@ -262,4 +264,20 @@ def scan_artifacts(
     for path in sorted(artifacts_dir.rglob("*.json")):
         _record_artifact(path, artifacts_dir, context, by_nodeid, artifact_cases, violations)
     _validate_artifact_pairs(by_nodeid, context, violations)
+    for nodeid, case_key in sorted(artifact_cases):
+        if node_evidence_type(nodeid, file_evidence_types=file_evidence_types,
+                              node_contracts=node_contracts) != "contract":
+            continue
+        baseline = artifacts_dir / case_key / "baseline.json"
+        qcurl = artifacts_dir / case_key / "qcurl.json"
+        if baseline.is_file() and qcurl.is_file():
+            fields = _required_artifact_fields(node_contracts.get(nodeid, {}), case_key)
+            try:
+                _, diffs = compare_artifacts(baseline, qcurl, test_nodeid=nodeid,
+                                             required_fields={field: object for field in fields})
+            except (ValueError, TypeError, KeyError) as exc:
+                diffs = [f"invalid comparison input: {exc}"]
+            for diff in diffs:
+                add_violation(violations, "artifact_observation_mismatch", diff,
+                              nodeid=nodeid, case=case_key)
     return by_nodeid, len(artifact_cases), _artifact_counts(artifact_cases, context)

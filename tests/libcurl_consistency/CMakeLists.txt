@@ -27,6 +27,8 @@ if(QCURL_BUILD_LIBCURL_CONSISTENCY)
         tst_LibcurlConsistency.cpp
         lc_network_path_case.cpp
         lc_network_path_case.h
+        lc_tls_trace.cpp
+        lc_tls_trace.h
     )
     qcurl_enable_qt_no_keywords(tst_LibcurlConsistency)
     target_link_libraries(tst_LibcurlConsistency
@@ -80,7 +82,11 @@ if(QCURL_BUILD_LIBCURL_CONSISTENCY)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
 
-    add_executable(qcurl_lc_http_baseline http_baseline_client.cpp)
+    add_executable(qcurl_lc_http_baseline
+        http_baseline_client.cpp
+        lc_native_tls_trace.cpp
+        lc_native_tls_trace.h
+    )
     qcurl_enable_qt_no_keywords(qcurl_lc_http_baseline)
     target_link_libraries(qcurl_lc_http_baseline PRIVATE CURL::libcurl)
     set_target_properties(qcurl_lc_http_baseline PROPERTIES

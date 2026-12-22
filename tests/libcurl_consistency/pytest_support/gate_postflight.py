@@ -6,6 +6,13 @@ import json
 from pathlib import Path
 import re
 
+from .artifacts import error_observation_violations
+from .compare_shared import validate_required_fields
+from .compare_flow_contracts import flow_observation_violations
+from .contract_map import comparison_contract
+from .tls_evidence import tls_observation_violations
+from .retry_501_evidence import retry_501_violations
+
 
 _REQUIRED_REQUEST_FIELDS = ("method", "url", "headers", "body_len", "body_sha256")
 _REQUIRED_RESPONSE_FIELDS = ("status", "http_version", "headers", "body_len", "body_sha256")
@@ -121,6 +128,22 @@ def _artifact_violations(path: Path, repo_root: Path, expected_schema: str) -> l
         payload.get("response"),
         _REQUIRED_RESPONSE_FIELDS,
     )
+    violations.extend(
+        {"file": path_text, "reason": reason}
+        for reason in error_observation_violations(payload)
+    )
+    contract = comparison_contract("", "/".join(path.parent.parts[-2:]))
+    fields = contract.get("required_fields", [])
+    reasons = validate_required_fields(payload, side=runner or "artifact",
+                                       required_fields={field: object for field in fields})
+    reasons.extend(tls_observation_violations(
+        payload, required_stages=contract.get("tls_required_stages", [])))
+    reasons.extend(retry_501_violations(payload, required="server_responses" in fields))
+    reasons.extend(flow_observation_violations(
+        payload, side=runner or "artifact", response=payload.get("response") or {}))
+    if "error_contract" in contract and payload.get("error_contract") != contract["error_contract"]:
+        reasons.append("error_contract contradicts static test node")
+    violations.extend({"file": path_text, "reason": reason} for reason in reasons)
     return violations
 
 

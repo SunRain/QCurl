@@ -7,27 +7,23 @@ P2：SOCKS5 proxy 失败语义一致性。
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 import pytest
 
-from tests.libcurl_consistency.pytest_support.artifacts import apply_error_namespaces, write_json
+from tests.libcurl_consistency.pytest_support.artifacts import (
+    apply_error_namespaces,
+    read_native_diagnostics,
+    write_json,
+)
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
-from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
+from tests.libcurl_consistency.pytest_support.qcurl_runner import (
+    read_qcurl_diagnostics,
+    require_qcurl_qttest,
+    run_qt_test,
+)
 from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
-
-
-_CURLINFO_RE = re.compile(r"curlcode=(\d+)\s+http_code=(\d+)")
-
-
-def _parse_curlcode_http_code(stderr_lines: list[str]) -> tuple[int, int]:
-    for line in stderr_lines:
-        m = _CURLINFO_RE.search(line)
-        if m:
-            return int(m.group(1)), int(m.group(2))
-    return -1, -1
 
 
 def _log_lines_count(path: Path) -> int:
@@ -74,16 +70,13 @@ def test_p2_socks5_proxy_connect_fail(env, lc_logs, lc_socks5_proxy):
             download_count=1,
             allowed_exit_codes={0, 7},
         )
-        curlcode, http_code = _parse_curlcode_http_code(list(baseline["payload"].get("stderr") or []))
-        if curlcode < 0:
-            raise AssertionError("baseline stderr 未包含 curlcode/http_code")
-        assert curlcode == 97, f"unexpected curlcode: {curlcode}"
+        native_diagnostics = read_native_diagnostics(baseline)
+        curlcode, http_code = native_diagnostics["curlcode"], native_diagnostics["http_code"]
         apply_error_namespaces(
             baseline["payload"],
             kind="proxy",
-            http_status=0,
-            curlcode=curlcode,
-            http_code=http_code,
+            http_status=native_diagnostics["http_code"],
+            **native_diagnostics,
         )
         write_json(baseline["path"], baseline["payload"])
         assert _log_lines_count(proxy_log) >= 1, "baseline 未触发 SOCKS5 stub 连接（proxy log 为空）"
@@ -105,12 +98,16 @@ def test_p2_socks5_proxy_connect_fail(env, lc_logs, lc_socks5_proxy):
                 "QCURL_LC_SOCKS5_PORT": str(proxy_port),
             },
         )
+        qcurl_diagnostics = read_qcurl_diagnostics(qcurl)
+        assert qcurl_diagnostics["network_error"] == 1097, qcurl_diagnostics
         apply_error_namespaces(
             qcurl["payload"],
             kind="proxy",
-            http_status=0,
-            curlcode=97,
-            http_code=0,
+            http_status=qcurl_diagnostics["http_code"],
+            curlcode=qcurl_diagnostics["curlcode"],
+            http_code=qcurl_diagnostics["http_code"],
+            network_error=qcurl_diagnostics["network_error"],
+            stage=qcurl_diagnostics["stage"],
         )
         write_json(qcurl["path"], qcurl["payload"])
         assert _log_lines_count(proxy_log) >= 1, "QCurl 未触发 SOCKS5 stub 连接（proxy log 为空）"

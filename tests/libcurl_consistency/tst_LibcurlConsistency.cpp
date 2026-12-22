@@ -50,7 +50,9 @@
 #include "QCNetworkSslConfig.h"
 #include "QCNetworkTimeoutConfig.h"
 #include "QCWebSocket.h"
+#include "lc_client_trace.h"
 #include "lc_network_path_case.h"
+#include "lc_tls_trace.h"
 #include "private/QCBlockingCurlAdapter_p.h"
 #include "private/QCRequestPipeline_p.h"
 #include "qcnetwork_managed_reply_wait_helper.h"
@@ -67,6 +69,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QPointer>
 #include <QScopedPointer>
 #include <QSignalSpy>
@@ -94,6 +97,9 @@ QCNetworkHttpVersion toHttpVersion(const QString &proto)
         return QCNetworkHttpVersion::Http2;
     }
     if (proto == QStringLiteral("h3")) {
+        return QCNetworkHttpVersion::Http3;
+    }
+    if (proto == QStringLiteral("h3-only")) {
         return QCNetworkHttpVersion::Http3Only;
     }
     return QCNetworkHttpVersion::HttpAny;
@@ -193,11 +199,15 @@ QUrl withRequestId(const QUrl &url, const QString &requestId)
     return out;
 }
 
+void writeQtDiagnostics(const QCNetworkReply &reply);
+void writeQtDiagnostics(const QCBlockingNetworkResult &result);
+
 void deleteReplyLater(QCNetworkReply *reply)
 {
     if (!reply) {
         return;
     }
+    writeQtDiagnostics(*reply);
     reply->deleteLater();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
@@ -289,6 +299,25 @@ struct ProgressSummary
     }
 };
 
+QJsonObject unfoldedHeaders(const QList<RawHeaderPair> &headers)
+{
+    // lib1940 按字段查询，只有同名值的出现顺序可比。跨字段行序由原始行用例验证。
+    QMap<QString, QStringList> grouped;
+    for (const auto &[name, value] : headers) {
+        grouped[QString::fromUtf8(name)].append(QString::fromUtf8(value));
+    }
+
+    QJsonObject result;
+    for (const auto &[name, values] : grouped.asKeyValueRange()) {
+        if (values.size() == 1) {
+            result.insert(name, values.first());
+        } else {
+            result.insert(name, QJsonArray::fromStringList(values));
+        }
+    }
+    return result;
+}
+
 bool writeJsonObjectToFile(const QString &filePath, const QJsonObject &obj)
 {
     QFile f(filePath);
@@ -299,6 +328,84 @@ bool writeJsonObjectToFile(const QString &filePath, const QJsonObject &obj)
     const qint64 written  = f.write(data);
     f.close();
     return written == data.size();
+}
+
+QJsonValue optionalJsonNumber(std::optional<int> value)
+{
+    return value ? QJsonValue(*value) : QJsonValue(QJsonValue::Null);
+}
+
+void recordHttpDiagnostics(std::optional<int> curlcode,
+                           int httpCode,
+                           NetworkError error,
+                           std::optional<std::chrono::milliseconds> finalRetryAfter,
+                           std::optional<std::chrono::seconds> nativeRetryAfter)
+{
+    QJsonObject diagnostic;
+    diagnostic.insert(QStringLiteral("curlcode"), optionalJsonNumber(curlcode));
+    diagnostic.insert(QStringLiteral("http_code"), httpCode);
+    diagnostic.insert(QStringLiteral("network_error"), static_cast<int>(error));
+    // 公开结果未提供可靠的失败阶段，不用错误标签猜测配置、连接或握手阶段。
+    diagnostic.insert(QStringLiteral("stage"), QJsonValue(QJsonValue::Null));
+
+    diagnostic.insert(QStringLiteral("final_response_retry_after_ms"),
+                      finalRetryAfter ? QJsonValue(qint64(finalRetryAfter->count()))
+                                      : QJsonValue(QJsonValue::Null));
+    diagnostic.insert(QStringLiteral("libcurl_retry_after_seconds"),
+                      nativeRetryAfter ? QJsonValue(qint64(nativeRetryAfter->count()))
+                                       : QJsonValue(QJsonValue::Null));
+
+    static QJsonArray transfers;
+    transfers.append(diagnostic);
+    QJsonObject output = diagnostic;
+    output.insert(QStringLiteral("transfers"), transfers);
+    if (!writeJsonObjectToFile(QStringLiteral("diagnostics.json"), output)) {
+        QTest::qFail("无法写出实际 HTTP 诊断 diagnostics.json", __FILE__, __LINE__);
+    }
+}
+
+void writeQtDiagnostics(const QCNetworkReply &reply)
+{
+    recordHttpDiagnostics(reply.diagnosticCurlCode(),
+                          reply.httpStatusCode(),
+                          reply.error(),
+                          reply.finalResponseRetryAfter(),
+                          reply.libcurlRetryAfterSeconds());
+}
+
+void writeQtDiagnostics(const QCBlockingNetworkResult &result)
+{
+    recordHttpDiagnostics(result.diagnosticCurlCode(),
+                          result.statusCode(),
+                          result.error(),
+                          std::nullopt,
+                          std::nullopt);
+}
+
+bool writeHttpVersionObservation(const QCNetworkRequest &request, const QCNetworkReply &reply)
+{
+    QJsonObject observation;
+    switch (request.httpVersion()) {
+        case QCNetworkHttpVersion::Http3:
+            observation.insert(QStringLiteral("requested"), QStringLiteral("h3"));
+            break;
+        case QCNetworkHttpVersion::Http3Only:
+            observation.insert(QStringLiteral("requested"), QStringLiteral("h3-only"));
+            break;
+        default:
+            return false;
+    }
+    const QByteArray statusLine = reply.rawHeaderData().split('\n').value(0);
+    QJsonValue observed(QJsonValue::Null);
+    if (statusLine.startsWith("HTTP/1.1 ")) {
+        observed = QStringLiteral("http/1.1");
+    } else if (statusLine.startsWith("HTTP/2 ")) {
+        observed = QStringLiteral("h2");
+    } else if (statusLine.startsWith("HTTP/3 ")) {
+        observed = QStringLiteral("h3");
+    }
+    observation.insert(QStringLiteral("observed"), observed);
+    return writeJsonObjectToFile(QStringLiteral("http_version_policy.json"), observation);
 }
 
 QCBlockingNetworkClient makeBlockingClient()
@@ -432,6 +539,7 @@ NetworkError httpGetToFile(QCNetworkAccessManager &manager,
                                                     {},
                                                     abortAfterBytes);
     out.close();
+    writeQtDiagnostics(result);
     if (outBytesWritten) {
         *outBytesWritten = out.size();
     }
@@ -460,6 +568,7 @@ NetworkError httpRangeToFile(QCNetworkAccessManager &manager,
     const QCBlockingNetworkClient client = makeBlockingClient();
     const QCBlockingNetworkResult result = client.downloadToDevice(req, &out);
     out.close();
+    writeQtDiagnostics(result);
     return result.error();
 }
 
@@ -487,6 +596,7 @@ NetworkError httpMethodToFile(QCNetworkAccessManager &manager,
                                                     Internal::makeBlockingBytesBody(body),
                                                     &out);
     out.close();
+    writeQtDiagnostics(result);
     return result.error();
 }
 
@@ -497,8 +607,88 @@ class TestLibcurlConsistency : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void tlsTraceSanitizer_data();
+    void tlsTraceSanitizer();
     void testCase();
 };
+
+void TestLibcurlConsistency::tlsTraceSanitizer_data()
+{
+    QTest::addColumn<int>("type");
+    QTest::addColumn<QByteArray>("raw");
+    QTest::addColumn<QByteArray>("expected");
+    QTest::newRow("key-path") << static_cast<int>(
+        CURLINFO_TEXT) << QByteArray("unable to set private key file: '/private/key.pem' type PEM\n")
+                              << QByteArray("unable to set private key file:");
+    QTest::newRow("cipher-input") << static_cast<int>(CURLINFO_TEXT)
+                                  << QByteArray("failed setting cipher list: private-input\n")
+                                  << QByteArray("failed setting cipher list:");
+    QTest::newRow("certificate-details")
+        << static_cast<int>(CURLINFO_TEXT)
+        << QByteArray("SSL certificate problem: private subject /private/cert.pem\n")
+        << QByteArray("SSL certificate problem:");
+    QTest::newRow("verify-continue")
+        << static_cast<int>(CURLINFO_TEXT)
+        << QByteArray(" SSL certificate verification failed, continuing anyway!\n")
+        << QByteArray("SSL certificate verification failed, continuing anyway!");
+    QTest::newRow("verify-rejected")
+        << static_cast<int>(CURLINFO_TEXT) << QByteArray("SSL certificate verification failed\n")
+        << QByteArray("SSL certificate verification failed");
+    QTest::newRow("verify-openssl-details")
+        << static_cast<int>(CURLINFO_TEXT)
+        << QByteArray("SSL certificate OpenSSL verify result: private certificate detail (20)\n")
+        << QByteArray("SSL certificate OpenSSL verify result:");
+    QTest::newRow("negotiated-tls")
+        << static_cast<int>(CURLINFO_TEXT)
+        << QByteArray(" SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519 / RSA\n")
+        << QByteArray("SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384");
+    QTest::newRow("handshake") << static_cast<int>(CURLINFO_TEXT)
+                               << QByteArray("TLSv1.3 (OUT), TLS handshake, Client hello (1):\n")
+                               << QByteArray("TLSv1.3 (OUT), TLS handshake,");
+    QTest::newRow("target-and-headers")
+        << static_cast<int>(CURLINFO_HEADER_OUT)
+        << QByteArray("CONNECT private.invalid:443 HTTP/1.1\r\nX-Private: private\r\n\r\n")
+        << QByteArray("CONNECT <target> HTTP/1.1");
+    QTest::newRow("status-reason")
+        << static_cast<int>(CURLINFO_HEADER_IN) << QByteArray("HTTP/1.1 407 private reason\r\n")
+        << QByteArray("HTTP/1.1 407");
+    const std::pair<const char *, const char *> rejected[]{
+        {"url-marker", "URL https://invalid/TLSv1.3/failed setting cipher list: value\n"},
+        {"user-marker", "X-User: SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384\n"},
+        {"truncated", "failed setting cipher list: private...\n"},
+        {"trying-truncated", "Trying private.invalid...\n"},
+        {"partial", "failed setting cipher list: private"},
+        {"multiline", "failed setting cipher list: private\nsecond line\n"},
+        {"version-only", "TLSv1.3\n"},
+        {"verify-continue-user-suffix",
+         "SSL certificate verification failed, continuing anyway! /private/user-value\n"},
+    };
+    for (const auto &[name, raw] : rejected) {
+        QTest::newRow(name) << static_cast<int>(CURLINFO_TEXT) << QByteArray(raw) << QByteArray();
+    }
+    for (const auto type :
+         {CURLINFO_DATA_IN, CURLINFO_DATA_OUT, CURLINFO_SSL_DATA_IN, CURLINFO_SSL_DATA_OUT}) {
+        QTest::newRow(qPrintable(QStringLiteral("body-%1").arg(type)))
+            << static_cast<int>(type)
+            << QByteArray("failed setting cipher list: body must not be inspected\n")
+            << QByteArray();
+    }
+}
+
+void TestLibcurlConsistency::tlsTraceSanitizer()
+{
+    QFETCH(int, type);
+    QFETCH(QByteArray, raw);
+    QFETCH(QByteArray, expected);
+    const auto line = qcurl::lc::sanitizedClientTrace(static_cast<curl_infotype>(type),
+                                                      std::string_view(raw.constData(), raw.size()));
+    if (expected.isEmpty()) {
+        QVERIFY(!line.has_value());
+    } else {
+        QVERIFY(line.has_value());
+        QCOMPARE(QByteArray::fromStdString(line->text), expected);
+    }
+}
 
 void TestLibcurlConsistency::testCase()
 {
@@ -553,6 +743,7 @@ void TestLibcurlConsistency::testCase()
     const QString altSvcPath         = qEnvironmentVariable("QCURL_LC_ALTSVC_PATH");
     const QString targetUrl          = qEnvironmentVariable("QCURL_LC_TARGET_URL");
     const QString resumePath         = qEnvironmentVariable("QCURL_LC_RESUME_PATH");
+    const QString rangeHeader        = qEnvironmentVariable("QCURL_LC_RANGE_HEADER");
     const QString authUser           = qEnvironmentVariable("QCURL_LC_AUTH_USER");
     const QString authPass           = qEnvironmentVariable("QCURL_LC_AUTH_PASS");
     const QString referer            = qEnvironmentVariable("QCURL_LC_REFERER");
@@ -567,6 +758,7 @@ void TestLibcurlConsistency::testCase()
     }
 
     QCNetworkAccessManager manager;
+    ClientTlsTrace clientTlsTrace(manager);
     const QCNetworkHttpVersion httpVersion = toHttpVersion(proto);
 
     const QString shareHandleEnv = qEnvironmentVariable("QCURL_LC_SHARE_HANDLE");
@@ -604,8 +796,23 @@ void TestLibcurlConsistency::testCase()
         manager.setHstsAltSvcCacheConfig(cacheCfg);
     }
 
+    if (caseId == QStringLiteral("p2_tls_tunnel")) {
+        runTlsTunnelCase(manager);
+        for (QObject *child : manager.children()) {
+            if (const auto *reply = qobject_cast<QCNetworkReply *>(child)) {
+                writeQtDiagnostics(*reply);
+            }
+        }
+        return;
+    }
+
     if (caseId == QStringLiteral("p1_network_path")) {
         runNetworkPathCase(manager);
+        for (QObject *child : manager.children()) {
+            if (const auto *reply = qobject_cast<QCNetworkReply *>(child)) {
+                writeQtDiagnostics(*reply);
+            }
+        }
         return;
     }
 
@@ -620,6 +827,7 @@ void TestLibcurlConsistency::testCase()
         req.setAllowedProtocols(QCurl::QCNetworkProtocol::Https);
         req.setUnsupportedSecurityOptionPolicy(QCUnsupportedSecurityOptionPolicy::Fail);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), fromCurlCode(CURLE_UNSUPPORTED_PROTOCOL));
@@ -636,13 +844,25 @@ void TestLibcurlConsistency::testCase()
         || caseId == QStringLiteral("ext_http3_only_failure_http_1_1")) {
         QVERIFY(!targetUrl.isEmpty());
 
+        QVERIFY(proto == QStringLiteral("h3") || proto == QStringLiteral("h3-only"));
         QCNetworkRequest req{QUrl(targetUrl)};
-        req.setHttpVersion(caseId == QStringLiteral("ext_http3_only_failure_http_1_1")
-                               ? QCNetworkHttpVersion::Http3Only
-                               : QCNetworkHttpVersion::Http3);
+        req.setHttpVersion(httpVersion);
+        if (req.url().scheme() == QStringLiteral("https")) {
+            QVERIFY(!caCertPath.isEmpty());
+            QCNetworkSslConfig ssl = QCNetworkSslConfig::defaultConfig();
+            ssl.setCaCertPath(caCertPath);
+            req.setSslConfig(ssl);
+        }
+        QCNetworkTimeoutConfig timeout;
+        timeout.setConnectTimeout(std::chrono::milliseconds(1000));
+        timeout.setTotalTimeout(std::chrono::milliseconds(4000));
+        req.setTimeoutConfig(timeout);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
+        writeQtDiagnostics(*reply);
+        QVERIFY(writeHttpVersionObservation(req, *reply));
         if (caseId == QStringLiteral("ext_http3_only_failure_http_1_1")) {
             QVERIFY(reply->error() != NetworkError::NoError);
         } else {
@@ -654,25 +874,45 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
-        deleteReplyLater(reply);
+        reply->deleteLater();
         return;
     }
 
     if (caseId == QStringLiteral("ext_http3_success")) {
         QVERIFY(httpsPort > 0);
         QVERIFY(!docname.isEmpty());
+        QVERIFY(!caCertPath.isEmpty());
+        QCOMPARE(httpVersion, QCNetworkHttpVersion::Http3);
 
         const QUrl url = withRequestId(
             QUrl(QStringLiteral("https://localhost:%1/%2").arg(httpsPort).arg(docname)), requestId);
-        qint64 bytesWritten    = 0;
-        const NetworkError err = httpGetToFile(manager,
-                                               url,
-                                               QCNetworkHttpVersion::Http3Only,
-                                               QStringLiteral("download_0.data"),
-                                               0,
-                                               &bytesWritten);
-        QCOMPARE(err, NetworkError::NoError);
-        QVERIFY(bytesWritten > 0);
+        QCNetworkRequest req(url);
+        req.setHttpVersion(httpVersion);
+        // 此正例与原生端使用相同 CA 和完整校验，不改变通用下载场景的 TLS 配置。
+        QCNetworkSslConfig ssl = QCNetworkSslConfig::defaultConfig();
+        ssl.setCaCertPath(caCertPath);
+        ssl.setVerifyPeer(true);
+        ssl.setVerifyHost(true);
+        req.setSslConfig(ssl);
+        QCOMPARE(req.sslConfig().caCertPath(), caCertPath);
+        QVERIFY(req.sslConfig().verifyPeer() && req.sslConfig().verifyHost());
+
+        recordClientTlsRoute(req);
+        auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
+        QVERIFY(reply);
+        writeQtDiagnostics(*reply);
+        QVERIFY(writeHttpVersionObservation(req, *reply));
+        QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(0));
+        QCOMPARE(reply->error(), NetworkError::NoError);
+        QCOMPARE(reply->httpStatusCode(), 200);
+
+        const auto body = reply->readAll();
+        QVERIFY(body.has_value());
+        QVERIFY(!body->isEmpty());
+        QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
+                               *body,
+                               QIODevice::WriteOnly | QIODevice::Truncate));
+        reply->deleteLater();
         return;
     }
 
@@ -689,6 +929,7 @@ void TestLibcurlConsistency::testCase()
         req.setAllowedRedirectProtocols(QCurl::QCNetworkProtocol::Https);
         req.setUnsupportedSecurityOptionPolicy(QCUnsupportedSecurityOptionPolicy::Fail);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), fromCurlCode(CURLE_UNSUPPORTED_PROTOCOL));
@@ -714,6 +955,7 @@ void TestLibcurlConsistency::testCase()
         req.setSslConfig(ssl);
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -737,6 +979,7 @@ void TestLibcurlConsistency::testCase()
         req.setSslConfig(ssl);
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::SslHandshakeFailed);
@@ -759,6 +1002,7 @@ void TestLibcurlConsistency::testCase()
         req.setSslConfig(ssl);
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -786,6 +1030,7 @@ void TestLibcurlConsistency::testCase()
         req.setSslConfig(ssl);
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QVERIFY(reply->error() != NetworkError::NoError);
@@ -816,6 +1061,7 @@ void TestLibcurlConsistency::testCase()
         req.setSslConfig(ssl);
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         const bool expectSuccess = caseId == QStringLiteral("p2_tls_policy_success")
@@ -844,6 +1090,7 @@ void TestLibcurlConsistency::testCase()
         req.setIpResolve(resolve.value());
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -886,6 +1133,7 @@ void TestLibcurlConsistency::testCase()
         req.setProxyConfig(proxy);
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         if (caseId == QStringLiteral("p2_proxy_tls_success")) {
@@ -907,6 +1155,7 @@ void TestLibcurlConsistency::testCase()
 
         QCNetworkRequest req{QUrl(targetUrl)};
         req.setHttpVersion(httpVersion);
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::ConnectionRefused);
@@ -924,6 +1173,7 @@ void TestLibcurlConsistency::testCase()
 
         QCNetworkRequest req{QUrl(targetUrl)};
         req.setHttpVersion(httpVersion);
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::InvalidRequest);
@@ -949,6 +1199,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setProxyConfig(proxy);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), fromCurlCode(CURLE_PROXY));
@@ -977,6 +1228,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setProxyConfig(proxy);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1000,6 +1252,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setFollowLocation(follow);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1023,6 +1276,7 @@ void TestLibcurlConsistency::testCase()
         req.setFollowLocation(true);
         req.setAutoRefererEnabled(true);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1046,6 +1300,7 @@ void TestLibcurlConsistency::testCase()
         req.setFollowLocation(true);
         QCOMPARE(req.setMaxRedirects(1), QCNetworkConfigUpdateResult::Applied);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::TooManyRedirects);
@@ -1068,6 +1323,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setAcceptedEncodings(QStringList{QStringLiteral("gzip")});
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1091,6 +1347,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setReferer(referer);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1128,6 +1385,7 @@ void TestLibcurlConsistency::testCase()
         auth.setAllowUnrestrictedAuth(false);
         req.setHttpAuth(auth);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1178,6 +1436,7 @@ void TestLibcurlConsistency::testCase()
         }
         req.setHttpAuth(auth);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         if (expectHttp401) {
@@ -1229,6 +1488,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1267,6 +1527,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1306,6 +1567,7 @@ void TestLibcurlConsistency::testCase()
             QVERIFY(device.open(QIODevice::ReadOnly));
             const QCBlockingNetworkResult result
                 = makeBlockingClient().post(req, &device, static_cast<qint64>(body.size()));
+            writeQtDiagnostics(result);
             QCOMPARE(result.error(), NetworkError::ReplayNotSupported);
             QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                    QByteArray(),
@@ -1333,6 +1595,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1405,6 +1668,7 @@ void TestLibcurlConsistency::testCase()
             result = makeBlockingClient().post(req, device.data(), static_cast<qint64>(uploadSize));
         }
 
+        writeQtDiagnostics(result);
         if (seekable) {
             QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
         } else {
@@ -1450,6 +1714,7 @@ void TestLibcurlConsistency::testCase()
             QCBlockingNetworkClient::ApplicationThreadPolicy::AllowForCliOrTests);
         QCBlockingNetworkClient client(options);
         const QCBlockingNetworkResult result = client.post(req, &device, qint64(uploadSize));
+        writeQtDiagnostics(result);
         QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
         QCOMPARE(result.body(), body);
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
@@ -1472,6 +1737,7 @@ void TestLibcurlConsistency::testCase()
                           requestId));
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1494,6 +1760,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setCachePolicy(QCNetworkCachePolicy::OnlyNetwork);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1527,6 +1794,7 @@ void TestLibcurlConsistency::testCase()
         req.appendRawHeader(QByteArrayLiteral("x-qcurl-override"), QByteArrayLiteral("second"));
         req.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("Basic"));
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1551,6 +1819,7 @@ void TestLibcurlConsistency::testCase()
         QCNetworkRequest req(url);
         req.setHttpVersion(httpVersion);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -1561,119 +1830,12 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
-        const QByteArray headerData = reply->rawHeaderData();
-        QVERIFY(writeAllToFile(QStringLiteral("response_headers_0.data"),
-                               headerData,
-                               QIODevice::WriteOnly | QIODevice::Truncate));
-
-        // 解析 raw headers（unfold + trim；保留重复头），并落盘为 JSON（供 pytest 对比）
-        auto parseUnfolded = [](const QByteArray &raw) -> QVector<QPair<QByteArray, QByteArray>> {
-            QVector<QPair<QByteArray, QByteArray>> out;
-
-            auto flush = [&](const QByteArray &name, const QList<QByteArray> &segments) {
-                if (name.isEmpty()) {
-                    return;
-                }
-                QByteArray value;
-                for (const QByteArray &seg : segments) {
-                    const QByteArray part = seg.trimmed();
-                    if (part.isEmpty()) {
-                        continue;
-                    }
-                    if (!value.isEmpty()) {
-                        value.append(' ');
-                    }
-                    value.append(part);
-                }
-                out.append(qMakePair(name, value));
-            };
-
-            QByteArray currentName;
-            QList<QByteArray> currentSegments;
-
-            const QList<QByteArray> lines = raw.split('\n');
-            for (QByteArray line : lines) {
-                if (line.endsWith('\r')) {
-                    line.chop(1);
-                }
-                if (line.isEmpty()) {
-                    flush(currentName, currentSegments);
-                    currentName.clear();
-                    currentSegments.clear();
-                    continue;
-                }
-                if (line.startsWith("HTTP/")) {
-                    flush(currentName, currentSegments);
-                    currentName.clear();
-                    currentSegments.clear();
-                    continue;
-                }
-
-                const bool isContinuation = !currentName.isEmpty()
-                                            && (line.startsWith(' ') || line.startsWith('\t'));
-                if (isContinuation) {
-                    currentSegments.append(line);
-                    continue;
-                }
-
-                const int colonPos = line.indexOf(':');
-                if (colonPos <= 0) {
-                    continue;
-                }
-                flush(currentName, currentSegments);
-                currentName = line.left(colonPos).trimmed();
-                currentSegments.clear();
-                currentSegments.append(line.mid(colonPos + 1));
-            }
-            flush(currentName, currentSegments);
-            return out;
-        };
-
-        const QVector<QPair<QByteArray, QByteArray>> unfoldedPairs = parseUnfolded(headerData);
-
-        QJsonObject unfoldedJson;
-        QMap<QString, QStringList> multi;
-        QMap<QString, QString> single;
-
-        for (const auto &p : unfoldedPairs) {
-            const QString name  = QString::fromUtf8(p.first);
-            const QString value = QString::fromUtf8(p.second);
-            if (multi.contains(name)) {
-                multi[name].append(value);
-            } else if (single.contains(name)) {
-                // 第 2 次出现：转为 multi
-                const QString firstValue = single.take(name);
-                multi[name]              = QStringList{firstValue, value};
-            } else {
-                single.insert(name, value);
-            }
-        }
-
-        for (auto it = single.cbegin(); it != single.cend(); ++it) {
-            unfoldedJson.insert(it.key(), it.value());
-        }
-        for (auto it = multi.cbegin(); it != multi.cend(); ++it) {
-            QJsonArray arr;
-            for (const QString &v : it.value()) {
-                arr.append(v);
-            }
-            unfoldedJson.insert(it.key(), arr);
-        }
-
-        // 关键字段 sanity check：确保 QCNetworkReply 的 header 解析已正确 unfold
-        const QList<RawHeaderPair> parsed = reply->rawHeaders();
-        auto headerValue                  = [&parsed](const QByteArray &key) -> QByteArray {
-            for (const auto &kv : parsed) {
-                if (kv.first == key) {
-                    return kv.second;
-                }
-            }
-            return QByteArray();
-        };
-        QCOMPARE(headerValue("Server"), QByteArray("test with trailing space"));
-        QCOMPARE(headerValue("Fold"), QByteArray("is folding a line"));
-        QCOMPARE(headerValue("Test"), QByteArray("word"));
-
+        const QJsonObject unfoldedJson = unfoldedHeaders(reply->rawHeaders());
+        QCOMPARE(unfoldedJson.value(QStringLiteral("Server")).toString(),
+                 QStringLiteral("test with trailing space"));
+        QCOMPARE(unfoldedJson.value(QStringLiteral("Fold")).toString(),
+                 QStringLiteral("is folding a line"));
+        QCOMPARE(unfoldedJson.value(QStringLiteral("Test")).toString(), QStringLiteral("word"));
         QVERIFY(writeJsonObjectToFile(QStringLiteral("headers_unfolded_1940.json"), unfoldedJson));
         deleteReplyLater(reply);
         return;
@@ -1730,6 +1892,7 @@ void TestLibcurlConsistency::testCase()
         root.insert(QStringLiteral("upload"), ul.toJson());
         QVERIFY(writeJsonObjectToFile(QStringLiteral("progress_summary.json"), root));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1788,6 +1951,7 @@ void TestLibcurlConsistency::testCase()
         root.insert(QStringLiteral("upload"), ul.toJson());
         QVERIFY(writeJsonObjectToFile(QStringLiteral("progress_summary.json"), root));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1823,6 +1987,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1860,6 +2025,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1895,6 +2061,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1939,6 +2106,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -1981,6 +2149,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2030,6 +2199,7 @@ void TestLibcurlConsistency::testCase()
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2047,6 +2217,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setTimeoutConfig(timeout);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::ConnectionTimeout);
@@ -2074,6 +2245,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setTimeoutConfig(timeout);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::ConnectionTimeout);
@@ -2165,6 +2337,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                received,
                                QIODevice::WriteOnly | QIODevice::Truncate));
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2239,6 +2412,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                received,
                                QIODevice::WriteOnly | QIODevice::Truncate));
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2361,6 +2535,7 @@ void TestLibcurlConsistency::testCase()
         pr.insert(QStringLiteral("event_seq"), eventSeq);
         QVERIFY(writeJsonObjectToFile(QStringLiteral("pause_resume.json"), pr));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2547,6 +2722,7 @@ void TestLibcurlConsistency::testCase()
         root.insert(QStringLiteral("events"), events);
         QVERIFY(writeJsonObjectToFile(QStringLiteral("pause_resume_events.json"), root));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2658,6 +2834,7 @@ void TestLibcurlConsistency::testCase()
         root.insert(QStringLiteral("result"), result);
         QVERIFY(writeJsonObjectToFile(QStringLiteral("backpressure_events.json"), root));
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2805,6 +2982,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(pauseSeen);
         QVERIFY(resumeSeen);
 
+        writeQtDiagnostics(*reply);
         reply->deleteLater();
         return;
     }
@@ -2820,6 +2998,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setFollowLocation(true);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -2843,6 +3022,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setFollowLocation(true);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -2866,6 +3046,7 @@ void TestLibcurlConsistency::testCase()
 
         QCNetworkRequest req(url);
         req.setHttpVersion(httpVersion);
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QCOMPARE(reply->error(), NetworkError::NoError);
@@ -2901,6 +3082,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(loginReply);
         QVERIFY(waitForFinished(loginReply, 5000));
         QCOMPARE(loginReply->error(), NetworkError::NoError);
+        writeQtDiagnostics(*loginReply);
         loginReply->deleteLater();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
@@ -2918,6 +3100,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                body,
                                QIODevice::WriteOnly | QIODevice::Truncate));
+        writeQtDiagnostics(*homeReply);
         homeReply->deleteLater();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         return;
@@ -2948,6 +3131,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(loginReply);
         QVERIFY(waitForFinished(loginReply, 5000));
         QCOMPARE(loginReply->error(), NetworkError::NoError);
+        writeQtDiagnostics(*loginReply);
         loginReply->deleteLater();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
@@ -2966,6 +3150,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
+        writeQtDiagnostics(*homeReply);
         homeReply->deleteLater();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         return;
@@ -2996,6 +3181,7 @@ void TestLibcurlConsistency::testCase()
         QVERIFY(loginReply);
         QVERIFY(waitForFinished(loginReply, 5000));
         QCOMPARE(loginReply->error(), NetworkError::NoError);
+        writeQtDiagnostics(*loginReply);
         loginReply->deleteLater();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
@@ -3038,6 +3224,7 @@ void TestLibcurlConsistency::testCase()
             QVERIFY(r);
             QVERIFY(r->isFinished());
             QCOMPARE(r->error(), NetworkError::NoError);
+            writeQtDiagnostics(*r);
             r->deleteLater();
         }
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -3055,11 +3242,16 @@ void TestLibcurlConsistency::testCase()
 
         QCNetworkRequest req(url);
         req.setHttpVersion(httpVersion);
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
-        QVERIFY(reply->error() != NetworkError::NoError);
+        QCOMPARE(reply->httpStatusCode(), observeStatusCode);
+        QCOMPARE(reply->error(), fromHttpCode(observeStatusCode));
         const auto dataOpt = reply->readAll();
         QVERIFY(dataOpt.has_value());
+        if (observeStatusCode == 501) {
+            QCOMPARE(*dataOpt, QByteArray::fromHex("0061feff6235303100"));
+        }
         QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
                                *dataOpt,
                                QIODevice::WriteOnly | QIODevice::Truncate));
@@ -3084,6 +3276,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setRetryPolicy(policy);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QVERIFY(reply->error() != NetworkError::NoError);
@@ -3112,6 +3305,7 @@ void TestLibcurlConsistency::testCase()
         proxy.setPassword(QString());
         req.setProxyConfig(proxy);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         QVERIFY(reply->error() != NetworkError::NoError);
@@ -3151,6 +3345,7 @@ void TestLibcurlConsistency::testCase()
 
         const QCBlockingNetworkResult result = makeBlockingClient().downloadToDevice(req, &out);
         out.close();
+        writeQtDiagnostics(result);
 
         QCOMPARE(result.error(), NetworkError::NoError);
 
@@ -3213,6 +3408,7 @@ void TestLibcurlConsistency::testCase()
 
     if (caseId == QStringLiteral("download_serial_resume")
         || caseId == QStringLiteral("download_parallel_resume")) {
+        // 用例名沿用基线场景，QCurl 串行下载，只对照每个文件的最终字节。
         QVERIFY(!docname.isEmpty());
         for (int i = 0; i < count; ++i) {
             const QUrl url         = withRequestId(QUrl(QStringLiteral("https://localhost:%1/%2")
@@ -3248,6 +3444,7 @@ void TestLibcurlConsistency::testCase()
         req.setHttpVersion(httpVersion);
         req.setFollowLocation(false);
 
+        recordClientTlsRoute(req);
         auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
         QVERIFY(reply);
         const QStringList warnings = reply->capabilityWarnings();
@@ -3314,6 +3511,42 @@ void TestLibcurlConsistency::testCase()
             QCOMPARE(reply->error(), NetworkError::NoError);
         }
 
+        QJsonObject jobResult;
+        jobResult.insert(QStringLiteral("job_error"), static_cast<int>(job.error()));
+        jobResult.insert(QStringLiteral("reply_error"), static_cast<int>(reply->error()));
+        jobResult.insert(QStringLiteral("http_status"), reply->httpStatusCode());
+        jobResult.insert(QStringLiteral("diagnostic_curl_code"),
+                         optionalJsonNumber(reply->diagnosticCurlCode()));
+        jobResult.insert(QStringLiteral("response_bytes_received"), reply->bytesReceived());
+        QVERIFY(writeJsonObjectToFile(QStringLiteral("range_job.json"), jobResult));
+
+        deleteReplyLater(reply);
+        return;
+    }
+
+    if (caseId == QStringLiteral("p2_range_response")) {
+        QVERIFY(!targetUrl.isEmpty());
+        QVERIFY(!rangeHeader.isEmpty());
+
+        QCNetworkRequest req{QUrl(targetUrl)};
+        req.setHttpVersion(httpVersion);
+        req.setRawHeader(QByteArrayLiteral("Range"), rangeHeader.toUtf8());
+
+        QCNetworkReply *reply = manager.get(req);
+        QVERIFY(reply);
+        QVERIFY2(waitForReplyFinished(reply, 20000), "等待 Range 响应超时");
+        const auto body = reply->readAll();
+        QVERIFY(body.has_value());
+        QVERIFY(writeAllToFile(QStringLiteral("download_0.data"),
+                               *body,
+                               QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(writeAllToFile(QStringLiteral("response_headers_0.data"),
+                               reply->rawHeaderData(),
+                               QIODevice::WriteOnly | QIODevice::Truncate));
+        QJsonObject response;
+        response.insert(QStringLiteral("http_status"), reply->httpStatusCode());
+        response.insert(QStringLiteral("response_bytes_received"), reply->bytesReceived());
+        QVERIFY(writeJsonObjectToFile(QStringLiteral("range_response.json"), response));
         deleteReplyLater(reply);
         return;
     }
@@ -3376,6 +3609,7 @@ void TestLibcurlConsistency::testCase()
                 QVERIFY(data.has_value());
                 QVERIFY(writeAllToFile(outFile, *data, QIODevice::WriteOnly | QIODevice::Truncate));
                 errors[i] = reply->error();
+                writeQtDiagnostics(*reply);
                 reply->deleteLater();
 
                 --remaining;
@@ -3442,6 +3676,7 @@ void TestLibcurlConsistency::testCase()
                 QVERIFY(data.has_value());
                 QVERIFY(writeAllToFile(outFile, *data, QIODevice::WriteOnly | QIODevice::Truncate));
                 errors[i] = reply->error();
+                writeQtDiagnostics(*reply);
                 reply->deleteLater();
 
                 --remaining;
@@ -3526,6 +3761,7 @@ void TestLibcurlConsistency::testCase()
                 if (reply->error() != NetworkError::NoError) {
                     ++errorCount;
                 }
+                writeQtDiagnostics(*reply);
                 reply->deleteLater();
                 --inFlight;
                 ++finishedCount;
@@ -3601,6 +3837,7 @@ void TestLibcurlConsistency::testCase()
                         writeAllToFile(outFile, *data, QIODevice::WriteOnly | QIODevice::Truncate));
                 }
                 errors[i] = reply->error();
+                writeQtDiagnostics(*reply);
                 reply->deleteLater();
 
                 --remaining;
@@ -3677,6 +3914,7 @@ void TestLibcurlConsistency::testCase()
         {
             QCNetworkRequest req(url);
             req.setHttpVersion(httpVersion);
+            recordClientTlsRoute(req);
             auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
             QVERIFY(reply);
             QCOMPARE(reply->error(), NetworkError::NoError);
@@ -3687,6 +3925,7 @@ void TestLibcurlConsistency::testCase()
         {
             QCNetworkRequest req(url);
             req.setHttpVersion(httpVersion);
+            recordClientTlsRoute(req);
             auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
             QVERIFY(reply);
             QCOMPARE(reply->error(), NetworkError::NoError);
@@ -3712,6 +3951,7 @@ void TestLibcurlConsistency::testCase()
         {
             QCNetworkRequest req(url);
             req.setHttpVersion(httpVersion);
+            recordClientTlsRoute(req);
             auto *reply = TestSupport::sendWaitedAsyncTestReply(manager, req);
             QVERIFY(reply);
             QCOMPARE(reply->error(), NetworkError::NoError);
@@ -3927,6 +4167,7 @@ void TestLibcurlConsistency::testCase()
             const auto dataOpt = reply->readAll();
             QVERIFY(dataOpt.has_value());
             last = *dataOpt;
+            writeQtDiagnostics(*reply);
             reply->deleteLater();
         }
 

@@ -8,12 +8,15 @@ libcurl baseline 运行器（LC-3）：
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from testenv import Env, LocalClient  # type: ignore
+
+from .diagnostics import native_diagnostic_violations
 
 from .artifacts import (
     ARTIFACTS_SCHEMA,
@@ -309,7 +312,14 @@ def run_libtest_case(
         "stderr": stderr_lines,
         "duration_ms": duration_ms,
     }
+    if client_name == "cli_lc_http":
+        diagnostic_path = Path(client.run_dir) / "native_diagnostics.json"
+        diagnostic = json.loads(diagnostic_path.read_text(encoding="utf-8"))
+        violations = native_diagnostic_violations(diagnostic)
+        if violations:
+            raise AssertionError("; ".join(violations))
+        payload["native_query"] = diagnostic
     root = artifacts_root(env)
     path = artifact_path(root, suite=suite, case=case, flavor="baseline")
     write_json(path, payload)
-    return {"path": path, "payload": payload}
+    return {"path": path, "payload": payload, "run_dir": Path(client.run_dir)}

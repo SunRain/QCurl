@@ -126,3 +126,27 @@ def raw_header_fields(lines: List[str]) -> Dict[str, object]:
         "headers_raw_len": int(len(blob)),
         "headers_raw_sha256": sha256_hex(blob),
     }
+
+
+def normalize_raw_response_lines(raw: bytes) -> list[str]:
+    """仅排除动态头字段，保留其余回调行的字节及次序。"""
+
+    lines: list[str] = []
+    for raw_line in raw.splitlines(keepends=True):
+        header_name = raw_line.partition(b":")[0].lower()
+        if header_name in {b"date", b"server"}:
+            continue
+        # 仅排除动态字段；其余行尾、空行和字节通过 Latin-1 原样往返。
+        lines.append(raw_line.decode("iso-8859-1"))
+    return lines
+
+
+def raw_response_fields(lines: list[str]) -> dict:
+    """从原始响应行计算保留 CRLF 的字节摘要。"""
+
+    blob = b"".join(line.encode("iso-8859-1") for line in lines)
+    return {
+        "headers_raw_lines": lines,
+        "headers_raw_len": int(len(blob)),
+        "headers_raw_sha256": hashlib.sha256(blob).hexdigest(),
+    }

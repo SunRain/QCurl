@@ -48,11 +48,11 @@ class ObserveScenarioMixin(ObserveGetFlowMixin):
             loc = f"http://localhost:{to_port}/abs_target"
             if req_id:
                 loc = f"{loc}?id={req_id}"
+            self._write_log(302, {"Location": loc})
             self.send_response(302)  # type: ignore[attr-defined]
             self.send_header("Location", loc)  # type: ignore[attr-defined]
             self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
             self.end_headers()  # type: ignore[attr-defined]
-            self._write_log(302, {"Location": loc})
             return True
 
         if self.path.startswith("/abs_target"):
@@ -181,11 +181,11 @@ class ObserveScenarioMixin(ObserveGetFlowMixin):
             next_path = f"/redir/{n - 1}"
             if req_id:
                 next_path = f"{next_path}?id={req_id}"
+            self._write_log(302, {"Location": next_path})
             self.send_response(302)  # type: ignore[attr-defined]
             self.send_header("Location", next_path)  # type: ignore[attr-defined]
             self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
             self.end_headers()  # type: ignore[attr-defined]
-            self._write_log(302, {"Location": next_path})
             return True
 
         body = b"redirect-ok\n"

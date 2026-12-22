@@ -15,7 +15,9 @@ import pytest
 from tests.libcurl_consistency.pytest_support.artifacts import build_request_semantic, write_json
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
-from tests.libcurl_consistency.pytest_support.observed import observe_http_observed_list_for_id
+from tests.libcurl_consistency.pytest_support.observed import (
+    observe_http_observed_list_for_id,
+)
 from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
 from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
 
@@ -47,33 +49,6 @@ def _responses_from_observed(*, observed_list, final_response, proto: str) -> li
             })
     return items
 
-
-def _order_redir_chain(observed_list):
-    def key(o) -> int:
-        s = str(o.url)
-        if not s.startswith("/redir/"):
-            return -1
-        try:
-            return int(s.split("/", 2)[2])
-        except Exception:
-            return -1
-    return sorted(observed_list, key=key, reverse=True)
-
-
-def _order_login_chain(observed_list):
-    # 按登录跳转链的目标路径排序，稳定化观测结果。
-    order = {"/login": 0, "/home": 1}
-    return sorted(observed_list, key=lambda o: order.get(str(o.url).split("?", 1)[0], 99))
-
-def _order_post_301_chain(observed_list):
-    # 按 POST 301 跳转链的目标路径排序，稳定化观测结果。
-    order = {"/redir_post_301": 0, "/final_post_301": 1}
-    return sorted(observed_list, key=lambda o: order.get(str(o.url).split("?", 1)[0], 99))
-
-def _order_cookie_path_chain(observed_list):
-    # 按 Cookie Path 跳转链的目标路径排序，稳定化观测结果。
-    order = {"/login_path": 0, "/a/step": 1, "/b/final": 2}
-    return sorted(observed_list, key=lambda o: order.get(str(o.url).split("?", 1)[0], 99))
 
 def _cookie_names_from_summary(summary: str) -> set[str]:
     summary = (summary or "").strip()
@@ -129,8 +104,9 @@ def test_p1_redirect_followlocation(follow: bool, env, lc_observe_http):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, baseline_req_id, expected_count=expected_requests)
-        if follow:
-            obs_list = _order_redir_chain(obs_list)
+        assert [obs.url for obs in obs_list] == (
+            ["/redir/3", "/redir/2", "/redir/1", "/redir/0"] if follow else ["/redir/3"]
+        )
         baseline["payload"]["requests"] = [{
             "method": obs.method,
             "url": obs.url,
@@ -171,8 +147,9 @@ def test_p1_redirect_followlocation(follow: bool, env, lc_observe_http):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, qcurl_req_id, expected_count=expected_requests)
-        if follow:
-            obs_list = _order_redir_chain(obs_list)
+        assert [obs.url for obs in obs_list] == (
+            ["/redir/3", "/redir/2", "/redir/1", "/redir/0"] if follow else ["/redir/3"]
+        )
         qcurl["payload"]["requests"] = [{
             "method": obs.method,
             "url": obs.url,
@@ -269,12 +246,16 @@ def test_p1_redirect_post_301_to_get(env, lc_observe_http):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, baseline_req_id, expected_count=2)
-        obs_list = _order_post_301_chain(obs_list)
+        assert [obs.url for obs in obs_list] == ["/redir_post_301", "/final_post_301"]
         assert [o.method for o in obs_list] == ["POST", "GET"]
         assert [int(o.status) for o in obs_list] == [301, 200]
 
         baseline["payload"]["requests"] = [
-            build_request_semantic(obs.method, obs.url, obs.headers, body if obs.method == "POST" else b"")
+            {
+                **build_request_semantic(obs.method, obs.url, obs.headers, b""),
+                "body_len": obs.body_len,
+                "body_sha256": obs.body_sha256,
+            }
             for obs in obs_list
         ]
         baseline["payload"]["responses"] = _responses_from_observed(
@@ -311,9 +292,13 @@ def test_p1_redirect_post_301_to_get(env, lc_observe_http):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, qcurl_req_id, expected_count=2)
-        obs_list = _order_post_301_chain(obs_list)
+        assert [obs.url for obs in obs_list] == ["/redir_post_301", "/final_post_301"]
         qcurl["payload"]["requests"] = [
-            build_request_semantic(obs.method, obs.url, obs.headers, body if obs.method == "POST" else b"")
+            {
+                **build_request_semantic(obs.method, obs.url, obs.headers, b""),
+                "body_len": obs.body_len,
+                "body_sha256": obs.body_sha256,
+            }
             for obs in obs_list
         ]
         qcurl["payload"]["responses"] = _responses_from_observed(
@@ -408,7 +393,7 @@ def test_p1_cookie_path_match_redirect_chain(env, lc_observe_http, tmp_path):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, baseline_req_id, expected_count=3)
-        obs_list = _order_cookie_path_chain(obs_list)
+        assert [obs.url for obs in obs_list] == ["/login_path", "/a/step", "/b/final"]
         assert [o.method for o in obs_list] == ["GET", "GET", "GET"]
         assert [int(o.status) for o in obs_list] == [302, 302, 200]
         assert "sid" in _cookie_names_from_summary(str(obs_list[1].headers.get("cookie") or "")), "Path=/a 应发送 sid cookie"
@@ -452,7 +437,7 @@ def test_p1_cookie_path_match_redirect_chain(env, lc_observe_http, tmp_path):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, qcurl_req_id, expected_count=3)
-        obs_list = _order_cookie_path_chain(obs_list)
+        assert [obs.url for obs in obs_list] == ["/login_path", "/a/step", "/b/final"]
         qcurl["payload"]["requests"] = [
             build_request_semantic(obs.method, obs.url, obs.headers, b"")
             for obs in obs_list
@@ -541,7 +526,7 @@ def test_p1_login_cookie_state_flow(env, lc_observe_http, tmp_path):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, baseline_req_id, expected_count=2)
-        obs_list = _order_login_chain(obs_list)
+        assert [obs.url for obs in obs_list] == ["/login", "/home"]
         baseline["payload"]["requests"] = [{
             "method": obs.method,
             "url": obs.url,
@@ -583,7 +568,7 @@ def test_p1_login_cookie_state_flow(env, lc_observe_http, tmp_path):
         )
 
         obs_list = observe_http_observed_list_for_id(observe_log, qcurl_req_id, expected_count=2)
-        obs_list = _order_login_chain(obs_list)
+        assert [obs.url for obs in obs_list] == ["/login", "/home"]
         qcurl["payload"]["requests"] = [{
             "method": obs.method,
             "url": obs.url,

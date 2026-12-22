@@ -33,7 +33,7 @@ WS_DEFAULTS = {
 }
 
 P0_CASES = {
-    # 下载：串行 + resume
+    # 两个下载用例只对照最终字节。暂停偏移和并行度只传给基线，QCurl 逐个下载。
     "download_serial_resume": {
         "suite": "p0_download",
         "case": "test_02_21_lib_serial",
@@ -59,7 +59,6 @@ P0_CASES = {
         "baseline_download_count": DOWNLOAD_DEFAULTS["count"],
         "qcurl_download_count": DOWNLOAD_DEFAULTS["count"],
     },
-    # 下载：并行 + resume
     "download_parallel_resume": {
         "suite": "p0_download",
         "case": "test_02_22_lib_parallel_resume",

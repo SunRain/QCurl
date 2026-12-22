@@ -201,7 +201,7 @@ def test_p1_proxy_basic_auth(case_id, env, lc_logs, lc_http_proxy, tmp_path):
                 diag["baseline_connect_blocks_error"] = str(exc)
 
             try:
-                qcurl_header_file = qcurl["path"].parent / "qcurl_run" / "response_headers_0.data"
+                qcurl_header_file = Path(qcurl["run_dir"]) / "response_headers_0.data"
                 raw = qcurl_header_file.read_bytes()
                 blocks = _extract_connect_blocks(raw)
                 diag["qcurl_connect_blocks"] = blocks

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -198,6 +199,9 @@ def coverage_node_contracts(
                     continue
                 node_contract = contracts_by_nodeid[nodeid]
                 node_contract["evidence_type"] = str(case.get("evidence_type") or default_type)
+                for key in ("error_contract", "tls_required_stages", "websocket_scenario"):
+                    if key in case:
+                        node_contract[key] = case[key]
                 if isinstance(fields, list):
                     current = node_contract["required_fields"]
                     node_contract["required_fields"] = list(dict.fromkeys([*current, *fields]))
@@ -206,3 +210,24 @@ def coverage_node_contracts(
                     if isinstance(current_cases, dict):
                         current_cases.update(artifact_cases)
     return contracts_by_nodeid
+
+
+@lru_cache(maxsize=1)
+def _comparison_coverage() -> dict[str, Any]:
+    return load_coverage_map(Path(__file__).resolve().parents[1] / "coverage-map.yaml")
+
+
+def comparison_contract(nodeid: str, case_key: str) -> dict[str, object]:
+    """从现有测试节点或静态 case 路径取必需观察，不相信工件自报合同。"""
+    data = _comparison_coverage()
+    if nodeid not in coverage_authority_nodeids(data):
+        matches = {case["nodeid"] for group in data["contracts"].values()
+                   for case in group.get("cases", [])
+                   if case_key in case.get("artifact_cases", {})}
+        if len(matches) != 1:
+            return {"required_fields": [], "artifact_cases": {}}
+        nodeid = matches.pop()
+    result = coverage_node_contracts(data, planned_nodeids=[nodeid])[nodeid]
+    fields = list(result.get("required_fields", []))
+    fields.extend(result.get("artifact_cases", {}).get(case_key, []))
+    return {**result, "required_fields": list(dict.fromkeys(fields))}

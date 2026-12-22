@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 
 _DEFAULT_OBSERVE_TIMEOUT_S = 2.0
@@ -69,25 +69,29 @@ class ObserveHttpObserved:
     headers_raw_len: int
     headers_raw_sha256: str
     response_headers: Dict[str, str]
-    body_len: int = 0
-    body_sha256: str = ""
+    body_len: int | None = None
+    body_sha256: str | None = None
     peer: str = ""
     tls: Dict[str, object] = field(default_factory=dict)
 
 
+def _query_without_id(query: str) -> str:
+    """只删除测试关联片段，不重排或重编码其他查询字节。"""
+    return "&".join(
+        fragment for fragment in query.split("&") if fragment.partition("=")[0] != "id"
+    )
+
+
 def _strip_query_id(url: str) -> str:
     parts = urlsplit(url)
-    q = parse_qs(parts.query, keep_blank_values=True)
-    q.pop("id", None)
-    query = urlencode(q, doseq=True)
-    return urlunsplit(("", "", parts.path, query, ""))
+    return urlunsplit(("", "", parts.path, _query_without_id(parts.query), ""))
+
 
 def _strip_query_id_keep_origin(url: str) -> str:
     parts = urlsplit(url)
-    q = parse_qs(parts.query, keep_blank_values=True)
-    q.pop("id", None)
-    query = urlencode(q, doseq=True)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, _query_without_id(parts.query), parts.fragment)
+    )
 
 
 def _normalize_http_proto(proto: str) -> str:
@@ -204,7 +208,7 @@ def httpd_observed_list_for_id(access_log: Path,
     """
     返回同一 correlation id 下的所有 HTTP 请求观测记录。
     - 用于 multi 场景（同一 case 内多次请求）
-    - 返回结果按 url（去掉 id 后）排序以稳定对比
+    - 保留 access_log 写入顺序，供有因果关系的请求链逐项核对
     """
     deadline = time.time() + _observe_timeout_s()
     entries: List[Dict[str, str]] = []
@@ -235,7 +239,7 @@ def httpd_observed_list_for_id(access_log: Path,
             status=int(e.get("status") or "0"),
             headers=headers,
         ))
-    return sorted(observed, key=lambda x: x.url)
+    return observed
 
 def parse_nghttpx_access_log(access_log: Path) -> List[Dict[str, str]]:
     """
@@ -333,7 +337,7 @@ def nghttpx_observed_list_for_id(access_log: Path,
                                  include_content_length: bool = True) -> List[HttpdObserved]:
     """
     返回同一 correlation id 下的所有 HTTP/3 请求观测记录（来自 nghttpx access_log）。
-    - 返回结果按 url（去掉 id 后）排序以稳定对比
+    - 保留 access_log 写入顺序，供有因果关系的请求链逐项核对
     """
     deadline = time.time() + _observe_timeout_s()
     entries: List[Dict[str, str]] = []
@@ -364,7 +368,7 @@ def nghttpx_observed_list_for_id(access_log: Path,
             status=int(e.get("status") or "0"),
             headers=headers,
         ))
-    return sorted(observed, key=lambda x: x.url)
+    return observed
 
 
 def parse_ws_handshake_log(path: Path) -> List[Dict]:
@@ -505,8 +509,8 @@ def observe_http_observed_for_id(observe_log: Path, req_id: str) -> ObserveHttpO
         headers_raw_len=int(e.get("headers_raw_len") or 0),
         headers_raw_sha256=str(e.get("headers_raw_sha256") or ""),
         response_headers=resp_headers,
-        body_len=int(e.get("body_len") or 0),
-        body_sha256=str(e.get("body_sha256") or ""),
+        body_len=e.get("body_len"),
+        body_sha256=e.get("body_sha256"),
         peer=str(e.get("peer") or ""),
         tls=dict(e.get("tls") or {}),
     )
@@ -525,10 +529,8 @@ def observe_http_observed_list_for_id(observe_log: Path,
     if expected_count > 0 and len(matches) != expected_count:
         raise AssertionError(f"observe http log 记录数不匹配：id={req_id}, got={len(matches)}, expected={expected_count}")
 
-    matches_sorted = sorted(matches, key=lambda e: str(e.get("ts") or ""))
-
     out: List[ObserveHttpObserved] = []
-    for e in matches_sorted:
+    for e in matches:
         headers_in = e.get("headers") or {}
         headers = {str(k).lower(): str(v) for k, v in headers_in.items()}
         resp_headers_in = e.get("response_headers") or {}
@@ -548,8 +550,8 @@ def observe_http_observed_list_for_id(observe_log: Path,
             headers_raw_len=int(e.get("headers_raw_len") or 0),
             headers_raw_sha256=str(e.get("headers_raw_sha256") or ""),
             response_headers=resp_headers,
-            body_len=int(e.get("body_len") or 0),
-            body_sha256=str(e.get("body_sha256") or ""),
+            body_len=e.get("body_len"),
+            body_sha256=e.get("body_sha256"),
             peer=str(e.get("peer") or ""),
             tls=dict(e.get("tls") or {}),
         ))

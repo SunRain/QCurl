@@ -116,7 +116,7 @@ def test_p2_backpressure_contract_h2(env, lc_logs):
         qcurl["payload"]["response"]["status"] = obs.status
         qcurl["payload"]["response"]["http_version"] = obs.http_version
 
-        qcurl_events_path = qcurl["path"].parent / "qcurl_run" / "backpressure_events.json"
+        qcurl_events_path = Path(qcurl["run_dir"]) / "backpressure_events.json"
         qcurl["payload"]["backpressure_contract"] = _load_json(qcurl_events_path)
         write_json(qcurl["path"], qcurl["payload"])
 

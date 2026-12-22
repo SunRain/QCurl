@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
-import re
 import uuid
 from pathlib import Path
 
 import pytest
 
-from tests.libcurl_consistency.pytest_support.artifacts import apply_error_namespaces, write_json
+from tests.libcurl_consistency.http_observe_server import (
+    attach_tls_evidence,
+    begin_tls_observation,
+)
+from tests.libcurl_consistency.pytest_support.artifacts import (
+    apply_error_namespaces,
+    read_native_diagnostics,
+    write_json,
+)
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
+from tests.libcurl_consistency.pytest_support.tls_trace import isolate_tls_environment
 from tests.libcurl_consistency.pytest_support.observed import observe_http_observed_for_id
-from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
+from tests.libcurl_consistency.pytest_support.qcurl_runner import (
+    read_qcurl_diagnostics,
+    require_qcurl_qttest,
+    run_qt_test,
+)
 
 
-_CURLCODE_RE = re.compile(r"curlcode=(\d+)")
 _TLS12_CIPHER = "ECDHE-RSA-AES256-GCM-SHA384"
 _TLS13_CIPHER = "TLS_AES_256_GCM_SHA384"
 
@@ -30,14 +41,6 @@ _CASES = [
     ("cipher_tls13", "lc_observe_https_tls13", True),
     ("invalid_cipher", "lc_observe_https", False),
 ]
-
-
-def _curlcode(stderr_lines: object) -> int:
-    for line in stderr_lines if isinstance(stderr_lines, list) else []:
-        match = _CURLCODE_RE.search(str(line))
-        if match:
-            return int(match.group(1))
-    return -1
 
 
 def _policy_options(case_id: str, server: dict[str, object]) -> tuple[list[str], dict[str, str]]:
@@ -91,7 +94,8 @@ def _policy_options(case_id: str, server: dict[str, object]) -> tuple[list[str],
 
 
 @pytest.mark.parametrize("case_id,fixture_name,expect_success", _CASES)
-def test_p2_tls_policy(case_id, fixture_name, expect_success, request, env):
+def test_p2_tls_policy(case_id, fixture_name, expect_success, request, env, tmp_path, monkeypatch):
+    isolate_tls_environment(monkeypatch)
     server = request.getfixturevalue(fixture_name)
     qt_path = require_qcurl_qttest()
     port = int(server["port"])
@@ -110,6 +114,7 @@ def test_p2_tls_policy(case_id, fixture_name, expect_success, request, env):
     }
     baseline_options, qcurl_options = _policy_options(case_id, server)
 
+    baseline_marker = begin_tls_observation(observe_log)
     baseline = run_libtest_case(
         env=env,
         suite=suite,
@@ -121,9 +126,15 @@ def test_p2_tls_policy(case_id, fixture_name, expect_success, request, env):
         download_count=1 if expect_success else None,
         allowed_exit_codes={0} if expect_success else {6, 7, 35, 58},
     )
-    if not expect_success:
-        assert _curlcode(baseline["payload"].get("stderr")) > 0
-        apply_error_namespaces(baseline["payload"], kind="tls", http_status=0)
+    native_diagnostics = read_native_diagnostics(baseline)
+    attach_tls_evidence(baseline, observe_log, baseline_marker, native_diagnostics)
+    assert native_diagnostics["http_code"] == (200 if expect_success else 0)
+    apply_error_namespaces(
+        baseline["payload"], kind="none" if expect_success else "tls",
+        http_status=native_diagnostics["http_code"],
+        contract="mtls_missing_certificate" if case_id == "mtls_failure" else None,
+        **native_diagnostics,
+    )
 
     qcurl_env = {
         "QCURL_LC_CASE_ID": "p2_tls_policy_success" if expect_success else "p2_tls_policy_failure",
@@ -136,6 +147,7 @@ def test_p2_tls_policy(case_id, fixture_name, expect_success, request, env):
         qcurl_env["QCURL_LC_CASE_ID"] = (
             "p2_tls_mtls_success" if expect_success else "p2_tls_mtls_failure"
         )
+    qcurl_marker = begin_tls_observation(observe_log)
     qcurl = run_qt_test(
         env=env,
         suite=suite,
@@ -146,8 +158,22 @@ def test_p2_tls_policy(case_id, fixture_name, expect_success, request, env):
         download_count=1 if expect_success else None,
         case_env=qcurl_env,
     )
-    if not expect_success:
-        apply_error_namespaces(qcurl["payload"], kind="tls", http_status=0)
+    qcurl_diagnostics = read_qcurl_diagnostics(qcurl)
+    attach_tls_evidence(qcurl, observe_log, qcurl_marker, qcurl_diagnostics)
+    assert qcurl_diagnostics["http_code"] == (200 if expect_success else 0)
+    if expect_success:
+        assert qcurl_diagnostics["network_error"] == 0
+    else:
+        assert qcurl_diagnostics["network_error"] != 0
+    apply_error_namespaces(
+        qcurl["payload"], kind="none" if expect_success else "tls",
+        http_status=qcurl_diagnostics["http_code"],
+        contract="mtls_missing_certificate" if case_id == "mtls_failure" else None,
+        curlcode=qcurl_diagnostics["curlcode"],
+        http_code=qcurl_diagnostics["http_code"],
+        network_error=qcurl_diagnostics["network_error"],
+        stage=qcurl_diagnostics["stage"],
+    )
 
     if expect_success:
         baseline_observed = observe_http_observed_for_id(observe_log, baseline_id)

@@ -84,7 +84,7 @@ def validate_required_fields(
         if not present:
             diffs.append(f"{side} {path} missing")
             continue
-        if not isinstance(value, expected_type):
+        if not isinstance(value, expected_type) or (type(value) is bool and expected_type is int):
             diffs.append(
                 f"{side} {path} has invalid type: "
                 f"{type(value).__name__}, expected {expected_type}"

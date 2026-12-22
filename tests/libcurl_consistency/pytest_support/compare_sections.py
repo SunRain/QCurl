@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Tuple
 
+from .artifacts import error_observation_violations
 from .compare_shared import compare_dict
 from .compare_shared import compare_list_dict
 from .compare_shared import compare_optional_fields
@@ -96,37 +97,42 @@ def _compare_cookiejar(base: Dict, qcurl: Dict) -> List[str]:
     return compare_dict(baseline_cookiejar, qcurl_cookiejar, ["records", "sha256"])
 
 
-def _compare_errors(base: Dict, qcurl: Dict) -> List[str]:
-    diffs: List[str] = []
+def _compare_errors(base: Dict, qcurl: Dict, expected_contract: str | None = None) -> List[str]:
+    diffs = [f"baseline {reason}" for reason in error_observation_violations(base)]
+    diffs.extend(f"qcurl {reason}" for reason in error_observation_violations(qcurl))
     baseline_observed, baseline_derived = extract_error_namespaces(base)
     qcurl_observed, qcurl_derived = extract_error_namespaces(qcurl)
-    baseline_has_error = bool(baseline_observed or baseline_derived)
-    qcurl_has_error = bool(qcurl_observed or qcurl_derived)
-    if not baseline_has_error and not qcurl_has_error:
+    if not (baseline_observed or baseline_derived or qcurl_observed or qcurl_derived):
         return diffs
-    if not baseline_has_error or not qcurl_has_error:
-        return ["error missing in one side"]
-
-    for field in ("http_status", "http_code"):
-        baseline_has = field in baseline_observed
-        qcurl_has = field in qcurl_observed
-        if baseline_has != qcurl_has:
-            diffs.append(f"observed.error.{field} missing in one side")
-        elif baseline_has and baseline_observed.get(field) != qcurl_observed.get(field):
+    if not baseline_observed or not qcurl_observed:
+        return diffs + ["error missing in one side"]
+    baseline_contract, qcurl_contract = base.get("error_contract"), qcurl.get("error_contract")
+    if baseline_contract != qcurl_contract:
+        diffs.append(f"error_contract mismatch: {baseline_contract!r} != {qcurl_contract!r}")
+    if expected_contract is not None:
+        for side, payload in (("baseline", base), ("qcurl", qcurl)):
+            if payload.get("error_contract") != expected_contract:
+                diffs.append(f"{side} error_contract differs from test node: {expected_contract}")
+    specific_contract = (
+        baseline_contract == qcurl_contract
+        and baseline_contract in ("direct_cancel", "url_preflight", "proxy_tls_configuration", "mtls_missing_certificate")
+    )
+    # 已声明差异按每端精确断言，不通过 kind/tls 标签跳过整类诊断。
+    fields = [] if specific_contract else ["http_status", "http_code", "curlcode"]
+    for field in fields:
+        if baseline_observed.get(field) != qcurl_observed.get(field):
             diffs.append(
                 f"observed.error.{field} mismatch: "
                 f"{baseline_observed.get(field)} != {qcurl_observed.get(field)}"
             )
-    for field in ("kind", "curlcode"):
-        baseline_has = field in baseline_derived
-        qcurl_has = field in qcurl_derived
-        if baseline_has != qcurl_has:
-            diffs.append(f"derived.error.{field} missing in one side")
-        elif baseline_has and baseline_derived.get(field) != qcurl_derived.get(field):
-            diffs.append(
-                f"derived.error.{field} mismatch: "
-                f"{baseline_derived.get(field)} != {qcurl_derived.get(field)}"
-            )
+    baseline_stage, qcurl_stage = baseline_observed.get("stage"), qcurl_observed.get("stage")
+    if baseline_stage is not None and qcurl_stage is not None and baseline_stage != qcurl_stage:
+        diffs.append(f"observed.error.stage mismatch: {baseline_stage!r} != {qcurl_stage!r}")
+    if baseline_derived.get("kind") != qcurl_derived.get("kind"):
+        diffs.append(
+            f"derived.error.kind mismatch: "
+            f"{baseline_derived.get('kind')} != {qcurl_derived.get('kind')}"
+        )
     return diffs
 
 
@@ -184,14 +190,14 @@ def _compare_progress(base: Dict, qcurl: Dict) -> List[str]:
     return diffs
 
 
-def compare_sections(base: Dict, qcurl: Dict) -> Tuple[List[str], Dict, Dict]:
+def compare_sections(base: Dict, qcurl: Dict, *, error_contract: str = "native") -> Tuple[List[str], Dict, Dict]:
     """比较常规 HTTP、错误和传输观测，返回响应供流控合同复用。"""
 
     diffs = _compare_requests(base, qcurl)
     response_diffs, baseline_response, qcurl_response = _compare_responses(base, qcurl)
     diffs.extend(response_diffs)
     diffs.extend(_compare_cookiejar(base, qcurl))
-    diffs.extend(_compare_errors(base, qcurl))
+    diffs.extend(_compare_errors(base, qcurl, error_contract))
     diffs.extend(
         _compare_mapping_section(
             base,
@@ -219,3 +225,18 @@ def compare_sections(base: Dict, qcurl: Dict) -> Tuple[List[str], Dict, Dict]:
         )
     )
     return diffs, baseline_response, qcurl_response
+
+
+def ordered_http_observations(observed, *, proto: str, range_resume: bool):
+    """逐项核协议和状态；续传保持因果顺序，并发组才按请求身份匹配。"""
+
+    if not observed or any(item.http_version != proto for item in observed):
+        raise AssertionError("HTTP 序列包含缺失或错误的实际协议")
+    if range_resume:
+        sequence = [(item.method, item.status, "range" in item.headers) for item in observed]
+        if sequence != [("GET", 200, False), ("GET", 206, True)]:
+            raise AssertionError(f"Range 因果顺序错误：{sequence}")
+        return list(observed)
+    if any(item.status != 200 for item in observed):
+        raise AssertionError("HTTP 序列中存在非 200 响应，不能用代表值覆盖")
+    return sorted(observed, key=lambda item: (item.url, item.method, sorted(item.headers.items())))

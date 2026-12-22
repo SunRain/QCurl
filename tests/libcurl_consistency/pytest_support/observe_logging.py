@@ -6,8 +6,9 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 import json
+import base64
 import ssl
 
 from tests.libcurl_consistency.pytest_support.observe_raw_headers import auth_scheme
@@ -59,8 +60,14 @@ class ObserveLogEntry:
     headers_raw_len: int
     headers_raw_sha256: str
     response_headers: Dict[str, str]
-    body_len: int
-    body_sha256: str
+    http_version: str
+    request_body_read: bool
+    body_len: int | None
+    body_sha256: str | None
+    response_body_len: int | None
+    response_body_sha256: str | None
+    response_body_base64: str | None
+    attempt: int | None
     tls: Dict[str, object]
 
 
@@ -78,12 +85,13 @@ def utc_ts() -> str:
 
 
 def strip_query_id(path_or_url: str) -> str:
-    """Strip the request correlation id query item from a path or URL."""
+    """仅删除关联字段，保留其余查询片段的原始字节和顺序。"""
 
     parts = urlsplit(path_or_url)
-    q = parse_qs(parts.query, keep_blank_values=True)
-    q.pop("id", None)
-    query = urlencode(q, doseq=True)
+    query = "&".join(
+        fragment for fragment in parts.query.split("&")
+        if fragment.partition("=")[0] != "id"
+    )
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
@@ -133,7 +141,10 @@ def write_observe_log(
     handler: object,
     status: int,
     response_headers: Dict[str, str],
-    request_body: bytes = b"",
+    request_body: bytes | None = b"",
+    *,
+    response_body: bytes | None = None,
+    attempt: int | None = None,
 ) -> None:
     """为请求处理器写入结构化观察记录。"""
 
@@ -161,8 +172,16 @@ def write_observe_log(
         headers_raw_len=int(raw_fields["headers_raw_len"]),
         headers_raw_sha256=str(raw_fields["headers_raw_sha256"]),
         response_headers=resp_allowlist,
-        body_len=len(request_body or b""),
-        body_sha256=sha256_hex(request_body or b"") if request_body else "",
+        http_version=str(getattr(handler, "request_version", "")),
+        request_body_read=request_body is not None,
+        body_len=len(request_body) if request_body is not None else None,
+        body_sha256=(sha256_hex(request_body) if request_body else "")
+        if request_body is not None else None,
+        response_body_len=len(response_body) if response_body is not None else None,
+        response_body_sha256=sha256_hex(response_body) if response_body is not None else None,
+        response_body_base64=(base64.b64encode(response_body).decode("ascii")
+                              if response_body is not None and attempt is not None else None),
+        attempt=attempt,
         tls=_tls_summary(handler),
     )
     append_jsonl(LOG_FILE, asdict(entry))

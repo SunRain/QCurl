@@ -148,21 +148,22 @@ class ObserveGetFlowMixin:
         return False
 
     def _redirect_with_cookie(self, target: str, cookie_value: str) -> bool:
+        next_path = self._with_request_id(target)
+        self._write_log(302, {"Location": next_path, "Set-Cookie": cookie_value})
         self.send_response(302)  # type: ignore[attr-defined]
-        self.send_header("Location", self._with_request_id(target))  # type: ignore[attr-defined]
+        self.send_header("Location", next_path)  # type: ignore[attr-defined]
         self.send_header("Set-Cookie", cookie_value)  # type: ignore[attr-defined]
         self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
         self.end_headers()  # type: ignore[attr-defined]
-        self._write_log(302, {"Location": self._with_request_id(target), "Set-Cookie": cookie_value})
         return True
 
     def _redirect_to(self, target: str) -> bool:
         next_path = self._with_request_id(target)
+        self._write_log(302, {"Location": next_path})
         self.send_response(302)  # type: ignore[attr-defined]
         self.send_header("Location", next_path)  # type: ignore[attr-defined]
         self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
         self.end_headers()  # type: ignore[attr-defined]
-        self._write_log(302, {"Location": next_path})
         return True
 
     def _with_request_id(self, target: str) -> str:

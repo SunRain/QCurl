@@ -7,7 +7,6 @@ P1：超时语义一致性。
 from __future__ import annotations
 
 import os
-import re
 import uuid
 from pathlib import Path
 
@@ -15,30 +14,24 @@ import pytest
 
 from tests.libcurl_consistency.pytest_support.artifacts import (
     apply_error_namespaces,
+    read_native_diagnostics,
     build_request_semantic,
     write_json,
 )
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
 from tests.libcurl_consistency.pytest_support.observed import observe_http_observed_for_id
-from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
+from tests.libcurl_consistency.pytest_support.qcurl_runner import (
+    read_qcurl_diagnostics,
+    require_qcurl_qttest,
+    run_qt_test,
+)
 from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
-
-
-_CURLINFO_RE = re.compile(r"curlcode=(\d+)\s+http_code=(\d+)")
 
 
 def _append_req_id(url: str, req_id: str) -> str:
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}id={req_id}"
-
-
-def _parse_curlcode_http_code(stderr_lines: list[str]) -> tuple[int, int]:
-    for line in stderr_lines:
-        m = _CURLINFO_RE.search(line)
-        if m:
-            return int(m.group(1)), int(m.group(2))
-    return -1, -1
 
 
 @pytest.mark.parametrize(
@@ -107,9 +100,8 @@ def test_p1_timeouts(case_id: str,
             allowed_exit_codes={0, 7},
         )
 
-        curlcode, http_code = _parse_curlcode_http_code(list(baseline["payload"].get("stderr") or []))
-        if curlcode < 0:
-            raise AssertionError("baseline stderr 未包含 curlcode/http_code")
+        native_diagnostics = read_native_diagnostics(baseline)
+        curlcode, http_code = native_diagnostics["curlcode"], native_diagnostics["http_code"]
 
         obs = observe_http_observed_for_id(observe_log, baseline_req_id)
         baseline["payload"]["request"] = build_request_semantic(obs.method, obs.url, obs.headers, b"")
@@ -119,9 +111,8 @@ def test_p1_timeouts(case_id: str,
         apply_error_namespaces(
             baseline["payload"],
             kind="timeout",
-            http_status=0,
-            curlcode=curlcode,
-            http_code=http_code,
+            http_status=native_diagnostics["http_code"],
+            **native_diagnostics,
         )
         write_json(baseline["path"], baseline["payload"])
 
@@ -149,14 +140,16 @@ def test_p1_timeouts(case_id: str,
         qcurl["payload"]["response"]["http_version"] = proto
         qcurl["payload"]["response"]["headers"] = obs.response_headers
 
-        # QCurl 的可观测输出不直接暴露 curlcode；
-        # 这里按 NetworkError::ConnectionTimeout 对齐 CURLE_OPERATION_TIMEDOUT(28)。
+        qcurl_diagnostics = read_qcurl_diagnostics(qcurl)
+        assert qcurl_diagnostics["network_error"] == 28, qcurl_diagnostics
         apply_error_namespaces(
             qcurl["payload"],
             kind="timeout",
-            http_status=0,
-            curlcode=28,
-            http_code=obs.status,
+            http_status=qcurl_diagnostics["http_code"],
+            curlcode=qcurl_diagnostics["curlcode"],
+            http_code=qcurl_diagnostics["http_code"],
+            network_error=qcurl_diagnostics["network_error"],
+            stage=qcurl_diagnostics["stage"],
         )
         write_json(qcurl["path"], qcurl["payload"])
 

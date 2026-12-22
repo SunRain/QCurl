@@ -149,7 +149,7 @@ def test_p2_upload_readfunc_pause_resume_http_1_1(env, lc_observe_http):
         qcurl["payload"]["response"]["http_version"] = proto
         qcurl["payload"]["response"]["headers"] = dict(obs_q[0].response_headers)
 
-        qcurl_events_path = qcurl["path"].parent / "qcurl_run" / "upload_pause_resume.json"
+        qcurl_events_path = Path(qcurl["run_dir"]) / "upload_pause_resume.json"
         qcurl["payload"]["upload_pause_resume"] = _load_json(qcurl_events_path)
         write_json(qcurl["path"], qcurl["payload"])
 

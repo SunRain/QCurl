@@ -73,7 +73,7 @@ def test_p1_progress_download_h2(env, lc_logs, tmp_path):
                 "QCURL_LC_DOCNAME": "data-1m",
             },
         )
-        qcurl_progress = qcurl["path"].parent / "qcurl_run" / "progress_summary.json"
+        qcurl_progress = Path(qcurl["run_dir"]) / "progress_summary.json"
         qcurl["payload"]["progress_summary"] = _load_json(qcurl_progress)
         write_json(qcurl["path"], qcurl["payload"])
 
@@ -158,7 +158,7 @@ def test_p1_progress_upload_h2(env, lc_logs, tmp_path):
                 "QCURL_LC_UPLOAD_SIZE": str(upload_size),
             },
         )
-        qcurl_progress = qcurl["path"].parent / "qcurl_run" / "progress_summary.json"
+        qcurl_progress = Path(qcurl["run_dir"]) / "progress_summary.json"
         qcurl["payload"]["progress_summary"] = _load_json(qcurl_progress)
         write_json(qcurl["path"], qcurl["payload"])
 

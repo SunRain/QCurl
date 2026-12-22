@@ -7,18 +7,22 @@ from typing import Dict, List
 from .compare_shared import compare_dict
 
 
+_STRICT_PAUSE_EVENT_SEQUENCE = (
+    "start",
+    "first_byte",
+    "pause_req",
+    "pause_effective",
+    "resume_req",
+    "resume_effective",
+    "finished",
+)
+
+
 def _find_event(events: List[Dict], event_type: str) -> Dict:
     for event in events or []:
-        if event.get("type") == event_type:
+        if isinstance(event, dict) and event.get("type") == event_type:
             return event
     return {}
-
-
-def _index_event_type(events: List[Dict], event_type: str) -> int:
-    for index, event in enumerate(events or []):
-        if event.get("type") == event_type:
-            return index
-    return -1
 
 
 def _validate_event_counters(events: List[Dict], *, side: str) -> tuple[List[str], Dict[str, int]]:
@@ -32,7 +36,7 @@ def _validate_event_counters(events: List[Dict], *, side: str) -> tuple[List[str
         for field in previous:
             value = event.get(field)
             minimum = 1 if field == "seq" else 0
-            if not isinstance(value, int) or value < minimum:
+            if type(value) is not int or value < minimum:
                 diffs.append(f"{side} event {field} invalid at idx={index}: {value}")
                 continue
             if value <= previous[field] and field == "seq":
@@ -57,27 +61,23 @@ def _validate_event_counters(events: List[Dict], *, side: str) -> tuple[List[str
 
 def _validate_pause_order(events: List[Dict], type_counts: Dict[str, int], *, side: str) -> List[str]:
     diffs: List[str] = []
-    for event_type in ("start", "pause_req", "pause_effective", "resume_req", "finished"):
+    for event_type in _STRICT_PAUSE_EVENT_SEQUENCE:
         if type_counts.get(event_type, 0) != 1:
             diffs.append(
                 f"{side} event {event_type} count mismatch: "
                 f"{type_counts.get(event_type, 0)} != 1"
             )
-    indexes = {
-        event_type: _index_event_type(events, event_type)
-        for event_type in ("pause_req", "pause_effective", "resume_req", "finished")
-    }
-    ordered_pairs = (
-        ("pause_req", "pause_effective"),
-        ("pause_effective", "resume_req"),
-        ("resume_req", "finished"),
-    )
-    for earlier, later in ordered_pairs:
-        if indexes[earlier] >= 0 and indexes[later] >= 0 and indexes[later] <= indexes[earlier]:
-            diffs.append(
-                f"{side} event order invalid: {later} idx={indexes[later]} "
-                f"<= {earlier} idx={indexes[earlier]}"
-            )
+
+    observed = [
+        event.get("type")
+        for event in events
+        if isinstance(event, dict) and event.get("type") in _STRICT_PAUSE_EVENT_SEQUENCE
+    ]
+    if observed != list(_STRICT_PAUSE_EVENT_SEQUENCE):
+        diffs.append(
+            f"{side} strict pause event sequence mismatch: "
+            f"{observed!r} != {list(_STRICT_PAUSE_EVENT_SEQUENCE)!r}"
+        )
     return diffs
 
 
@@ -89,7 +89,7 @@ def _validate_pause_window(events: List[Dict], *, side: str, body_len: int) -> L
         for field in ("bytes_delivered_total", "bytes_written_total"):
             paused_value = pause_effective.get(field)
             resumed_value = resume_request.get(field)
-            if isinstance(paused_value, int) and isinstance(resumed_value, int):
+            if type(paused_value) is int and type(resumed_value) is int:
                 if resumed_value != paused_value:
                     diffs.append(
                         f"{side} pause window {field} delta != 0: "
@@ -97,12 +97,12 @@ def _validate_pause_window(events: List[Dict], *, side: str, body_len: int) -> L
                     )
     finished = _find_event(events, "finished")
     if finished:
-        written = finished.get("bytes_written_total")
-        if isinstance(written, int) and body_len >= 0 and written != body_len:
-            diffs.append(
-                f"{side} finished bytes_written_total mismatch: "
-                f"{written} != body_len {body_len}"
-            )
+        for field in ("bytes_delivered_total", "bytes_written_total"):
+            value = finished.get(field)
+            if type(value) is int and value != body_len:
+                diffs.append(
+                    f"{side} finished {field} mismatch: {value} != body_len {body_len}"
+                )
     return diffs
 
 
@@ -110,7 +110,12 @@ def _validate_pause_resume_contract(contract: Dict, *, side: str, body_len: int)
     events = contract.get("events")
     if not isinstance(events, list) or not events:
         return [f"{side} pause_resume_strict.events missing or empty"]
-    diffs, type_counts = _validate_event_counters(events, side=side)
+    if body_len != 1_048_576:
+        diffs = [f"{side} strict pause body_len mismatch: {body_len} != 1048576"]
+    else:
+        diffs = []
+    event_diffs, type_counts = _validate_event_counters(events, side=side)
+    diffs.extend(event_diffs)
     diffs.extend(_validate_pause_order(events, type_counts, side=side))
     diffs.extend(_validate_pause_window(events, side=side, body_len=body_len))
     return diffs
@@ -123,22 +128,23 @@ def _validate_backpressure_contract(contract: Dict, *, side: str) -> List[str]:
     limit_bytes = contract.get("limit_bytes")
     resume_bytes = contract.get("resume_bytes")
     max_write_size = contract.get("curl_max_write_size")
-    if not isinstance(limit_bytes, int) or limit_bytes <= 0:
+    if type(limit_bytes) is not int or limit_bytes <= 0:
         return [f"{side} backpressure_contract.limit_bytes invalid: {limit_bytes!r}"]
-    if not isinstance(resume_bytes, int) or resume_bytes <= 0 or resume_bytes >= limit_bytes:
+    if type(resume_bytes) is not int or resume_bytes <= 0 or resume_bytes >= limit_bytes:
         diffs.append(f"{side} backpressure_contract.resume_bytes invalid: {resume_bytes!r}")
-    if not isinstance(max_write_size, int) or max_write_size <= 0:
+    if type(max_write_size) is not int or max_write_size <= 0:
         diffs.append(f"{side} backpressure_contract.curl_max_write_size invalid: {max_write_size!r}")
     if contract.get("event_seq") != ["bp_on", "bp_off"]:
         diffs.append(f"{side} backpressure_contract.event_seq invalid: {contract.get('event_seq')!r}")
     peak = contract.get("peak_buffered_bytes")
-    if isinstance(peak, int) and peak < 0:
+    if type(peak) is not int or peak < 0:
         diffs.append(f"{side} backpressure_contract.peak_buffered_bytes invalid: {peak!r}")
-    if isinstance(peak, int) and isinstance(max_write_size, int) and max_write_size > 0:
-        if peak > limit_bytes + max_write_size:
+    elif type(max_write_size) is int and max_write_size > 0:
+        cap_bytes = min(limit_bytes + max_write_size, 32_768)
+        if peak > cap_bytes:
             diffs.append(
-                f"{side} backpressure_contract.peak_buffered_bytes exceeds soft-limit bound: "
-                f"{peak} > {limit_bytes} + {max_write_size}"
+                f"{side} backpressure_contract.peak_buffered_bytes exceeds cap: "
+                f"{peak} > {cap_bytes}"
             )
     return diffs
 
@@ -164,14 +170,37 @@ def _compare_optional_contract(
     *,
     key: str,
     fields: List[str],
-) -> tuple[List[str], Dict, Dict]:
+) -> tuple[List[str], Dict | None, Dict | None]:
     baseline_contract = base.get(key)
     qcurl_contract = qcurl.get(key)
     if baseline_contract is None and qcurl_contract is None:
-        return [], {}, {}
-    if baseline_contract is None or qcurl_contract is None:
-        return [f"{key} missing in one side"], {}, {}
+        return [], None, None
+    if not isinstance(baseline_contract, dict) or not isinstance(qcurl_contract, dict):
+        return [f"{key} missing or invalid in one side"], None, None
     return compare_dict(baseline_contract, qcurl_contract, fields), baseline_contract, qcurl_contract
+
+
+def flow_observation_violations(payload: Dict, *, side: str, response: Dict) -> List[str]:
+    """逐端核流控原始计数；成对比较与后检共用同一组行为约束。"""
+
+    diffs: List[str] = []
+    for key in ("pause_resume_strict", "backpressure_contract", "upload_pause_resume"):
+        if key not in payload:
+            continue
+        contract = payload[key]
+        if not isinstance(contract, dict):
+            diffs.append(f"{side} {key} missing or invalid")
+        elif key == "pause_resume_strict":
+            body_len = response.get("body_len")
+            if type(body_len) is not int:
+                diffs.append(f"{side} strict pause response.body_len invalid")
+            else:
+                diffs.extend(_validate_pause_resume_contract(contract, side=side, body_len=body_len))
+        elif key == "backpressure_contract":
+            diffs.extend(_validate_backpressure_contract(contract, side=side))
+        else:
+            diffs.extend(_validate_upload_pause_resume_contract(contract, side=side))
+    return diffs
 
 
 def compare_flow_contracts(
@@ -181,56 +210,18 @@ def compare_flow_contracts(
     baseline_response: Dict,
     qcurl_response: Dict,
 ) -> List[str]:
-    """比较弱/强 pause、backpressure 与上传恢复合同。"""
+    """比较双方输入配置，再分别核弱/强 pause、背压与上传恢复事实。"""
 
-    diffs, _, _ = _compare_optional_contract(
-        base,
-        qcurl,
-        key="pause_resume",
-        fields=["pause_offset", "pause_count", "resume_count", "event_seq"],
-    )
-    strict_diffs, baseline_strict, qcurl_strict = _compare_optional_contract(
-        base,
-        qcurl,
-        key="pause_resume_strict",
-        fields=["schema", "proto", "pause_offset", "resume_delay_ms"],
-    )
-    diffs.extend(strict_diffs)
-    if baseline_strict and qcurl_strict:
-        baseline_body_len = int(baseline_response.get("body_len") or 0)
-        qcurl_body_len = int(qcurl_response.get("body_len") or 0)
-        diffs.extend(
-            _validate_pause_resume_contract(
-                baseline_strict,
-                side="baseline",
-                body_len=baseline_body_len,
-            )
-        )
-        diffs.extend(
-            _validate_pause_resume_contract(
-                qcurl_strict,
-                side="qcurl",
-                body_len=qcurl_body_len,
-            )
-        )
-    backpressure_diffs, baseline_backpressure, qcurl_backpressure = _compare_optional_contract(
-        base,
-        qcurl,
-        key="backpressure_contract",
-        fields=["schema", "proto", "limit_bytes", "resume_bytes", "curl_max_write_size", "event_seq"],
-    )
-    diffs.extend(backpressure_diffs)
-    if baseline_backpressure and qcurl_backpressure:
-        diffs.extend(_validate_backpressure_contract(baseline_backpressure, side="baseline"))
-        diffs.extend(_validate_backpressure_contract(qcurl_backpressure, side="qcurl"))
-    upload_diffs, baseline_upload, qcurl_upload = _compare_optional_contract(
-        base,
-        qcurl,
-        key="upload_pause_resume",
-        fields=["schema", "proto", "payload_size", "event_seq"],
-    )
-    diffs.extend(upload_diffs)
-    if baseline_upload and qcurl_upload:
-        diffs.extend(_validate_upload_pause_resume_contract(baseline_upload, side="baseline"))
-        diffs.extend(_validate_upload_pause_resume_contract(qcurl_upload, side="qcurl"))
+    diffs: List[str] = []
+    fields_by_contract = {
+        "pause_resume": ["pause_offset", "pause_count", "resume_count", "event_seq"],
+        "pause_resume_strict": ["schema", "proto", "pause_offset", "resume_delay_ms"],
+        "backpressure_contract": ["schema", "proto", "limit_bytes", "resume_bytes", "curl_max_write_size", "event_seq"],
+        "upload_pause_resume": ["schema", "proto", "payload_size", "event_seq"],
+    }
+    for key, fields in fields_by_contract.items():
+        section_diffs, _, _ = _compare_optional_contract(base, qcurl, key=key, fields=fields)
+        diffs.extend(section_diffs)
+    diffs.extend(flow_observation_violations(base, side="baseline", response=baseline_response))
+    diffs.extend(flow_observation_violations(qcurl, side="qcurl", response=qcurl_response))
     return diffs

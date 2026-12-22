@@ -92,14 +92,14 @@ cases:
       - url_parsing
       - response_body_bytes
       - http_version:h1_h2_h3
-      - pause_resume_disturbance
+      - pause_resume_disturbance  # 仅上游基线设置暂停偏移
     observation_points:
       - 服务端观测 method/url/status/http_version 一致
       - 关键请求头白名单（Range/Content-Length）一致
       - 下载文件 body_len/body_sha256 一致
     minimality_reason:
       - 核心下载通路 + 协议族分歧（h1/h2/h3）是最高价值的差异捕获点
-      - pause/resume 为数据通路引入扰动，能放大边界问题但相对稳定
+      - 基线引入暂停扰动，QCurl 串行下载；这里只对照最终结果
     prerequisites:
       - "curl/tests/http/testenv 可运行（httpd + nghttpx；h3 需 QUIC nghttpx）"
       - "LocalClient(cli_hx_download) 已构建"

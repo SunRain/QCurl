@@ -1,12 +1,11 @@
 """
 P1：原始响应头与重复头交付一致性。
 
-比较动态头过滤后的 header 行集合、大小写和顺序。
+原始行对照大小写和行序，展开字段对照同名值的出现顺序。
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import uuid
@@ -23,6 +22,10 @@ from tests.libcurl_consistency.pytest_support.artifacts import (
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
 from tests.libcurl_consistency.pytest_support.observed import observe_http_observed_for_id
+from tests.libcurl_consistency.pytest_support.observe_raw_headers import (
+    normalize_raw_response_lines,
+    raw_response_fields,
+)
 from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
 from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
 
@@ -32,28 +35,7 @@ def _append_req_id(url: str, req_id: str) -> str:
     return f"{url}{sep}id={req_id}"
 
 
-def _normalize_raw_header_lines(raw: bytes) -> list[str]:
-    # headers 使用 latin-1 解码，尽量保持逐字节可比性，避免 utf-8 解码失败影响结果。
-    text = raw.decode("iso-8859-1", errors="replace")
-    out: list[str] = []
-    for line in text.splitlines():
-        line = line.rstrip("\r\n")
-        if not line:
-            continue
-        low = line.lower()
-        if low.startswith("date:") or low.startswith("server:"):
-            continue
-        out.append(line)
-    return out
 
-
-def _raw_header_fields(lines: list[str]) -> dict:
-    blob = "\n".join(lines).encode("utf-8")
-    return {
-        "headers_raw_lines": lines,
-        "headers_raw_len": int(len(blob)),
-        "headers_raw_sha256": hashlib.sha256(blob).hexdigest(),
-    }
 
 
 def _assert_server_headers_shape(lines: list[str]) -> None:
@@ -62,14 +44,14 @@ def _assert_server_headers_shape(lines: list[str]) -> None:
     x_dupe = [l for l in lines if l.lower().startswith("x-dupe:")]
     assert len(set_cookie) == 2, f"Set-Cookie 行数异常: {set_cookie}"
     assert len(x_dupe) == 2, f"X-Dupe 行数异常: {x_dupe}"
-    assert "X-Case: A" in lines, "缺少 X-Case: A"
-    assert "x-case: b" in lines, "缺少 x-case: b"
+    assert any(line.startswith("X-Case: A") for line in lines), "缺少 X-Case: A"
+    assert any(line.startswith("x-case: b") for line in lines), "缺少 x-case: b"
 
 
 def _hes_raw_headers_payload(lines: list[str]) -> dict:
     return {
         "kind": "raw_headers",
-        **_raw_header_fields(lines),
+        **raw_response_fields(lines),
         "set_cookie_count": len([line for line in lines if line.lower().startswith("set-cookie:")]),
         "x_dupe_count": len([line for line in lines if line.lower().startswith("x-dupe:")]),
     }
@@ -89,9 +71,8 @@ def _parse_curl_easy_header_stdout(lines: list[str]) -> dict[str, object]:
         s = (raw or "").rstrip("\r\n")
         if "==" not in s:
             continue
-        s = s.strip()
-        if not s:
-            continue
+        # 空值行以「 == 」结尾，分割前不能去掉末尾的空格。
+        s = s.lstrip()
 
         if s.startswith("- "):
             rest = s[2:]
@@ -104,10 +85,9 @@ def _parse_curl_easy_header_stdout(lines: list[str]) -> dict[str, object]:
                 value = value.rsplit(" (", 1)[0]
             multi.setdefault(name, []).append(value)
         else:
-            rest = s.lstrip()
-            if " == " not in rest:
+            if " == " not in s:
                 continue
-            name, value = rest.split(" == ", 1)
+            name, value = s.split(" == ", 1)
             single[name.strip()] = value.rstrip()
 
     out: dict[str, object] = {}
@@ -165,9 +145,9 @@ def test_p1_resp_headers_raw(env, lc_logs, lc_observe_http, tmp_path):
         baseline["payload"]["response"]["status"] = obs.status
         baseline["payload"]["response"]["http_version"] = proto
         baseline["payload"]["response"]["headers"] = obs.response_headers
-        raw_lines = _normalize_raw_header_lines(baseline_header_file.read_bytes())
+        raw_lines = normalize_raw_response_lines(baseline_header_file.read_bytes())
         _assert_server_headers_shape(raw_lines)
-        baseline["payload"]["response"].update(_raw_header_fields(raw_lines))
+        baseline["payload"]["response"].update(raw_response_fields(raw_lines))
         baseline["payload"]["hes"] = _hes_raw_headers_payload(raw_lines)
         write_json(baseline["path"], baseline["payload"])
 
@@ -194,10 +174,10 @@ def test_p1_resp_headers_raw(env, lc_logs, lc_observe_http, tmp_path):
         qcurl["payload"]["response"]["http_version"] = proto
         qcurl["payload"]["response"]["headers"] = obs.response_headers
 
-        qcurl_header_file = qcurl["path"].parent / "qcurl_run" / "response_headers_0.data"
-        raw_lines = _normalize_raw_header_lines(qcurl_header_file.read_bytes())
+        qcurl_header_file = Path(qcurl["run_dir"]) / "response_headers_0.data"
+        raw_lines = normalize_raw_response_lines(qcurl_header_file.read_bytes())
         _assert_server_headers_shape(raw_lines)
-        qcurl["payload"]["response"].update(_raw_header_fields(raw_lines))
+        qcurl["payload"]["response"].update(raw_response_fields(raw_lines))
         qcurl["payload"]["hes"] = _hes_raw_headers_payload(raw_lines)
         write_json(qcurl["path"], qcurl["payload"])
 
@@ -226,7 +206,7 @@ def test_p1_resp_headers_unfold_1940(env, lc_logs, lc_observe_http, tmp_path):
     P1：响应头 unfold 一致性（curl test1940 语义来源：折叠行 + TAB 的 curl_easy_header 可观测值）。
 
     基线：lib1940（curl_easy_header 输出到 stdout）
-    QCurl：Qt Test（resp_headers_unfold_1940，落盘 headers_unfolded_1940.json）
+    QCurl：rawHeaders()，同名值按返回顺序分组，不推断跨字段行序。
     """
     qt_path = require_qcurl_qttest()
 
@@ -288,17 +268,14 @@ def test_p1_resp_headers_unfold_1940(env, lc_logs, lc_observe_http, tmp_path):
         qcurl["payload"]["response"]["status"] = obs.status
         qcurl["payload"]["response"]["http_version"] = proto
 
-        qcurl_unfolded_path = qcurl["path"].parent / "qcurl_run" / "headers_unfolded_1940.json"
+        qcurl_unfolded_path = Path(qcurl["run_dir"]) / "headers_unfolded_1940.json"
         qcurl_unfolded = json.loads(qcurl_unfolded_path.read_text(encoding="utf-8"))
         qcurl["payload"]["headers_unfolded_1940"] = qcurl_unfolded
         write_json(qcurl["path"], qcurl["payload"])
 
-        qcurl_unfolded_for_compare = {
-            k: v
-            for k, v in qcurl_unfolded.items()
-            if not (v == "" and k not in baseline_unfolded)
-        }
-        assert baseline_unfolded == qcurl_unfolded_for_compare
+        cookies = baseline_unfolded["Set-Cookie"]
+        assert isinstance(cookies, list) and len(cookies) == 3
+        assert qcurl_unfolded == baseline_unfolded
         assert_artifacts_match(baseline["path"], qcurl["path"])
     except Exception:
         if collect_logs:

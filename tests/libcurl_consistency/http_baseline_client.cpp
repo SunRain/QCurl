@@ -1,9 +1,11 @@
 #include "cli_parse.h"
+#include "lc_native_tls_trace.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <curl/curl.h>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -111,22 +113,42 @@ struct ProgressContext
     TransferSummary summary;
 };
 
-bool setHttpVersion(CURL *curl, const std::string &proto)
+std::optional<long> httpVersionOption(const std::string &proto)
 {
     if (proto == "http/1.1") {
-        return curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1) == CURLE_OK;
+        return CURL_HTTP_VERSION_1_1;
     }
     if (proto == "h2") {
-        return curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS) == CURLE_OK;
+        return CURL_HTTP_VERSION_2TLS;
     }
     if (proto == "h3") {
-#ifdef CURL_HTTP_VERSION_3ONLY
-        return curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_3ONLY) == CURLE_OK;
-#else
-        return curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_3) == CURLE_OK;
-#endif
+        return CURL_HTTP_VERSION_3;
     }
-    return false;
+    if (proto == "h3-only") {
+        return CURL_HTTP_VERSION_3ONLY;
+    }
+    return std::nullopt;
+}
+
+const char *httpVersionName(long version)
+{
+    switch (version) {
+        case CURL_HTTP_VERSION_1_0:
+            return "http/1.0";
+        case CURL_HTTP_VERSION_1_1:
+            return "http/1.1";
+        case CURL_HTTP_VERSION_2_0:
+        case CURL_HTTP_VERSION_2TLS:
+            return "h2";
+        case CURL_HTTP_VERSION_3:
+            return "h3";
+        case CURL_HTTP_VERSION_3ONLY:
+            return "h3-only";
+        case CURL_HTTP_VERSION_NONE:
+            return "none";
+        default:
+            return "unknown";
+    }
 }
 
 std::optional<long> tlsMinValue(const std::string &value)
@@ -290,6 +312,35 @@ size_t headerCallback(char *ptr, size_t size, size_t nmemb, void *userdata)
     }
     buf->append(ptr, total);
     return total;
+}
+
+std::string attemptFileName(const std::string &path, int attempt)
+{
+    const std::size_t separator = path.find_last_of("/\\");
+    const std::size_t extension = path.find_last_of('.');
+    const std::size_t suffixAt = extension != std::string::npos
+                                         && (separator == std::string::npos || extension > separator)
+                                     ? extension
+                                     : path.size();
+    return path.substr(0, suffixAt) + "_attempt_" + std::to_string(attempt) + path.substr(suffixAt);
+}
+
+bool copyBinaryFile(const std::string &sourcePath, const std::string &destinationPath)
+{
+    std::error_code error;
+    return std::filesystem::copy_file(sourcePath,
+                                      destinationPath,
+                                      std::filesystem::copy_options::overwrite_existing,
+                                      error)
+           && !error;
+}
+
+bool writeBinaryFile(const std::string &path, const std::string &data)
+{
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(data.data(), static_cast<std::streamsize>(data.size()));
+    output.close();
+    return output.good();
 }
 
 struct BodyStream
@@ -713,7 +764,7 @@ std::optional<Args> parseArgs(int argc, char **argv)
 int printUsage()
 {
     std::cerr
-        << "Usage: qcurl_lc_http_baseline [-V <http/1.1|h2|h3>] [--out <file>]\n"
+        << "Usage: qcurl_lc_http_baseline [-V <http/1.1|h2|h3|h3-only>] [--out <file>]\n"
         << "  [--resolve <host:port:addr[,addr...]>] [--connect-to "
            "<host:port:connect-to-host:connect-to-port>]\n"
         << "  [--allowed-protocols <csv>] [--allowed-redir-protocols <csv>]\n"
@@ -838,6 +889,14 @@ int main(int argc, char **argv)
         curl_global_cleanup();
         std::cerr << "curl_easy_init failed\n";
         return 5;
+    }
+
+    NativeTlsTrace tlsTrace;
+    if (!tlsTrace.configure(curl, args.url, args.proxy.empty() ? "" : args.proxyType)) {
+        std::cerr << "client TLS trace configuration failed\n";
+        curl_easy_cleanup(curl);
+        curl_global_cleanup();
+        return 8;
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, args.url.c_str());
@@ -1195,10 +1254,19 @@ int main(int argc, char **argv)
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &headerCallback);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &headerData);
 
-    if (!setHttpVersion(curl, args.proto)) {
+    const auto requestedVersion = httpVersionOption(args.proto);
+    if (!requestedVersion.has_value()) {
         curl_easy_cleanup(curl);
         curl_global_cleanup();
         std::cerr << "unsupported proto: " << args.proto << "\n";
+        return 6;
+    }
+    const CURLcode versionRc = curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, *requestedVersion);
+    if (versionRc != CURLE_OK) {
+        std::cerr << "HTTP version configuration failed: " << curl_easy_strerror(versionRc)
+                  << " stage=configuration option_curlcode=" << static_cast<int>(versionRc) << "\n";
+        curl_easy_cleanup(curl);
+        curl_global_cleanup();
         return 6;
     }
 
@@ -1287,31 +1355,70 @@ int main(int argc, char **argv)
             bodyStream.reset();
         }
         headerData.clear();
-        std::ofstream out(args.outFile, std::ios::binary | std::ios::trunc);
+        const std::string attemptOutFile = args.repeat > 1 ? attemptFileName(args.outFile, i + 1)
+                                                           : args.outFile;
+        std::ofstream out(attemptOutFile, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
             curl_easy_cleanup(curl);
             curl_global_cleanup();
-            std::cerr << "failed to open output file: " << args.outFile << "\n";
+            std::cerr << "failed to open output file: " << attemptOutFile << "\n";
             return 4;
         }
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out);
         rc = curl_easy_perform(curl);
         out.close();
+        if (!out.good()) {
+            curl_easy_cleanup(curl);
+            curl_global_cleanup();
+            std::cerr << "failed to write output file: " << attemptOutFile << "\n";
+            return 4;
+        }
+
+        if (args.repeat > 1) {
+            const std::string attemptHeaderFile = attemptFileName(args.headerOutFile, i + 1);
+            if (!args.headerOutFile.empty() && !writeBinaryFile(attemptHeaderFile, headerData)) {
+                curl_easy_cleanup(curl);
+                curl_global_cleanup();
+                std::cerr << "failed to write header output file: " << attemptHeaderFile << "\n";
+                return 4;
+            }
+            if (!copyBinaryFile(attemptOutFile, args.outFile)) {
+                curl_easy_cleanup(curl);
+                curl_global_cleanup();
+                std::cerr << "failed to copy final attempt output to: " << args.outFile << "\n";
+                return 4;
+            }
+        }
         if (rc != CURLE_OK) {
             break;
         }
     }
-    long httpCode = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    if (!tlsTrace.recordResult(curl, rc)) {
+        std::cerr << "failed to write native diagnostics or TLS trace\n";
+        curl_easy_cleanup(curl);
+        curl_global_cleanup();
+        return 8;
+    }
+    long httpCode                = 0;
+    const CURLcode statusRc      = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    long negotiatedVersion       = CURL_HTTP_VERSION_NONE;
+    const CURLcode versionInfoRc = curl_easy_getinfo(curl,
+                                                     CURLINFO_HTTP_VERSION,
+                                                     &negotiatedVersion);
+    if (statusRc != CURLE_OK || versionInfoRc != CURLE_OK) {
+        std::cerr << "HTTP result query failed\n";
+        curl_easy_cleanup(curl);
+        curl_global_cleanup();
+        return 8;
+    }
+    std::cout << "requested_http_version=" << httpVersionName(*requestedVersion)
+              << " negotiated_http_version=" << httpVersionName(negotiatedVersion) << "\n";
 
-    if (!args.headerOutFile.empty()) {
-        std::ofstream headerOut(args.headerOutFile, std::ios::binary | std::ios::trunc);
-        if (headerOut.is_open()) {
-            headerOut.write(headerData.data(), static_cast<std::streamsize>(headerData.size()));
-            headerOut.close();
-        } else {
-            std::cerr << "failed to open header output file: " << args.headerOutFile << "\n";
-        }
+    if (!args.headerOutFile.empty() && !writeBinaryFile(args.headerOutFile, headerData)) {
+        curl_easy_cleanup(curl);
+        curl_global_cleanup();
+        std::cerr << "failed to write header output file: " << args.headerOutFile << "\n";
+        return 4;
     }
 
     if (mime) {
@@ -1324,7 +1431,8 @@ int main(int argc, char **argv)
     }
     curl_easy_cleanup(curl);
 
-    std::cerr << "curlcode=" << static_cast<int>(rc) << " http_code=" << httpCode << "\n";
+    std::cerr << "curlcode=" << static_cast<int>(rc) << " http_code=" << httpCode
+              << " stage=null\n";
 
     if (!args.progressOutFile.empty()) {
         if (!writeProgressJson(args.progressOutFile, progressCtx.summary)) {

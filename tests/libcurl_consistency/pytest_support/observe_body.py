@@ -128,11 +128,12 @@ class ObserveBodyMixin:
         next_path = f"/redir_target_{status}"
         if req_id:
             next_path = f"{next_path}?id={req_id}"
+        # 下一跳可能由其他线程处理，本跳必须先于重定向响应落盘。
+        self._write_log(status, {"Location": next_path}, body)
         self.send_response(status)  # type: ignore[attr-defined]
         self.send_header("Location", next_path)  # type: ignore[attr-defined]
         self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
         self.end_headers()  # type: ignore[attr-defined]
-        self._write_log(status, {"Location": next_path}, body)
         return bool(body) or True
 
     def _handle_redirect_target(self, status: int) -> bool:
@@ -151,7 +152,7 @@ class ObserveBodyMixin:
         return True
 
     def _handle_range_boundary(self) -> bool:
-        """Serve deterministic range-boundary scenarios."""
+        """提供固定 Range 边界响应；Job 提前拒绝正文也不丢失请求记录。"""
 
         q = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
         scenario = (q.get("scenario", ["n_dash"])[0] or "n_dash").strip().lower()
@@ -160,26 +161,27 @@ class ObserveBodyMixin:
         range_header = str(self.headers.get("range") or "").strip()  # type: ignore[attr-defined]
 
         if scenario == "complete_416":
+            self._write_log(416, {"Content-Range": f"bytes */{total}", "Content-Length": "0"})
             self.send_response(416)  # type: ignore[attr-defined]
             self.send_header("Content-Range", f"bytes */{total}")  # type: ignore[attr-defined]
             self.send_header("Content-Length", "0")  # type: ignore[attr-defined]
             self.end_headers()  # type: ignore[attr-defined]
-            self._write_log(416, {"Content-Range": f"bytes */{total}", "Content-Length": "0"})
             return True
 
         if scenario == "mismatch_start":
             start = 5
             content = body[start:]
+            # 这里只记录请求及响应头，正文实收量由客户端独立证明。
+            self._write_log(
+                206,
+                {"Content-Range": f"bytes {start}-{total - 1}/{total}", "Content-Length": str(len(content))},
+            )
             self.send_response(206)  # type: ignore[attr-defined]
             self.send_header("Content-Range", f"bytes {start}-{total - 1}/{total}")  # type: ignore[attr-defined]
             self.send_header("Content-Type", "application/octet-stream")  # type: ignore[attr-defined]
             self.send_header("Content-Length", str(len(content)))  # type: ignore[attr-defined]
             self.end_headers()  # type: ignore[attr-defined]
             self.wfile.write(content)  # type: ignore[attr-defined]
-            self._write_log(
-                206,
-                {"Content-Range": f"bytes {start}-{total - 1}/{total}", "Content-Length": str(len(content))},
-            )
             return True
 
         start = 0
@@ -191,6 +193,10 @@ class ObserveBodyMixin:
         start = max(0, min(start, total))
         content = body[start:]
         status = 206 if range_header else 200
+        resp_headers = {"Content-Length": str(len(content))}
+        if status == 206:
+            resp_headers["Content-Range"] = f"bytes {start}-{total - 1}/{total}"
+        self._write_log(status, resp_headers)
         self.send_response(status)  # type: ignore[attr-defined]
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{total - 1}/{total}")  # type: ignore[attr-defined]
@@ -199,8 +205,4 @@ class ObserveBodyMixin:
         self.end_headers()  # type: ignore[attr-defined]
         if content:
             self.wfile.write(content)  # type: ignore[attr-defined]
-        resp_headers = {"Content-Length": str(len(content))}
-        if status == 206:
-            resp_headers["Content-Range"] = f"bytes {start}-{total - 1}/{total}"
-        self._write_log(status, resp_headers)
         return True

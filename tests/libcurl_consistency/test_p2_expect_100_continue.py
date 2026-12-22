@@ -6,6 +6,7 @@ P2：`Expect: 100-continue` 一致性。
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from pathlib import Path
@@ -15,7 +16,9 @@ import pytest
 from tests.libcurl_consistency.pytest_support.artifacts import build_request_semantic, write_json
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
-from tests.libcurl_consistency.pytest_support.observed import observe_http_observed_list_for_id
+from tests.libcurl_consistency.pytest_support.observed import (
+    observe_http_observed_list_for_id,
+)
 from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
 from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
 
@@ -32,6 +35,57 @@ def _env_int(name: str, default: int) -> int:
         return int(raw)
     except ValueError:
         return int(default)
+
+
+def _raw_observations(observe_log: Path, req_id: str, expected_count: int) -> list[dict]:
+    entries = [
+        json.loads(line)
+        for line in observe_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    matches = [entry for entry in entries if entry.get("id") == req_id]
+    if len(matches) != expected_count:
+        raise AssertionError(
+            f"observe 记录数不匹配：id={req_id}, got={len(matches)}, expected={expected_count}"
+        )
+    return matches
+
+
+def _request_from_observation(entry: dict, observed) -> dict:
+    request = build_request_semantic(
+        observed.method, observed.url, observed.headers, b""
+    )
+    if type(entry.get("request_body_read")) is not bool:
+        raise AssertionError("服务端未记录请求体是否实际读取")
+    if entry["request_body_read"]:
+        request["body_len"] = int(entry["body_len"])
+        request["body_sha256"] = str(entry["body_sha256"])
+    else:
+        assert entry["body_len"] is None, "417 首跳未读，原始正文长度必须未知"
+        assert entry["body_sha256"] is None, "417 首跳未读，原始正文摘要必须未知"
+        request["body_len"] = entry["body_len"]
+        request["body_sha256"] = entry["body_sha256"]
+    return request
+
+
+def _response_from_observation(entry: dict, proto: str) -> dict:
+    observed_proto = str(entry.get("http_version") or "").lower()
+    if observed_proto != proto:
+        raise AssertionError(
+            f"服务端实际请求协议与用例输入不同：{observed_proto!r} != {proto!r}"
+        )
+    if type(entry.get("response_body_len")) is not int:
+        raise AssertionError("服务端未记录逐跳响应体字节数")
+    digest = entry.get("response_body_sha256")
+    if not isinstance(digest, str):
+        raise AssertionError("服务端未记录逐跳响应体摘要")
+    return {
+        "status": int(entry["status"]),
+        "http_version": observed_proto,
+        "headers": dict(entry.get("response_headers") or {}),
+        "body_len": entry["response_body_len"],
+        "body_sha256": digest,
+    }
 
 
 def _hes_expect100_payload(obs_list, proto: str, final_body_len: int, final_body_sha: str) -> dict:
@@ -102,38 +156,32 @@ def _run_expect100_417_retry_once(
     )
 
     obs_list = observe_http_observed_list_for_id(observe_log, baseline_req_id, expected_count=2)
+    raw_list = _raw_observations(observe_log, baseline_req_id, expected_count=2)
     assert [o.method for o in obs_list] == ["PUT", "PUT"]
     assert [int(o.status) for o in obs_list] == [417, 200]
     assert "100-continue" in str(obs_list[0].headers.get("expect") or "").lower()
     assert "expect" not in obs_list[1].headers
+    assert raw_list[0]["request_body_read"] is False
+    assert raw_list[1]["request_body_read"] is True
+    assert int(raw_list[1]["body_len"]) == upload_size
+    assert [int(entry["status"]) for entry in raw_list] == [417, 200]
 
     baseline["payload"]["requests"] = [
-        build_request_semantic(obs.method, obs.url, obs.headers, b"" if "expect" in obs.headers else body)
-        for obs in obs_list
+        _request_from_observation(entry, observed)
+        for entry, observed in zip(raw_list, obs_list)
     ]
     baseline["payload"]["responses"] = [
-        {
-            "status": int(obs_list[0].status),
-            "http_version": proto,
-            "headers": dict(obs_list[0].response_headers),
-            "body_len": 0,
-            "body_sha256": "",
-        },
-        {
-            "status": int(obs_list[1].status),
-            "http_version": proto,
-            "headers": dict(obs_list[1].response_headers),
-            "body_len": int(baseline["payload"]["response"].get("body_len") or 0),
-            "body_sha256": str(baseline["payload"]["response"].get("body_sha256") or ""),
-        },
+        _response_from_observation(entry, proto) for entry in raw_list
     ]
     baseline["payload"]["request"]["method"] = obs_list[0].method
     baseline["payload"]["request"]["url"] = obs_list[0].url
     baseline["payload"]["request"]["headers"] = obs_list[0].headers
+    baseline["payload"]["request"] = dict(baseline["payload"]["requests"][-1])
     baseline["payload"]["response"]["status"] = obs_list[-1].status
     baseline["payload"]["response"]["http_version"] = proto
     baseline["payload"]["response"]["headers"] = obs_list[-1].response_headers
     assert int(baseline["payload"]["response"].get("body_len") or 0) == upload_size
+    assert baseline["payload"]["response"]["body_sha256"] == raw_list[-1]["response_body_sha256"]
     baseline["payload"]["hes"] = _hes_expect100_payload(
         obs_list,
         proto,
@@ -164,38 +212,32 @@ def _run_expect100_417_retry_once(
     )
 
     obs_list = observe_http_observed_list_for_id(observe_log, qcurl_req_id, expected_count=2)
+    raw_list = _raw_observations(observe_log, qcurl_req_id, expected_count=2)
     assert [o.method for o in obs_list] == ["PUT", "PUT"]
     assert [int(o.status) for o in obs_list] == [417, 200]
     assert "100-continue" in str(obs_list[0].headers.get("expect") or "").lower()
     assert "expect" not in obs_list[1].headers
+    assert raw_list[0]["request_body_read"] is False
+    assert raw_list[1]["request_body_read"] is True
+    assert int(raw_list[1]["body_len"]) == upload_size
+    assert [int(entry["status"]) for entry in raw_list] == [417, 200]
 
     qcurl["payload"]["requests"] = [
-        build_request_semantic(obs.method, obs.url, obs.headers, b"" if "expect" in obs.headers else body)
-        for obs in obs_list
+        _request_from_observation(entry, observed)
+        for entry, observed in zip(raw_list, obs_list)
     ]
     qcurl["payload"]["responses"] = [
-        {
-            "status": int(obs_list[0].status),
-            "http_version": proto,
-            "headers": dict(obs_list[0].response_headers),
-            "body_len": 0,
-            "body_sha256": "",
-        },
-        {
-            "status": int(obs_list[1].status),
-            "http_version": proto,
-            "headers": dict(obs_list[1].response_headers),
-            "body_len": int(qcurl["payload"]["response"].get("body_len") or 0),
-            "body_sha256": str(qcurl["payload"]["response"].get("body_sha256") or ""),
-        },
+        _response_from_observation(entry, proto) for entry in raw_list
     ]
     qcurl["payload"]["request"]["method"] = obs_list[0].method
     qcurl["payload"]["request"]["url"] = obs_list[0].url
     qcurl["payload"]["request"]["headers"] = obs_list[0].headers
+    qcurl["payload"]["request"] = dict(qcurl["payload"]["requests"][-1])
     qcurl["payload"]["response"]["status"] = obs_list[-1].status
     qcurl["payload"]["response"]["http_version"] = proto
     qcurl["payload"]["response"]["headers"] = obs_list[-1].response_headers
     assert int(qcurl["payload"]["response"].get("body_len") or 0) == upload_size
+    assert qcurl["payload"]["response"]["body_sha256"] == raw_list[-1]["response_body_sha256"]
     qcurl["payload"]["hes"] = _hes_expect100_payload(
         obs_list,
         proto,

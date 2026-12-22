@@ -6,11 +6,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any, Dict, Iterable, Optional, Tuple
 
 
 ARTIFACTS_SCHEMA = "qcurl-lc/artifacts@v1"
 _SENSITIVE_COMMAND_OPTIONS = frozenset({"--key-pass", "--pass", "--password", "--proxy-pass"})
+_CURLINFO_RE = re.compile(
+    r"curlcode=(?P<curlcode>\d+)\s+http_code=(?P<http_code>\d+)"
+    r"(?:\s+stage=(?P<stage>[a-z_]+))?"
+)
 
 
 def redact_command_args(args: Iterable[str]) -> list[str]:
@@ -34,31 +39,176 @@ def redact_command_args(args: Iterable[str]) -> list[str]:
         redacted.append(value)
     return redacted
 
-def apply_error_namespaces(payload: Dict[str, Any],
-                           *,
-                           kind: str,
-                           http_status: int,
-                           curlcode: Optional[int] = None,
-                           http_code: Optional[int] = None) -> None:
-    """
-    为 artifacts 增加 error 的 observed/derived 命名空间。
+def apply_error_namespaces(
+    payload: Dict[str, Any],
+    *,
+    kind: str,
+    http_status: Optional[int],
+    curlcode: Optional[int] = None,
+    http_code: Optional[int] = None,
+    network_error: Optional[int] = None,
+    stage: Optional[str] = None,
+    contract: Optional[str] = None,
+) -> None:
+    """将实际诊断保存在 observed，分类单独保存在 derived，不互相推导。"""
 
-    口径：
-    - observed：来自服务端/协议栈可直接观测的数据（如 http_status/http_code）
-    - derived：由测试/对照逻辑推导或归一化的数据（如 kind/curlcode）
-    """
-    observed: Dict[str, Any] = payload.get("observed") if isinstance(payload.get("observed"), dict) else {}
-    derived: Dict[str, Any] = payload.get("derived") if isinstance(payload.get("derived"), dict) else {}
+    observed = payload.get("observed") if isinstance(payload.get("observed"), dict) else {}
+    derived = payload.get("derived") if isinstance(payload.get("derived"), dict) else {}
     observed["error"] = {
-        "http_status": int(http_status),
-        **({"http_code": int(http_code)} if http_code is not None else {}),
+        "http_status": http_status,
+        "curlcode": curlcode,
+        "http_code": http_code,
+        "network_error": network_error,
+        "stage": stage,
     }
-    derived["error"] = {
-        "kind": str(kind),
-        **({"curlcode": int(curlcode)} if curlcode is not None else {}),
-    }
+    derived["error"] = {"kind": kind}
     payload["observed"] = observed
     payload["derived"] = derived
+    payload["error_contract"] = contract if contract is not None else "native"
+
+
+def read_native_diagnostics(result: Dict[str, Any]) -> Dict[str, Any]:
+    """严格读取原生进程唯一的实际诊断行，不使用进程退出码或场景预期。"""
+
+    payload = result["payload"]
+    lines: list[str] = []
+    for stream in ("stdout", "stderr"):
+        value = payload.get(stream)
+        if not isinstance(value, list) or not all(isinstance(line, str) for line in value):
+            raise AssertionError(f"原生 {stream} 缺失或格式无效")
+        lines.extend(line for chunk in value for line in chunk.splitlines())
+    candidates = [line.strip() for line in lines if "curlcode=" in line or "http_code=" in line]
+    if len(candidates) > 1:
+        raise AssertionError("原生输出含多个 curlcode/http_code 诊断行")
+    if candidates:
+        match = _CURLINFO_RE.fullmatch(candidates[0])
+        if not match:
+            raise AssertionError(f"原生诊断行格式无效: {candidates[0]!r}")
+        return {
+            "curlcode": int(match["curlcode"]),
+            "http_code": int(match["http_code"]),
+            "network_error": None,
+            "stage": None if match["stage"] in (None, "null") else match["stage"],
+        }
+    stage = "configuration" if any(
+        marker in line.lower()
+        for line in lines
+        for marker in ("curl_easy_setopt(", "forced unsupported option:", "unsupported tls ")
+    ) else None
+    if stage is None:
+        raise AssertionError("原生输出无 CURLINFO 结果且无可证配置拒绝")
+    return {"curlcode": None, "http_code": None, "network_error": None, "stage": stage}
+
+
+# 这些是具体机制的双方独立断言，不是按错误大类忽略原生码。
+_ERROR_CONTRACTS = {
+    "direct_cancel": ("cancel", (42, 200), (None, 200, 42)),
+    "url_preflight": ("url", (3, 0), (None, 0, 3)),
+    "proxy_tls_configuration": ("proxy_tls", (None, None), (None, 0, 3)),
+}
+
+
+def error_observation_violations(payload: Dict[str, Any]) -> list[str]:
+    """校验独立实测诊断；双方共同丢字段也不得被比较为相等。"""
+
+    observed_ns, derived_ns = payload.get("observed"), payload.get("derived")
+    observed = observed_ns.get("error") if isinstance(observed_ns, dict) else None
+    derived = derived_ns.get("error") if isinstance(derived_ns, dict) else None
+    contract = payload.get("error_contract")
+    snapshot_diffs = _diagnostic_snapshot_violations(payload)
+    if observed is None and derived is None and contract is None:
+        return snapshot_diffs
+    if not isinstance(observed, dict) or not isinstance(derived, dict):
+        return ["observed.error/derived.error missing or invalid"]
+    diffs: list[str] = snapshot_diffs
+    nullable_native = payload.get("runner") == "libcurl" and contract == "proxy_tls_configuration"
+    for field in ("http_status", "http_code", "curlcode", "network_error", "stage"):
+        if field not in observed:
+            diffs.append(f"observed.error.{field} missing")
+            continue
+        value = observed[field]
+        if field == "stage":
+            valid = value is None or (isinstance(value, str) and bool(value))
+        elif field == "curlcode" and payload.get("runner") == "qcurl":
+            valid = (value is None and contract in _ERROR_CONTRACTS) or (type(value) is int and value >= 0)
+        elif field == "network_error" and payload.get("runner") == "libcurl":
+            valid = value is None
+        else:
+            valid = (nullable_native and value is None) or (type(value) is int and value >= 0)
+        if not valid:
+            diffs.append(f"observed.error.{field} invalid: {value!r}")
+    if not isinstance(derived.get("kind"), str) or not derived["kind"]:
+        diffs.append("derived.error.kind missing or invalid")
+    if "curlcode" in derived:
+        diffs.append("derived.error.curlcode is not an observed diagnostic")
+    response = payload.get("response", {})
+    if response and observed.get("http_code") not in (None, response.get("status")):
+        diffs.append("observed.error.http_code contradicts response.status")
+    if observed.get("http_status") != observed.get("http_code"):
+        diffs.append("observed.error.http_status contradicts http_code")
+    if (payload.get("runner") == "qcurl" and observed.get("curlcode") == 0
+            and type(observed.get("http_code")) is int
+            and 400 <= observed["http_code"] < 600
+            and observed.get("network_error") != observed["http_code"]):
+        diffs.append("observed.error.network_error contradicts completed HTTP error")
+    for key in ("diagnostics", "native_diagnostic"):
+        snapshot = payload.get(key)
+        if isinstance(snapshot, dict):
+            for field in ("curlcode", "http_code", "network_error", "stage"):
+                if field in snapshot and snapshot[field] != observed.get(field):
+                    diffs.append(f"{key}.{field} contradicts observed.error.{field}")
+    if contract == "mtls_missing_certificate":
+        from .tls_evidence import mtls_rejection_violations
+        diffs.extend(mtls_rejection_violations(payload))
+        return diffs
+    if contract == "native":
+        return diffs
+    diffs.extend(_error_contract_violations(payload, observed, derived, contract))
+    return diffs
+
+
+def _diagnostic_snapshot_violations(payload: dict) -> list[str]:
+    from .diagnostics import native_diagnostic_violations, qcurl_diagnostic_violations
+
+    diffs = []
+    if payload.get("runner") == "qcurl" and "diagnostics" in payload:
+        diffs.extend(qcurl_diagnostic_violations(payload["diagnostics"]))
+    if "native_query" in payload:
+        diffs.extend(native_diagnostic_violations(payload["native_query"]))
+        observed = payload.get("observed", {}).get("error")
+        if isinstance(observed, dict) and isinstance(payload["native_query"], dict):
+            for key in ("curlcode", "http_code"):
+                if payload["native_query"].get(key) != observed.get(key):
+                    diffs.append(f"native_query.{key} contradicts actual diagnostic")
+    return diffs
+
+
+def _error_contract_violations(payload: Dict[str, Any], observed: Dict[str, Any],
+                               derived: Dict[str, Any], contract: object) -> list[str]:
+    if not isinstance(contract, str) or contract not in _ERROR_CONTRACTS:
+        return [f"unknown or missing error_contract: {contract!r}"]
+    kind, native, qcurl = _ERROR_CONTRACTS[contract]
+    runner = payload.get("runner")
+    if runner not in ("libcurl", "qcurl"):
+        return ["error_contract requires libcurl/qcurl runner"]
+    fields = ("curlcode", "http_code", "network_error") if runner == "qcurl" else ("curlcode", "http_code")
+    expected = qcurl if runner == "qcurl" else native
+    diffs = [
+        f"{contract} observed.error.{field} mismatch: {observed.get(field)!r} != {value!r}"
+        for field, value in zip(fields, expected)
+        if observed.get(field) != value
+    ]
+    if derived.get("kind") != kind:
+        diffs.append(f"{contract} derived.error.kind mismatch: {derived.get('kind')!r} != {kind!r}")
+    if observed.get("http_status") != expected[1]:
+        diffs.append(f"{contract} observed.error.http_status mismatch")
+    stage = observed.get("stage")
+    if contract == "proxy_tls_configuration" and runner == "libcurl":
+        if stage != "configuration":
+            diffs.append("proxy_tls_configuration requires confirmed native configuration stage")
+    elif stage not in (None, "transfer" if contract == "direct_cancel" else "configuration"):
+        diffs.append(f"{contract} observed.error.stage mismatch: {stage!r}")
+    return diffs
 
 
 def artifacts_root(env) -> Path:

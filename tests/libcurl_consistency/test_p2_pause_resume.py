@@ -158,7 +158,7 @@ def test_p2_pause_resume_h2(env, lc_logs, tmp_path):
         qcurl["payload"]["response"]["status"] = obs.status
         qcurl["payload"]["response"]["http_version"] = obs.http_version
 
-        pause_resume_path = qcurl["path"].parent / "qcurl_run" / "pause_resume.json"
+        pause_resume_path = Path(qcurl["run_dir"]) / "pause_resume.json"
         qcurl_pause = json.loads(pause_resume_path.read_text(encoding="utf-8"))
         qcurl["payload"]["pause_resume"] = qcurl_pause
         write_json(qcurl["path"], qcurl["payload"])

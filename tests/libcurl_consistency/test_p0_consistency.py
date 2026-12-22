@@ -16,7 +16,11 @@ import pytest
 from tests.libcurl_consistency.pytest_support.baseline import run_libtest_case
 from tests.libcurl_consistency.pytest_support.case_defs import P0_CASES
 from tests.libcurl_consistency.pytest_support.compare import assert_artifacts_match
-from tests.libcurl_consistency.pytest_support.artifacts import sha256_file, write_json
+from tests.libcurl_consistency.pytest_support.compare_sections import ordered_http_observations
+from tests.libcurl_consistency.pytest_support.artifacts import (
+    sha256_file,
+    write_json,
+)
 from tests.libcurl_consistency.pytest_support.observed import (
     httpd_observed_for_id,
     httpd_observed_list_for_id,
@@ -25,11 +29,15 @@ from tests.libcurl_consistency.pytest_support.observed import (
     ws_observed_for_id,
 )
 from tests.libcurl_consistency.pytest_support.qcurl_runner import require_qcurl_qttest, run_qt_test
-from tests.libcurl_consistency.pytest_support.service_logs import collect_service_logs_for_case, should_collect_service_logs
+from tests.libcurl_consistency.pytest_support.service_logs import (
+    collect_service_logs_for_case,
+    should_collect_service_logs,
+)
 
 
 def _fmt_args(template: List[str], ctx: Dict) -> List[str]:
     return [str(x).format(**ctx) for x in template]
+
 
 def _append_req_id(url: str, req_id: str) -> str:
     sep = "&" if "?" in url else "?"
@@ -54,8 +62,7 @@ def _download_files_for_baseline(env, client_name: str, count: int) -> List[Path
     return [run_dir / f"download_{i}.data" for i in range(count)]
 
 
-def _download_files_for_qcurl(qcurl_artifact_path: Path, count: int) -> List[Path]:
-    run_dir = qcurl_artifact_path.parent / "qcurl_run"
+def _download_files_for_qcurl(run_dir: Path, count: int) -> List[Path]:
     return [run_dir / f"download_{i}.data" for i in range(count)]
 
 
@@ -71,6 +78,8 @@ def _response_items_from_files(files: List[Path], *, proto: str, status: int) ->
             "body_sha256": str(body_sha256),
         })
     return items
+
+
 
 
 def _build_request_proto(case_id: str, defaults: Dict) -> Dict:
@@ -231,6 +240,7 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
                         include_content_length=include_content_length,
                     )
                 assert obs.http_version == expected_proto
+                assert obs.status == (206 if require_range else 200)
                 baseline["payload"]["request"]["method"] = obs.method
                 baseline["payload"]["request"]["url"] = obs.url
                 baseline["payload"]["request"]["headers"] = obs.headers
@@ -255,18 +265,16 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
                             expected_count=expected_requests,
                             include_content_length=include_content_length,
                         )
-                    # 以 key 排序稳定化，避免并发/完成顺序差异干扰对比。
-                    obs_list_sorted = sorted(
-                        obs_list,
-                        key=lambda o: (
-                            o.url,
-                            o.method,
-                            str(sorted((o.headers or {}).items())),
-                        ),
+                    obs_list_sorted = ordered_http_observations(
+                        obs_list, proto=expected_proto, range_resume=require_range
                     )
                     body = req_meta.get("body") or b""
                     import hashlib
                     body_sha256 = hashlib.sha256(body).hexdigest() if body else ""
+                    baseline["payload"]["observed"] = {"http_exchange_sequence": [{
+                        "method": item.method, "url": item.url, "headers": item.headers,
+                        "status": item.status, "http_version": item.http_version,
+                    } for item in obs_list_sorted]}
                     baseline["payload"]["requests"] = [{
                         "method": o.method,
                         "url": o.url,
@@ -325,6 +333,7 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
                         include_content_length=include_content_length,
                     )
                 assert obs.http_version == expected_proto
+                assert obs.status == (206 if require_range else 200)
                 qcurl["payload"]["request"]["method"] = obs.method
                 qcurl["payload"]["request"]["url"] = obs.url
                 qcurl["payload"]["request"]["headers"] = obs.headers
@@ -349,17 +358,16 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
                             expected_count=expected_requests,
                             include_content_length=include_content_length,
                         )
-                    obs_list_sorted = sorted(
-                        obs_list,
-                        key=lambda o: (
-                            o.url,
-                            o.method,
-                            str(sorted((o.headers or {}).items())),
-                        ),
+                    obs_list_sorted = ordered_http_observations(
+                        obs_list, proto=expected_proto, range_resume=require_range
                     )
                     body = req_meta.get("body") or b""
                     import hashlib
                     body_sha256 = hashlib.sha256(body).hexdigest() if body else ""
+                    qcurl["payload"]["observed"] = {"http_exchange_sequence": [{
+                        "method": item.method, "url": item.url, "headers": item.headers,
+                        "status": item.status, "http_version": item.http_version,
+                    } for item in obs_list_sorted]}
                     qcurl["payload"]["requests"] = [{
                         "method": o.method,
                         "url": o.url,
@@ -370,7 +378,7 @@ def test_p0_consistency(case_id, env, lc_logs, request, tmp_path):
 
                 expected_responses = int(qcurl_download_count or 0)
                 if expected_responses > 1:
-                    files = _download_files_for_qcurl(Path(qcurl["path"]), expected_responses)
+                    files = _download_files_for_qcurl(Path(qcurl["run_dir"]), expected_responses)
                     missing = [str(p) for p in files if not p.exists()]
                     if missing:
                         raise AssertionError(f"qcurl missing download files: {missing}")
