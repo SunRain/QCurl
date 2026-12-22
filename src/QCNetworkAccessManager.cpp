@@ -141,6 +141,7 @@ QCNetworkAccessManager::QCNetworkAccessManager(QObject *parent)
 QCNetworkAccessManager::~QCNetworkAccessManager()
 {
     Q_D(QCNetworkAccessManager);
+    *d->cookieCommandsEnabled = false;
     QObject::disconnect(d->scheduler, nullptr, this, nullptr);
     clearMiddlewares();
 }

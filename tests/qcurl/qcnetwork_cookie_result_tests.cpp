@@ -1,4 +1,5 @@
 #include "QCNetworkAccessManager.h"
+#include "QCNetworkLogger.h"
 #include "tst_QCNetworkCookieBridge.h"
 
 #include <QtTest>
@@ -9,6 +10,31 @@ using namespace QCurl;
 
 namespace {
 
+class DispatchOnDestruction final : public QCNetworkLogger
+{
+public:
+    DispatchOnDestruction(QObject *receiver, bool dispatch, bool &destroyed)
+        : m_receiver(receiver)
+        , m_dispatch(dispatch)
+        , m_destroyed(destroyed)
+    {}
+
+    ~DispatchOnDestruction() override
+    {
+        m_destroyed = true;
+        if (m_dispatch) {
+            QCoreApplication::sendPostedEvents(m_receiver, QEvent::MetaCall);
+        }
+    }
+
+    [[nodiscard]] QCNetworkLogResult log(const NetworkLogEntry &) override { return {}; }
+
+private:
+    QObject *m_receiver;
+    bool m_dispatch;
+    bool &m_destroyed;
+};
+
 bool hasCookie(const QList<QCCookie> &cookies, const QByteArray &name, const QByteArray &value)
 {
     return std::any_of(cookies.cbegin(), cookies.cend(), [&](const QCCookie &cookie) {
@@ -17,6 +43,36 @@ bool hasCookie(const QList<QCCookie> &cookies, const QByteArray &name, const QBy
 }
 
 } // namespace
+
+void TestQCNetworkCookieBridge::pendingCommandsDuringDestruction_data()
+{
+    QTest::addColumn<bool>("dispatch");
+    QTest::newRow("normal") << false;
+    QTest::newRow("nested-dispatch") << true;
+}
+
+void TestQCNetworkCookieBridge::pendingCommandsDuringDestruction()
+{
+    QFETCH(bool, dispatch);
+    bool destroyed = false;
+    auto manager   = std::make_unique<QCNetworkAccessManager>();
+    manager->setLogger(
+        QCNetworkLoggerHandle::create<DispatchOnDestruction>(manager.get(), dispatch, destroyed));
+    const auto imported = manager->importCookiesAsync({});
+    const auto exported = manager->exportCookiesAsync();
+    const auto cleared  = manager->clearAllCookiesAsync();
+    QVERIFY(!imported.isFinished() && !exported.isFinished() && !cleared.isFinished());
+    manager.reset();
+    QVERIFY(destroyed);
+    const auto verify = [](const auto &future) {
+        QVERIFY(future.isFinished());
+        QCOMPARE(future.resultCount(), 1);
+        QCOMPARE(future.result().errorCode(), QCCookieAsyncError::ManagerDestroyed);
+    };
+    verify(imported);
+    verify(exported);
+    verify(cleared);
+}
 
 void TestQCNetworkCookieBridge::failureResultPolicyCode_data()
 {
@@ -273,4 +329,8 @@ void TestQCNetworkCookieBridge::testFlushFailureIsPersistenceFailure()
     QCOMPARE(result.policyCode(), QStringLiteral("cookie.persistence_failed"));
     QVERIFY(result.error().contains(QStringLiteral("CURLOPT_COOKIELIST")));
     QVERIFY(!result.error().contains(QStringLiteral("secret")));
+    qunsetenv("QCURL_TEST_FORCE_COOKIE_OPTION_ERROR");
+    const auto exported = manager.exportCookies();
+    QVERIFY(exported.has_value());
+    QVERIFY(hasCookie(*exported, cookie.name(), cookie.value()));
 }

@@ -87,9 +87,14 @@ public:
     void setCookieFilePath(const QString &cookieFilePath,
                            CookieFileModeFlag flag = CookieFileModeFlag::ReadWrite);
 
-    /// 导入 cookies 到当前 manager 的 cookie store（仅在 shareCookies 开启时可用）。
+    /// 导入自带域名的 cookie；须开启 shareCookies。失败语义同显式来源重载。
     [[nodiscard]] bool importCookies(const QList<QCCookie> &cookies);
-    /// 按显式来源补全 cookie 域名，失败时不修改已有 store。
+    /**
+     * @brief 按显式来源补全 cookie 域名，先应用到内存，再尝试持久化。
+     *
+     * 校验或快照失败不改变存储。应用失败时尝试恢复原内容，恢复失败则存储不可用。
+     * 持久化失败时内存可能已更新；返回 false 不保证原内容不变。可通过 error 取得原因。
+     */
     [[nodiscard]] bool importCookies(const QList<QCCookie> &cookies,
                                      const QUrl &originUrl,
                                      QString *error = nullptr);
@@ -109,10 +114,10 @@ public:
     /// 清空当前 manager 的 cookie store（仅在 shareCookies 开启时可用）。
     [[nodiscard]] bool clearAllCookies(QString *error = nullptr);
 
-    /// 在 manager owner thread 异步导入 cookies，并返回唯一的结构化完成结果。
+    /// 在所属线程异步导入，应用与持久化顺序同同步接口。失败阶段见结果的 policyCode()。
     [[nodiscard]] QFuture<QCCookieOperationResult> importCookiesAsync(const QList<QCCookie> &cookies,
                                                                       const QUrl &originUrl);
-    /// 不指定来源的异步 cookie 导入；输入必须自行带有有效域名。
+    /// 不指定来源时输入须带有效域名；同样可能在内存更新后报告持久化失败。
     [[nodiscard]] QFuture<QCCookieOperationResult> importCookiesAsync(const QList<QCCookie> &cookies);
 
     /// 在 manager owner thread 异步导出 cookies，并返回唯一的结构化完成结果。

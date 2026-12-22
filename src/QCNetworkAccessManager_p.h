@@ -82,6 +82,8 @@ public:
     QString cookieFilePath;                                    ///< 共享 cookie 文件路径
     bool schedulerEnabled;                                     ///< 请求调度开关
     QCNetworkRequestScheduler *scheduler;                      ///< manager 持有的调度器子对象
+    // 提交方只复制句柄，启用状态仅在所属线程读写；命令不延长管理器寿命。
+    const std::shared_ptr<bool> cookieCommandsEnabled = std::make_shared<bool>(true);
     QPointer<QCNetworkCache> cache; ///< 外部注入的缓存实例（manager 不持有所有权）
     QCNetworkAccessManager::ShareHandleConfig shareHandleConfig;         ///< share handle 配置
     QCNetworkAccessManager::HstsAltSvcCacheConfig hstsAltSvcCacheConfig; ///< HSTS/Alt-Svc 持久化配置

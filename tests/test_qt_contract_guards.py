@@ -53,11 +53,12 @@ def test_diagnostics_qobject_subclasses_declare_required_macros() -> None:
 
 
 def test_cookie_destroyed_functor_uses_manager_context_and_direct_delivery() -> None:
-    source = _source("src/QCNetworkAccessManagerCookies.cpp")
+    source = _function_definition(
+        _source("src/QCNetworkAccessManagerCookies.cpp"), "runCookieCommandAsync"
+    )
     pattern = re.compile(
         r"QObject::connect\(\s*manager\s*,\s*&QObject::destroyed\s*,\s*manager\s*,"
-        r"\s*\[completion, failure\]\(\)\s*\{.*?\}\s*,\s*Qt::DirectConnection\s*\)",
-        flags=re.DOTALL,
+        r"\s*\w+\s*,\s*Qt::DirectConnection\s*\)",
     )
 
     assert pattern.search(source), (

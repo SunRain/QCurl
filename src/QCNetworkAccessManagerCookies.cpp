@@ -111,6 +111,7 @@ QFuture<Result> finishedFuture(Result result)
 
 template<typename Result, typename Command, typename Failure>
 QFuture<Result> runCookieCommandAsync(QCurl::QCNetworkAccessManager *manager,
+                                      std::weak_ptr<bool> enabled,
                                       Command command,
                                       Failure failure)
 {
@@ -123,20 +124,29 @@ QFuture<Result> runCookieCommandAsync(QCurl::QCNetworkAccessManager *manager,
     auto completion          = std::make_shared<CookieCompletionState<Result>>();
     const auto future        = completion->future();
     auto destroyedConnection = std::make_shared<QMetaObject::Connection>();
-    *destroyedConnection     = QObject::connect(
+    const auto rejectDestroyed = [completion, failure] {
+        completion->complete(
+            failure(QCurl::QCCookieAsyncError::ManagerDestroyed,
+                    QStringLiteral("QCNetworkAccessManager 已销毁，cookie 操作未执行")));
+    };
+    *destroyedConnection = QObject::connect(manager,
+                                            &QObject::destroyed,
+                                            manager,
+                                            rejectDestroyed,
+                                            Qt::DirectConnection);
+    const bool invoked   = QMetaObject::invokeMethod(
         manager,
-        &QObject::destroyed,
-        manager,
-        [completion, failure]() {
-            completion->complete(
-                failure(QCurl::QCCookieAsyncError::ManagerDestroyed,
-                        QStringLiteral("QCNetworkAccessManager 已销毁，cookie 操作未执行")));
-        },
-        Qt::DirectConnection);
-    const bool invoked = QMetaObject::invokeMethod(
-        manager,
-        [completion, destroyedConnection, command = std::move(command), failure]() mutable {
-            if (completion->isCanceled()) {
+        [completion,
+         destroyedConnection,
+         command = std::move(command),
+         failure,
+         enabled,
+         rejectDestroyed]() mutable {
+            // 日志对象析构可推进事件循环，此时 destroyed 信号还没有发出。
+            const auto active = enabled.lock();
+            if (!active || !*active) {
+                rejectDestroyed();
+            } else if (completion->isCanceled()) {
                 completion->complete(failure(QCurl::QCCookieAsyncError::Cancelled,
                                              QStringLiteral("cookie 操作已取消")));
             } else {
@@ -213,7 +223,10 @@ QFuture<QCCookieOperationResult> QCNetworkAccessManagerPrivate::runCookieOperati
     QCNetworkAccessManager *manager, std::function<QCCookieOperationResult()> command)
 {
     return runCookieCommandAsync<QCCookieOperationResult>(
-        manager, std::move(command), [](QCCookieAsyncError code, const QString &message) {
+        manager,
+        cookieCommandsEnabled,
+        std::move(command),
+        [](QCCookieAsyncError code, const QString &message) {
             return QCCookieOperationResult::failure(code, message);
         });
 }
@@ -222,7 +235,10 @@ QFuture<QCCookieExportResult> QCNetworkAccessManagerPrivate::runCookieExportAsyn
     QCNetworkAccessManager *manager, std::function<QCCookieExportResult()> command)
 {
     return runCookieCommandAsync<QCCookieExportResult>(
-        manager, std::move(command), [](QCCookieAsyncError code, const QString &message) {
+        manager,
+        cookieCommandsEnabled,
+        std::move(command),
+        [](QCCookieAsyncError code, const QString &message) {
             return QCCookieExportResult::failure(code, message);
         });
 }

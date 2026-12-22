@@ -11,6 +11,8 @@ private Q_SLOTS:
     void cleanup();
     void failureResultPolicyCode_data();
     void failureResultPolicyCode();
+    void pendingCommandsDuringDestruction_data();
+    void pendingCommandsDuringDestruction();
     void testImportExportRoundTrip();
     void testExportFilter_HostAndPathIsolation();
     void secureCookieExportUsesSafeSchemes_data();
