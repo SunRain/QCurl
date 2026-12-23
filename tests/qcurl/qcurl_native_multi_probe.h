@@ -19,6 +19,7 @@ struct NativeProbeOptions
     QByteArray proxy;
     long ipResolve       = CURL_IPRESOLVE_WHATEVER;
     bool freshConnection = false;
+    bool followLocation  = true;
 };
 
 struct NativeProbeResult
@@ -28,6 +29,8 @@ struct NativeProbeResult
     long newConnections     = 0;
     long proxyConnectStatus = 0;
     QByteArray body;
+    CURLcode retryAfterQueryCode = CURLE_FAILED_INIT;
+    curl_off_t retryAfterSeconds = 0;
 };
 
 // 与 QCurl 链接同一个 DSO；保留真实 multi/share，不能用独立 CLI 冒充暖缓存基线。
@@ -90,6 +93,10 @@ public:
         } else {
             result.code = curl_easy_perform(easy.get());
         }
+        // 查询与传输独立：传输失败仍可能有值，查询失败则不能把初始零值当作结果。
+        result.retryAfterQueryCode = curl_easy_getinfo(easy.get(),
+                                                       CURLINFO_RETRY_AFTER,
+                                                       &result.retryAfterSeconds);
         if (curl_easy_getinfo(easy.get(), CURLINFO_RESPONSE_CODE, &result.status) != CURLE_OK
             || curl_easy_getinfo(easy.get(), CURLINFO_NUM_CONNECTS, &result.newConnections)
                    != CURLE_OK
@@ -151,7 +158,8 @@ private:
                && curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) == CURLE_OK
                && curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 2500L) == CURLE_OK
                && curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1) == CURLE_OK
-               && curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L) == CURLE_OK
+               && curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, options.followLocation ? 1L : 0L)
+                      == CURLE_OK
                && curl_easy_setopt(easy, CURLOPT_IPRESOLVE, options.ipResolve) == CURLE_OK
                && curl_easy_setopt(easy, CURLOPT_FRESH_CONNECT, options.freshConnection ? 1L : 0L)
                       == CURLE_OK

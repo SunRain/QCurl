@@ -1,5 +1,7 @@
 #include "QCNetworkAccessManager.h"
 #include "QCNetworkDownloadToDeviceJob.h"
+#include "QCNetworkHttpVersion.h"
+#include "QCNetworkProxyConfig.h"
 #include "QCNetworkReply.h"
 #include "QCNetworkRequest.h"
 #include "QCNetworkResumableDownloadJob.h"
@@ -8,6 +10,7 @@
 #include "private/QCNetworkRetryPolicy_p.h"
 #include "qcnetwork_retry_policy_test_helper.h"
 #include "qcurl_http_script_server.h"
+#include "qcurl_native_multi_probe.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -40,6 +43,8 @@ private Q_SLOTS:
     void retryAfterSource();
     void retryAfterDualSnapshots_data();
     void retryAfterDualSnapshots();
+    void retryAfterNativeParity_data();
+    void retryAfterNativeParity();
     void retryAfterDateSurvivesCompletion_data();
     void retryAfterDateSurvivesCompletion();
     void incompleteHeaderFailureDiscardsHint();
@@ -202,91 +207,152 @@ void TestQCNetworkRetryBudgetLoopback::retryAfterSource()
     QCOMPARE(reply->readAll().value(), QByteArray("ok"));
 }
 
+namespace {
+
+void verifyRetryAfterSnapshots(QCNetworkReply *reply,
+                               std::optional<std::chrono::milliseconds> finalDelay,
+                               std::chrono::seconds nativeDelay,
+                               int nativeCode)
+{
+    QVERIFY(!reply->finalResponseRetryAfter());
+    QVERIFY(!reply->libcurlRetryAfterSeconds());
+    QVERIFY(!reply->diagnosticCurlCode());
+    QSignalSpy done(reply, &QCNetworkReply::finished);
+    QVERIFY(done.wait(3000));
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(nativeCode));
+    QCOMPARE(reply->libcurlRetryAfterSeconds(), nativeDelay);
+    QCOMPARE(reply->finalResponseRetryAfter(), finalDelay);
+    QTest::qWait(20);
+    QCOMPARE(reply->finalResponseRetryAfter(), finalDelay);
+    QCOMPARE(reply->libcurlRetryAfterSeconds(), nativeDelay);
+    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(nativeCode));
+}
+
+} // namespace
+
 void TestQCNetworkRetryBudgetLoopback::retryAfterDualSnapshots_data()
 {
     QTest::addColumn<QByteArray>("headers");
     QTest::addColumn<QByteArray>("body");
-    QTest::addColumn<bool>("follow");
     QTest::addColumn<qint64>("finalMilliseconds");
     QTest::addColumn<qint64>("nativeSeconds");
     QTest::addColumn<int>("nativeCode");
     const QByteArray ordinary = "HTTP/1.1 503 Unavailable\r\nRetry-After: 9\r\n";
     QTest::newRow("complete") << ordinary + "Content-Length: 0\r\n\r\n"
-                              << QByteArray{} << false << qint64(9000) << qint64(9)
-                              << int(CURLE_OK);
+                              << QByteArray{} << qint64(9000) << qint64(9) << int(CURLE_OK);
     // 末行未进入 native 语义解析时其查询为零，D3 仍按完整字段到达计算。
     QTest::newRow("missing-final-empty-line")
-        << ordinary << QByteArray{} << false << qint64(9000) << qint64(0) << int(CURLE_OK);
+        << ordinary << QByteArray{} << qint64(9000) << qint64(0) << int(CURLE_OK);
     QTest::newRow("htab-status") << QByteArray(
         "HTTP/1.1\t503 Unavailable\r\nRetry-After: 9\r\n\r\n")
-                                 << QByteArray{} << false << qint64(9000) << qint64(9)
-                                 << int(CURLE_OK);
-    QTest::newRow("truncated-last-field") << ordinary + "Retry-After: 12" << QByteArray{} << false
-                                          << qint64(-1) << qint64(9) << int(CURLE_OK);
+                                 << QByteArray{} << qint64(9000) << qint64(9) << int(CURLE_OK);
     QTest::newRow("body-truncated")
         << ordinary + "Content-Length: 8\r\n\r\n"
-        << QByteArray("short") << false << qint64(9000) << qint64(9) << int(CURLE_PARTIAL_FILE);
-    QTest::newRow("failed-follow-has-no-final-response")
-        << QByteArray("HTTP/1.1 302 Found\r\nLocation: /drop\r\nRetry-After: 8\r\n"
-                      "Content-Length: 0\r\n\r\n")
-        << QByteArray{} << true << qint64(-1) << qint64(8) << int(CURLE_GOT_NOTHING);
-    QTest::newRow("interim-only-hint")
-        << QByteArray("HTTP/1.1 103 Early Hints\r\nRetry-After: 11\r\n\r\n"
-                      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-        << QByteArray{} << false << qint64(-1) << qint64(11) << int(CURLE_OK);
+        << QByteArray("short") << qint64(9000) << qint64(9) << int(CURLE_PARTIAL_FILE);
     QTest::newRow("trailer-not-ordinary")
         << QByteArray("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
-        << QByteArray("0\r\nRetry-After: 7\r\n\r\n") << false << qint64(-1) << qint64(0)
-        << int(CURLE_OK);
-    const QByteArray longField = "Retry-After: " + QByteArray(2025, '1');
-    QTest::newRow("trace-id-truncated-last-field") << ordinary + longField << QByteArray{} << false
-                                                   << qint64(-1) << qint64(9) << int(CURLE_OK);
-    QTest::newRow("trace-id-complete-last-field")
-        << ordinary + longField + "\r\n"
-        << QByteArray{} << false << qint64(-1) << qint64(9) << int(CURLE_OK);
+        << QByteArray("0\r\nRetry-After: 7\r\n\r\n") << qint64(-1) << qint64(0) << int(CURLE_OK);
     QTest::newRow("no-hint") << QByteArray("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                             << QByteArray{} << false << qint64(-1) << qint64(0) << int(CURLE_OK);
+                             << QByteArray{} << qint64(-1) << qint64(0) << int(CURLE_OK);
 }
 
 void TestQCNetworkRetryBudgetLoopback::retryAfterDualSnapshots()
 {
     QFETCH(QByteArray, headers);
     QFETCH(QByteArray, body);
-    QFETCH(bool, follow);
     QFETCH(qint64, finalMilliseconds);
     QFETCH(qint64, nativeSeconds);
     QFETCH(int, nativeCode);
-    const bool traceIds = QByteArray(QTest::currentDataTag()).startsWith("trace-id-");
+    HttpScriptServer server({{headers, body}});
+    QVERIFY(server.start());
+    QCNetworkAccessManager manager;
+    auto *reply         = manager.get(QCNetworkRequest(server.url()));
+    const auto expected = finalMilliseconds < 0
+                              ? std::optional<std::chrono::milliseconds>{}
+                              : std::optional(std::chrono::milliseconds(finalMilliseconds));
+    verifyRetryAfterSnapshots(reply, expected, std::chrono::seconds(nativeSeconds), nativeCode);
+    QCOMPARE(server.requests().size(), 1);
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterNativeParity_data()
+{
+    QTest::addColumn<QByteArray>("headers");
+    QTest::addColumn<bool>("follow");
+    QTest::addColumn<bool>("traceIds");
+    QTest::addColumn<int>("status");
+    QTest::addColumn<int>("nativeCode");
+    QTest::newRow("interim-only-hint")
+        << QByteArray("HTTP/1.1 103 Early Hints\r\nRetry-After: 11\r\n\r\n"
+                      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        << false << false << 200 << int(CURLE_OK);
+    QTest::newRow("failed-follow-has-no-final-response")
+        << QByteArray("HTTP/1.1 302 Found\r\nLocation: /drop\r\nRetry-After: 8\r\n"
+                      "Content-Length: 0\r\n\r\n")
+        << true << false << 302 << int(CURLE_GOT_NOTHING);
+    const QByteArray ordinary  = "HTTP/1.1 503 Unavailable\r\nRetry-After: 9\r\n";
+    const QByteArray longField = "Retry-After: " + QByteArray(2025, '1');
+    QTest::newRow("truncated-last-field")
+        << ordinary + "Retry-After: 12" << false << false << 503 << int(CURLE_OK);
+    QTest::newRow("trace-id-truncated-last-field")
+        << ordinary + longField << false << true << 503 << int(CURLE_OK);
+    QTest::newRow("trace-id-complete-last-field") << ordinary + longField + "\r\n"
+                                                  << false << true << 503 << int(CURLE_OK);
+}
+
+void TestQCNetworkRetryBudgetLoopback::retryAfterNativeParity()
+{
+    QFETCH(QByteArray, headers);
+    QFETCH(bool, follow);
+    QFETCH(bool, traceIds);
+    QFETCH(int, status);
+    QFETCH(int, nativeCode);
+    NativeMultiProbe probe;
     if (traceIds) {
         QCOMPARE(curl_global_trace("+lib-ids"), CURLE_OK);
     }
     const auto restoreTrace = qScopeGuard([traceIds] {
         if (traceIds) {
-            curl_global_trace("-lib-ids");
+            QCOMPARE(curl_global_trace("-lib-ids"), CURLE_OK);
         }
     });
-    HttpScriptServer server({{headers, body}, {}});
+    // 两个独立请求使用同一份响应脚本；重定向的第二跳不发送任何响应就断开。
+    QList<HttpScriptServer::Response> script{{headers, {}}};
+    if (follow) {
+        script.append(HttpScriptServer::Response{});
+    }
+    HttpScriptServer server(script + script);
     QVERIFY(server.start());
+    NativeProbeOptions options;
+    options.followLocation = follow;
+    const auto native      = probe.get(server.url(), options);
+    QCOMPARE(native.code, static_cast<CURLcode>(nativeCode));
+    QCOMPARE(native.status, status);
+    QCOMPARE(native.retryAfterQueryCode, CURLE_OK);
+    QCOMPARE(server.requests().size(), script.size());
+
     QCNetworkRequest request(server.url());
+    request.setProxyConfig(QCNetworkProxyConfig{});
+    request.setHttpVersion(QCNetworkHttpVersion::Http1_1);
+    request.setTimeout(2500ms);
     request.setFollowLocation(follow);
     QCNetworkAccessManager manager;
     auto *reply = manager.get(request);
-    QVERIFY(!reply->finalResponseRetryAfter());
-    QVERIFY(!reply->libcurlRetryAfterSeconds());
-    QVERIFY(!reply->diagnosticCurlCode());
-    QSignalSpy done(reply, &QCNetworkReply::finished);
-    QVERIFY(done.wait(3000));
-    QCOMPARE(server.requests().size(), follow ? 2 : 1);
-    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(nativeCode));
-    QCOMPARE(reply->libcurlRetryAfterSeconds(), std::chrono::seconds(nativeSeconds));
-    const auto expected = finalMilliseconds < 0
-                              ? std::optional<std::chrono::milliseconds>{}
-                              : std::optional(std::chrono::milliseconds(finalMilliseconds));
-    QCOMPARE(reply->finalResponseRetryAfter(), expected);
-    QTest::qWait(20);
-    QCOMPARE(reply->finalResponseRetryAfter(), expected);
-    QCOMPARE(reply->libcurlRetryAfterSeconds(), std::chrono::seconds(nativeSeconds));
-    QCOMPARE(reply->diagnosticCurlCode(), std::optional<int>(nativeCode));
+    // 中间响应和重复字段的原生选择由当前 libcurl 决定，最终响应建议必须独立为空。
+    verifyRetryAfterSnapshots(reply,
+                              std::nullopt,
+                              std::chrono::seconds(native.retryAfterSeconds),
+                              nativeCode);
+    QVERIFY(!QTest::currentTestFailed());
+    QCOMPARE(reply->httpStatusCode(), status);
+    QCOMPARE(reply->retryAttemptCount(), 0);
+    QCOMPARE(server.requests().size(), 2 * script.size());
+    if (follow) {
+        QVERIFY(server.requests().at(1).startsWith("GET /drop "));
+        QVERIFY(server.requests().at(3).startsWith("GET /drop "));
+    }
+    qInfo() << "libcurl" << curl_version_info(CURLVERSION_NOW)->version << "Retry-After 原生秒数"
+            << native.retryAfterSeconds << "QCurl 秒数"
+            << reply->libcurlRetryAfterSeconds()->count();
 }
 
 void TestQCNetworkRetryBudgetLoopback::retryAfterDateSurvivesCompletion_data()
