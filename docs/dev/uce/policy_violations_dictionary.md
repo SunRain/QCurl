@@ -11,7 +11,7 @@
 - [policy_violations_dictionary.json](policy_violations_dictionary.json)
 
 schema_version: 1
-last_updated: 2026-09-05
+last_updated: 2026-12-23
 
 ---
 
@@ -26,6 +26,10 @@ last_updated: 2026-09-05
 - 工件：`build/libcurl_consistency/reports/gate_<suite>.json`（或 `--reports-dir` 指定目录）
 - 字段：`policy_violations: string[]`
 - 入口：`python3 tests/libcurl_consistency/run_gate.py --suite p0|p1|p2|all ...`
+
+3) **Sanitizer runner**
+- 工件：`<output-dir>/report.json`，字段 `policy_violations: string[]`。
+- `asan-ubsan-lsan` 成功仅表示 `result=built`，`subject_result=NOT_RUN`，不是检测通过。手动测试另看所选入口的结果。
 
 ---
 
@@ -107,9 +111,15 @@ last_updated: 2026-09-05
 | `skipped_tests` | CRITICAL | EVIDENCE | JUnit 统计 `skipped>0`（Gate 口径：skip=fail）。 | `junit_<suite>.xml`、`gate_<suite>.json` 的 `junit_counts.skipped` |
 | `execution_contract` | CRITICAL | EVIDENCE | 实际执行的用例集合与计划集合不一致（漏跑、多跑或 nodeid 对不上，执行证据不可信）。 | `gate_<suite>.json: execution_contract.violations`、`junit_<suite>.xml` |
 | `evidence_integrity` | CRITICAL | EVIDENCE | 证据文件完整性校验失败（缺失、截断或 digest 不匹配）。 | `gate_<suite>.json: evidence_integrity.errors`、`curl/tests/http/gen/artifacts/` |
-| `sanitizer_config_failed` | HIGH | INFRA | sanitizer 构建树 CMake 配置失败（工具链缺失或参数不受支持），未能进入构建阶段。 | `sanitizers/report.json: configure`、`logs/sanitizer_configure_*.log` |
-| `sanitizer_build_failed` | HIGH | IMPLEMENTATION | sanitizer 构建树编译失败，未能产出可执行 subject。 | `sanitizers/report.json: build`、`logs/sanitizer_build_*.log` |
-| `sanitizer_subject_failed` | HIGH | IMPLEMENTATION | 配置与构建均成功，但 ASan/UBSan/TSan subject 执行失败（检出内存、未定义行为或数据竞争）。 | `sanitizers/report.json: subject_returncode`、`logs/sanitizer_subject_*.log` |
 | `artifacts_schema` | CRITICAL | EVIDENCE | artifacts schema/version 不符合 `qcurl-lc/artifacts@v1` 或 required 字段缺失（避免字段漂移导致误判）。 | `gate_<suite>.json` 的 `postflight_artifacts_schema_check.violations`、对应 `curl/tests/http/gen/artifacts/**/{baseline,qcurl}.json` |
 | `redaction` | CRITICAL | SECURITY | 脱敏扫描发现敏感头明文落盘（Authorization/Cookie 等），必须失败。 | `gate_<suite>.json` 的 `postflight_redaction_scan.violations` |
 | `http3_required` | CRITICAL | INFRA | 设置 `QCURL_REQUIRE_HTTP3=1` 但缺失 HTTP/3 能力（服务端或 curl 不支持），Gate 必须失败。 | `gate_<suite>.json` 的 `preflight_http3_required` |
+
+## 枚举值：Sanitizer（相对 `--output-dir`）
+
+| code | evidence_severity | quality_signal | 含义（触发条件） | 优先定位工件（建议） |
+|---|---|---|---|---|
+| `sanitizer_config_failed` | HIGH | INFRA | sanitizer 构建树 CMake 配置失败，未能进入构建阶段。 | `report.json: configure_returncode`、`logs/configure.log` |
+| `sanitizer_build_failed` | HIGH | IMPLEMENTATION | sanitizer 构建树编译失败，未能产出可执行 subject。 | `report.json: build_returncode`、`logs/build.log` |
+| `sanitizer_preparation_failed` | HIGH | EVIDENCE | 候选身份缺失或改变、构建结果不完整，或手动检测环境准备失败。 | `report.json: candidate_unchanged, candidate_error, execution_error` |
+| `sanitizer_subject_failed` | HIGH | IMPLEMENTATION | 检测任务执行失败或缺少必需执行结果。当前只有 TSan 自动执行；ASan/UBSan/LSan 仅构建不触发此项。 | `report.json: subject_returncode, tsan`、`logs/subject.log` |

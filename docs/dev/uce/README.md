@@ -19,15 +19,12 @@ python3 scripts/run_uce_gate.py --tier pr --build-dir build-uce \
   --run-id "$RUN_ID"
 ```
 
-nightly/soak 的环境组使用本地 httpbin；在同一 shell 中继承 fixture 环境后运行：
+nightly/soak 会自行启动和停止本地 httpbin。确保 Docker 可用，避免与使用同名容器的测试并发运行。普通测试构建的手动命令如下，插桩版本见[插桩构建与手动测试](#7-插桩构建与手动测试)：
 
 ```bash
-./tests/qcurl/httpbin/start_httpbin.sh --write-env build-uce/test-env/httpbin.env
-source build-uce/test-env/httpbin.env
 RUN_ID="local-nightly-$(date -u +%Y%m%dT%H%M%S%NZ)"
 python3 scripts/run_uce_gate.py --tier nightly --build-dir build-uce \
   --run-id "$RUN_ID"
-./tests/qcurl/httpbin/stop_httpbin.sh
 ```
 
 长跑将 tier 改为 soak，并使用新的 run-id；每次重跑必须保留独立证据，不覆盖旧目录。成功需要退出 0、required 合同通过且四件归档独立校验通过，不能只看输出的 PASS 字样。
@@ -64,7 +61,7 @@ python3 scripts/run_uce_gate.py --tier nightly --build-dir build-uce \
 - strace 使用 `-yy` 标注调用时的文件描述符类型，只排除明确的 `AF_UNIX` / `AF_NETLINK`
   本地通信；INET 及类型未知的网络操作仍阻断，包括继承、复制和复用的描述符。仅创建
   套接字的能力探测独立记录，不等同于网络传输。
-- sanitizer 构建在这个 ptrace 子门禁中关闭 LSan；泄漏证据由独立 sanitizer 入口负责，不能把 strace 结果当作泄漏检测通过。
+- `strace` 使用 ptrace，这个子进程会关闭 LSan。要检查泄漏，请在不带 `strace` 的插桩测试中实际运行用例；构建成功或 `strace` 检查通过均不能证明没有泄漏。
 
 ### 2.2 必需 CTest 目标的执行判据
 
@@ -118,7 +115,7 @@ build/evidence/uce/<run-id>.archive-envelope.json
 | HES | 头部 / 压缩 / 时序语义 | raw headers、encoding evidence、专题 report |
 | DCI | 确定性 chaos 注入 | fixed seed + timeline contract |
 | BP | backpressure 语义合同（buffer pressure + user pause/resume） | QtTest `dci_evidence_*.jsonl`（stream=`bp-user-pause`） |
-| SAN-RACE | sanitizer 放大 | ASan / UBSan / LSan / TSAN report |
+| SAN-RACE | 运行时诊断 | 手动执行的 ASan / UBSan / LSan 测试日志，或独立 TSan 报告；仅构建不算检测 |
 | HFG | offline 真实性（netproof） | `strace`、`tc`、`netns` capability 与对应 provider evidence |
 
 ### 4.1 DCI vs BP 边界（避免“混合同类不同确定性层级”）
@@ -169,20 +166,43 @@ capability QtTest（skip=fail）、offline/env/p0、workload/finalize/归档异�
 缺失。至少一次 fresh nightly E2E 必须绑定当前候选 fingerprint，且 manifest、policy report、
 tar 和 archive envelope 均可独立验证；完成前不得把迁移写成“已完成”。
 
-## 7. Sanitizer 放大
+## 7. 插桩构建与手动测试
+
+**构建和测试分开执行。** `asan-ubsan-lsan` 只配置、编译并保存构建记录，不启动 QtTest、CTest 或 UCE。普通 Nightly 工作流也不再构建或运行插桩版本。TSan 仍按下一节执行专用诊断。
+
+从仓库根目录准备独立构建目录。保留一致性测试目标，便于之后复用这份构建。每次构建使用新的报告目录：
 
 ```bash
-python3 scripts/run_uce_sanitizers.py --profile asan-ubsan-lsan \
-  --build-dir build-asan-ubsan-lsan \
-  --output-dir "build/evidence/uce-sanitizers/asan/$(date -u +%Y%m%dT%H%M%S%NZ)"
+RUN_ID="asan-$(date -u +%Y%m%dT%H%M%S%NZ)"
+SAN_BUILD="build-asan-ubsan-lsan-$RUN_ID"
+SAN_OUT="build/evidence/uce-sanitizers/asan/$RUN_ID"
+CC=clang CXX=clang++ python3 scripts/run_uce_sanitizers.py \
+  --profile asan-ubsan-lsan \
+  --build-dir "$SAN_BUILD" --output-dir "$SAN_OUT" --run-id "$RUN_ID"
 ```
 
-`asan-ubsan-lsan` 沿用独立构建与 `run_uce_gate.py --tier nightly`。使用独立 Clang/Ninja sanitizer 构建目录，runner 会按 profile 配置并构建。public-api-slow 的安装 consumer 显式继承 producer 的编译器及编译/链接参数，并记录 verbose 构建和实际运行输出；runner 固定开启泄漏检测与失败退出，报告保留有效 ASan/UBSan/LSan 选项。普通构建与 ASan 构建
-不得指向下面的检测专用 Qt；它也不是 QCurl 消费者的新依赖。
+退出码 `0` 表示构建和环境准备成功。`$SAN_OUT/report.json` 记录 `result=built`、`subject_result=NOT_RUN`、`subject_returncode=null`，**不是检测通过**。配置、编译、候选身份核对或环境文件写入失败时，不要继续使用该次输出。
+
+构建成功后，在同一终端**按需选一条**。括号把检测参数限制在本次测试进程内；`sanitizer.env` 仅导出 `ASAN_OPTIONS`、`UBSAN_OPTIONS`、`LSAN_OPTIONS`，开启泄漏检测和错误退出。只加载自己刚生成的文件。
+
+```bash
+# 单个 QtTest
+(source "$SAN_OUT/sanitizer.env" && "$SAN_BUILD/tests/tst_QCNetworkRequest")
+
+# 严格 CTest：默认离线组；需要其他组时参见构建与测试说明
+(source "$SAN_OUT/sanitizer.env" && python3 scripts/ctest_strict.py --build-dir "$SAN_BUILD")
+
+# 只有显式运行这条命令，才在插桩构建上执行完整 UCE nightly
+(source "$SAN_OUT/sanitizer.env" && python3 scripts/run_uce_gate.py --tier nightly \
+  --build-dir "$SAN_BUILD" --evidence-root "$SAN_OUT/uce" \
+  --run-id "asan-nightly-$(date -u +%Y%m%dT%H%M%S%NZ)")
+```
+
+按所选测试准备[本地服务与测试依赖](../build-and-test.md)；插桩 Nightly 与普通 Nightly 有相同的[启动前提](#启动前提与命令)。手动测试的退出码、日志和 UCE 归档独立于构建报告，不回写 `report.json`。发布材料只记录实际运行的范围，见[发布操作](../release/release-procedure.md#可选发布前推荐任务)。
 
 ### 7.1 检测专用 Qt
 
-以下 TSan 教程提供独立非阻断诊断入口，不属于正式五树集合。未运行记 NOT_RUN，环境缺失或失败须记录实际原因。2.4.0 本轮开发整改不执行 sanitizer；未来正式五树发布仍要求 ASan/UBSan/LSan 与 UCE nightly，不能将本轮执行边界视为发布豁免，具体范围见[当前正式合同](../release/2.4.0-release-contract.md)。
+以下 TSan 教程提供独立非阻断诊断入口。普通 Release 和 ASan 构建不要使用 TSan 专用 Qt；它也不是 QCurl 消费者的新依赖。未运行记 NOT_RUN，环境缺失或失败须记录实际原因，具体范围见[当前正式合同](../release/2.4.0-release-contract.md)。
 
 只给 QCurl 加 `-fsanitize=thread` 不足以观察 Qt 的同步路径。使用与普通构建同版本的
 官方 qtbase，以同一个 Clang 构建 Qt 和 QCurl；不修改 `/usr`、不提高产品最低 Qt 版本。

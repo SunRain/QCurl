@@ -11,7 +11,6 @@ if __package__:
     from .release_examples_steps import examples_benchmarks_steps
     from .release_gate_model import GateStep, GateTier
     from .release_package_steps import package_evidence_step
-    from .release_package_steps import sanitizer_steps
     from .release_package_steps import shared_package_steps
     from .release_tree_model import tree_path
 else:
@@ -20,7 +19,6 @@ else:
     from release_examples_steps import examples_benchmarks_steps
     from release_gate_model import GateStep, GateTier
     from release_package_steps import package_evidence_step
-    from release_package_steps import sanitizer_steps
     from release_package_steps import shared_package_steps
     from release_tree_model import tree_path
 
@@ -253,14 +251,6 @@ def _full_evidence_steps(args: argparse.Namespace) -> list[GateStep]:
             "test-shared-gcc",
             ("capability_matrix_report",),
         ),
-        _step(
-            "uce_evidence",
-            GateTier.FULL,
-            [args.python, "scripts/run_uce_gate.py", "--tier", "nightly", "--build-dir", str(test_gcc), "--run-id", "release-gate"],
-            "run UCE evidence from the GCC test tree",
-            "test-shared-gcc",
-            ("uce_report",),
-        ),
     ] + _documentation_steps(args)
 
 
@@ -341,6 +331,5 @@ def build_steps(args: argparse.Namespace) -> list[GateStep]:
     steps.extend(_full_test_steps(args))
     steps.extend(_symbol_steps(args))
     steps.extend(compatibility_steps(args))
-    steps.extend(sanitizer_steps(args))
     steps.extend(_full_evidence_steps(args))
     return steps

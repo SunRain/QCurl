@@ -102,7 +102,7 @@ ctest --test-dir build -L '^public-api-slow$' --output-on-failure
 - `public-api`：逐头 self-compile、禁止实现泄漏的扫描与机器清单校验。
 - `public-api-slow`：staging install、安装集合/导出检查、隔离 consumer、非默认组件 opt-in 及默认 Core 负向 consumer。不能回落源码 include。
 - 标签是正则，使用锚点避免将两组混为一组。consumer 的独有覆盖与四类合同检查见[公共头边界](architecture/public-header-boundary.md#contract-checks)。
-- static/OFF 的安装、consumer 和生命周期证据由[五树验收](release/release-procedure.md#五树验收与参考)中的 OFF producer 提供，不在 OFF 树运行 CTest。static 与测试开启的组合固定拒绝：`QCURL_STATIC_TESTING_UNSUPPORTED：静态构建不支持测试`；保留负向 configure 检查，不为其提供正向教程。
+- static/OFF 的安装、consumer 和生命周期证据由[四树验收](release/release-procedure.md#四树验收与参考)中的 OFF producer 提供，不在 OFF 树运行 CTest。static 与测试开启的组合固定拒绝：`QCURL_STATIC_TESTING_UNSUPPORTED：静态构建不支持测试`；保留负向 configure 检查，不为其提供正向教程。
 
 Linux 安装面验证的范围：bundled curl + WebSocket ON 是必须保留的合同路径；涉及安装/导出时按需补 system libcurl；WebSocket OFF 只用于能力缺失负向变体，不替代正式完整包证据。日常 system 分支的配置为：
 

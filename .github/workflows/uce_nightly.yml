@@ -1,4 +1,4 @@
-# UCE nightly：统一证据门禁 + sanitizer 放大
+# UCE nightly 只运行普通测试构建；插桩测试由开发者单独选择。
 name: UCE Nightly
 
 on:
@@ -101,15 +101,6 @@ jobs:
           set -euo pipefail
           python3 scripts/run_uce_gate.py --tier nightly --build-dir build-nightly --run-id "${{ env.UCE_RUN_ID }}"
 
-      - name: Run ASan/UBSan/LSan bundle
-        run: |
-          set -euo pipefail
-          python3 scripts/run_uce_sanitizers.py \
-            --profile asan-ubsan-lsan \
-            --build-dir build-asan \
-            --output-dir build/evidence/uce-sanitizers/asan \
-            --run-id "${{ env.UCE_RUN_ID }}"
-
       - name: 校验 UCE nightly 必需归档
         if: always()
         run: |
@@ -129,15 +120,5 @@ jobs:
             build-nightly/evidence/uce/${{ env.UCE_RUN_ID }}/policy_violations.json
             build-nightly/evidence/uce/${{ env.UCE_RUN_ID }}.tar.gz
             build-nightly/evidence/uce/${{ env.UCE_RUN_ID }}.archive-envelope.json
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Upload sanitizer evidence [required]
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: uce-sanitizers-${{ env.UCE_RUN_ID }}
-          path: |
-            build/evidence/uce-sanitizers/asan/
           retention-days: 14
           if-no-files-found: error

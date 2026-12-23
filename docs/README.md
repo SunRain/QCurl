@@ -42,7 +42,7 @@
 
 - [版本与兼容政策](dev/release/versioning-and-compatibility.md)：版本线、Public/Preview、ABI 环境和消费规则。
 - [2.4.0 发布合同](dev/release/2.4.0-release-contract.md)区分开发整改验收与未来正式发布；正式 snapshot / round-trip 不属于本轮开发门槛。
-- [发布操作](dev/release/release-procedure.md)包含未来正式发布时的五树 full/final 验收、首版参考、打包与远端发布命令，不代表这些步骤已执行。
+- [发布操作](dev/release/release-procedure.md)包含未来正式发布时的四树 full/final 验收、首版参考、打包与远端发布命令；ASan/UBSan/LSan 与 UCE nightly 另列为可选发布前推荐任务，不代表这些步骤已执行。
 - [UCE 使用与证据](dev/uce/README.md)：启动、tier、schema 入口与归档判据。
 - [供应链安全](dev/release/supply-chain.md)。
 - [ABI 参考操作](dev/release/stable-abi-contract-and-baseline.md)：首版 capture、自测和后续 patch 的 first/latest 比较。

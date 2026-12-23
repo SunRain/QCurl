@@ -47,7 +47,7 @@ patch 以兼容修复为主，新增能力优先进入下一 minor。兼容新�
 
 每次正式参考必须记录实际 OS、架构、compiler、标准库/GLIBC、Qt/libcurl 的编译和运行版本、配置、开关及 flags。上述信息组成支持 tuple；更换架构、标准库 ABI、Qt ABI、Debug/Release 或功能配置后，不能把不匹配报告当作同一 tuple 的兼容证明。精确输入以该发布参考和 final 证据为准，不能用宿主当前高版本证明最低依赖可用。
 
-Clang、ASan/UBSan/LSan 和 static 继续承担产品验证职责，不据此承诺其二进制与 GCC Release 任意互换。static consumer 验证旧源码重建，shared consumer 另验旧二进制不重编译运行。其他平台或交付配置进入二进制支持范围前，须建立相应参考和验证。
+Clang 和 static 继续承担产品验证职责；ASan/UBSan/LSan 属于可选运行时诊断，不据此承诺其二进制与 GCC Release 任意互换。static consumer 验证旧源码重建，shared consumer 另验旧二进制不重编译运行。其他平台或交付配置进入二进制支持范围前，须建立相应参考和验证。
 
 升级应整体替换来自同一候选的 Core 与 Other Extras；不承诺旧 Other Extras 与新 Core 等任意混装。TestSupport 的 private bridge 不成为公共源码 API，但不能导致已链接旧 TestSupport 的程序失效。
 

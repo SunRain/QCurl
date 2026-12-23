@@ -134,12 +134,12 @@ def test_relocated_current_documentation_passes_without_old_copies(
 @pytest.mark.parametrize(
     "content",
     [
-        "发布使用五棵构建树，其中三棵 ON 树使用固定 bundled curl。",
-        "两棵 release OFF 树验证最低 libcurl；三棵 ON 树验证固定 provider。",
-        "Five-tree release uses two OFF trees and three ON trees.",
+        "发布使用四棵构建树，其中两棵 ON 树使用固定 bundled curl。",
+        "两棵 release OFF 树验证最低 libcurl；两棵 ON 树验证固定 provider。",
+        "Four-tree release uses two OFF trees and two ON trees.",
     ],
 )
-def test_five_tree_provider_subsets_are_not_legacy_topologies(
+def test_four_tree_provider_subsets_are_not_legacy_topologies(
     tmp_path: Path, capsys, content: str
 ) -> None:
     path = tmp_path / "docs/dev/release/release-procedure.md"

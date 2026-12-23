@@ -31,7 +31,7 @@ def test_package_gate_manifest_covers_every_exported_delivery_target() -> None:
     for target in targets.values():
         assert set(target["consumerTests"]) == {"shared", "static"}
         assert target["lifecycleTests"]
-        assert target["sanitizerEvidence"]
+        assert "recommendedSanitizerProfiles" not in target
 
 
 def test_package_gate_rejects_force_disabled_release_candidate(tmp_path: Path) -> None:
@@ -226,23 +226,16 @@ def test_full_release_plan_gates_default_shared_and_static_packages(
         "release-static": tmp_path / "release-static",
         "test-shared-gcc": tmp_path / "test-shared-gcc",
         "test-shared-clang": tmp_path / "test-shared-clang",
-        "asan-ubsan-lsan": tmp_path / "asan-ubsan-lsan",
     }
     for tree_id, path in trees.items():
         build_testing = "OFF" if tree_id.startswith("release-") else "ON"
         shared_libs = "OFF" if tree_id == "release-static" else "ON"
-        compiler = (
-            "clang++"
-            if tree_id in {"test-shared-clang", "asan-ubsan-lsan"}
-            else "g++"
-        )
-        sanitizer = tree_id if tree_id == "asan-ubsan-lsan" else ""
+        compiler = "clang++" if tree_id == "test-shared-clang" else "g++"
         path.mkdir(parents=True)
         (path / "CMakeCache.txt").write_text(
             f"BUILD_TESTING:BOOL={build_testing}\n"
             f"QCURL_BUILD_SHARED_LIBS:BOOL={shared_libs}\n"
-            f"CMAKE_CXX_COMPILER:FILEPATH={compiler}\n"
-            f"QCURL_SANITIZER_PROFILE:STRING={sanitizer}\n",
+            f"CMAKE_CXX_COMPILER:FILEPATH={compiler}\n",
             encoding="utf-8",
         )
     result = run_release_gate.main(
@@ -257,8 +250,6 @@ def test_full_release_plan_gates_default_shared_and_static_packages(
             str(trees["test-shared-gcc"]),
             "--test-shared-clang-build-dir",
             str(trees["test-shared-clang"]),
-            "--asan-ubsan-lsan-build-dir",
-            str(trees["asan-ubsan-lsan"]),
             "--dry-run",
         ]
     )
@@ -287,7 +278,7 @@ def test_full_release_plan_gates_default_shared_and_static_packages(
         "static_install_consumer_report",
         "static_lifecycle_report",
     }
-    assert "package_asan_ubsan_lsan" in steps
+    assert "package_asan_ubsan_lsan" not in steps
     assert "package_tsan" not in steps
     assert "-DQCURL_FORCE_DISABLE_WEBSOCKET_SUPPORT=OFF" in steps["static_configure"][
         "command"

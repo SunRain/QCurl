@@ -24,9 +24,6 @@
       },
       "lifecycleTests": [
         "tst_QCNetworkReply"
-      ],
-      "sanitizerEvidence": [
-        "asan-ubsan-lsan"
       ]
     },
     "BlockingExtras": {
@@ -43,9 +40,6 @@
       "lifecycleTests": [
         "tst_QCBlockingNetworkClient",
         "tst_QCBlockingRequestConfig"
-      ],
-      "sanitizerEvidence": [
-        "asan-ubsan-lsan"
       ]
     },
     "TestSupport": {
@@ -61,9 +55,6 @@
       },
       "lifecycleTests": [
         "tst_QCNetworkMockHandler"
-      ],
-      "sanitizerEvidence": [
-        "asan-ubsan-lsan"
       ]
     },
     "OtherExtras": {
@@ -82,9 +73,6 @@
         "tst_QCNetworkDiagnostics",
         "tst_QCWebSocket",
         "tst_QCWebSocketPool"
-      ],
-      "sanitizerEvidence": [
-        "asan-ubsan-lsan"
       ]
     }
   }

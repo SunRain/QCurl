@@ -16,7 +16,6 @@ from scripts import (
     release_tree_model,
     run_release_gate,
 )
-from scripts.uce_gate.candidate import capture_candidate_fingerprint
 
 
 def test_release_gate_path_resolution_respects_function_size_limit() -> None:
@@ -94,8 +93,6 @@ def test_release_gate_default_skips_abi_compatibility_gate(
             str(tmp_path / "build-tests"),
             "--test-shared-clang-build-dir",
             str(tmp_path / "build-tests-clang"),
-            "--asan-ubsan-lsan-build-dir",
-            str(tmp_path / "build-asan-ubsan-lsan"),
             "--dry-run",
         ]
     )
@@ -227,8 +224,6 @@ def _full_gate_authority_paths(repo: Path, paths: list[Path]) -> list[Path]:
         str(repo / "test-shared-gcc"),
         "--test-shared-clang-build-dir",
         str(repo / "test-shared-clang"),
-        "--asan-ubsan-lsan-build-dir",
-        str(repo / "asan-ubsan-lsan"),
     ]
     for path in paths:
         argv.extend(("--authority", str(path)))
@@ -481,7 +476,7 @@ def test_manifest_rejects_authority_capability_and_command_drift(
             lambda value: value.update(
                 artifacts={"report": {"path": "missing.json", "required": True}}
             ),
-            "required artifact",
+            "unknown required release artifact",
         ),
     ],
 )
@@ -510,7 +505,7 @@ def test_manifest_rejects_required_artifact_content_drift(tmp_path: Path) -> Non
     manifest = release_identity.create_snapshot(
         repo, build_dirs=[], authority_paths=[], commands=[]
     )
-    manifest["artifacts"]["report"] = {
+    manifest["artifacts"]["required_1"] = {
         "path": "artifacts/report.json",
         "required": True,
         "sha256": release_identity.file_sha256(artifact),
@@ -522,7 +517,7 @@ def test_manifest_rejects_required_artifact_content_drift(tmp_path: Path) -> Non
     )
 
     assert not check.valid
-    assert "required artifact digest mismatch: report" in check.reasons
+    assert "required artifact digest mismatch: required_1" in check.reasons
 
 
 def _set_manifest_payload_digest(manifest: dict) -> None:
@@ -569,7 +564,7 @@ def test_required_artifact_requires_regular_file_digest(tmp_path: Path) -> None:
 
     for entry in entries:
         candidate = deepcopy(manifest)
-        candidate["artifacts"] = {"report": entry}
+        candidate["artifacts"] = {"required_1": entry}
         check = release_identity.verify_snapshot(
             candidate, repo, build_dirs=[], authority_paths=[]
         )
@@ -595,7 +590,7 @@ def test_manifest_payload_digest_is_canonical_and_not_self_artifact(
     manifest["gates"]["results"] = {
         "machine_gate": {"result": "pass", "returncode": 0}
     }
-    manifest["artifacts"]["report"] = {
+    manifest["artifacts"]["required_1"] = {
         "path": "artifacts/report.json",
         "required": True,
         "kind": "report",
@@ -617,7 +612,7 @@ def test_manifest_payload_digest_is_canonical_and_not_self_artifact(
 
     for mutation in (
         lambda value: value.pop("manifestPayloadSha256"),
-        lambda value: value["artifacts"]["report"].update(kind="tampered"),
+        lambda value: value["artifacts"]["required_1"].update(kind="tampered"),
         lambda value: value["gates"]["results"]["machine_gate"].update(
             returncode=1
         ),
@@ -692,13 +687,12 @@ def test_release_gate_writes_and_revalidates_machine_pass_manifest(
     )
 
 
-def _three_tree_gate_args(tmp_path: Path) -> tuple[Path, Path, Path, Namespace]:
+def _four_tree_gate_args(tmp_path: Path) -> tuple[Path, Path, Path, Namespace]:
     (tmp_path / "CMakeLists.txt").write_text("project(QCurl VERSION 2.1.0 LANGUAGES CXX)\n", encoding="utf-8")
     release_shared = tmp_path / "release-shared"
     release_static = tmp_path / "release-static"
     test_shared = tmp_path / "test-shared-gcc"
     test_clang = tmp_path / "test-shared-clang"
-    asan = tmp_path / "asan-ubsan-lsan"
     parser = run_release_gate.build_parser()
     args = parser.parse_args(
         [
@@ -712,8 +706,6 @@ def _three_tree_gate_args(tmp_path: Path) -> tuple[Path, Path, Path, Namespace]:
             str(test_shared),
             "--test-shared-clang-build-dir",
             str(test_clang),
-            "--asan-ubsan-lsan-build-dir",
-            str(asan),
         ]
     )
     return release_shared, release_static, test_shared, args
@@ -734,13 +726,12 @@ def _write_build_cache(path: Path, *, build_testing: str, shared_libs: str) -> N
 
 
 def test_full_gate_requires_off_off_on_build_capabilities(tmp_path: Path) -> None:
-    release_shared, release_static, test_shared, args = _three_tree_gate_args(tmp_path)
+    release_shared, release_static, test_shared, args = _four_tree_gate_args(tmp_path)
     trees = {
         "release-shared": release_shared,
         "release-static": release_static,
         "test-shared-gcc": test_shared,
         "test-shared-clang": tmp_path / "test-shared-clang",
-        "asan-ubsan-lsan": tmp_path / "asan-ubsan-lsan",
     }
     for tree_id, path in trees.items():
         _write_tree_capability_cache(path, tree_id)
@@ -753,7 +744,6 @@ def test_full_gate_requires_off_off_on_build_capabilities(tmp_path: Path) -> Non
         (release_static, "OFF"),
         (test_shared, "ON"),
         (trees["test-shared-clang"], "ON"),
-        (trees["asan-ubsan-lsan"], "ON"),
     ):
         cache_path = path / "CMakeCache.txt"
         cache_path.write_text(
@@ -777,7 +767,7 @@ def test_full_gate_requires_off_off_on_build_capabilities(tmp_path: Path) -> Non
 def test_full_gate_routes_release_and_test_steps_to_distinct_trees(
     tmp_path: Path,
 ) -> None:
-    release_shared, release_static, test_shared, args = _three_tree_gate_args(tmp_path)
+    release_shared, release_static, test_shared, args = _four_tree_gate_args(tmp_path)
     run_release_gate._resolve_paths(args, tmp_path)
 
     steps = {step.name: step for step in run_release_gate._selected_steps(args)}
@@ -788,7 +778,6 @@ def test_full_gate_routes_release_and_test_steps_to_distinct_trees(
     assert steps["static_package_evidence"].producer_tree_id == "release-static"
     assert steps["full_ctest"].producer_tree_id == "test-shared-gcc"
     assert steps["clang_ctest"].producer_tree_id == "test-shared-clang"
-    assert steps["package_asan_ubsan_lsan"].producer_tree_id == "asan-ubsan-lsan"
     assert "package_tsan" not in steps
     assert str(release_shared) in " ".join(steps["shared_package_evidence"].command)
     assert str(release_static) in " ".join(steps["static_package_evidence"].command)
@@ -811,7 +800,7 @@ def test_full_gate_routes_release_and_test_steps_to_distinct_trees(
 def test_examples_benchmarks_gate_uses_direct_commands(tmp_path: Path) -> None:
     """示例与基准门禁不得通过 shell 拼接可配置路径或命令。"""
 
-    _, _, test_shared, args = _three_tree_gate_args(tmp_path)
+    _, _, test_shared, args = _four_tree_gate_args(tmp_path)
     run_release_gate._resolve_paths(args, tmp_path)
     steps = {step.name: step for step in run_release_gate._selected_steps(args)}
     gate_build = test_shared / "examples_benchmarks_gate"
@@ -836,14 +825,13 @@ def test_examples_benchmarks_gate_uses_direct_commands(tmp_path: Path) -> None:
     ]
 
 
-def _five_tree_gate_args(tmp_path: Path) -> tuple[Namespace, dict[str, Path]]:
+def _four_tree_registry_gate_args(tmp_path: Path) -> tuple[Namespace, dict[str, Path]]:
     (tmp_path / "CMakeLists.txt").write_text("project(QCurl VERSION 2.1.0 LANGUAGES CXX)\n", encoding="utf-8")
     trees = {
         "release-shared": tmp_path / "release-shared",
         "release-static": tmp_path / "release-static",
         "test-shared-gcc": tmp_path / "test-shared-gcc",
         "test-shared-clang": tmp_path / "test-shared-clang",
-        "asan-ubsan-lsan": tmp_path / "asan-ubsan-lsan",
     }
     parser = run_release_gate.build_parser()
     args = parser.parse_args(
@@ -858,21 +846,18 @@ def _five_tree_gate_args(tmp_path: Path) -> tuple[Namespace, dict[str, Path]]:
             str(trees["test-shared-gcc"]),
             "--test-shared-clang-build-dir",
             str(trees["test-shared-clang"]),
-            "--asan-ubsan-lsan-build-dir",
-            str(trees["asan-ubsan-lsan"]),
         ]
     )
     return args, trees
 
 
-def test_full_gate_requires_all_five_explicit_tree_arguments(tmp_path: Path) -> None:
+def test_full_gate_requires_all_four_explicit_tree_arguments(tmp_path: Path) -> None:
     parser = run_release_gate.build_parser()
     flags = (
         "--release-shared-build-dir",
         "--release-static-build-dir",
         "--test-shared-gcc-build-dir",
         "--test-shared-clang-build-dir",
-        "--asan-ubsan-lsan-build-dir",
     )
     for missing in flags:
         argv = ["--tier", "full"]
@@ -890,8 +875,8 @@ def test_release_gate_rejects_legacy_build_dir_fallback_flags() -> None:
         parser.parse_args(["--build-dir", "build"])
 
 
-def test_full_gate_exposes_fixed_five_tree_registry(tmp_path: Path) -> None:
-    args, trees = _five_tree_gate_args(tmp_path)
+def test_full_gate_exposes_fixed_four_tree_registry(tmp_path: Path) -> None:
+    args, trees = _four_tree_registry_gate_args(tmp_path)
     run_release_gate._resolve_paths(args, tmp_path)
 
     registry = run_release_gate._tree_registry(args)
@@ -902,17 +887,18 @@ def test_full_gate_exposes_fixed_five_tree_registry(tmp_path: Path) -> None:
         assert registry[tree_id]["tree_id"] == tree_id
 
 
-def test_release_tree_contract_uses_clang_for_required_sanitizer_tree() -> None:
+def test_release_tree_contract_keeps_clang_test_tree() -> None:
     specs = release_tree_model.TREE_SPEC_BY_ID
 
-    assert specs["asan-ubsan-lsan"].compiler_family == "clang"
+    assert specs["test-shared-clang"].compiler_family == "clang"
+    assert "asan-ubsan-lsan" not in specs
     assert "tsan" not in specs
 
 
 def test_full_gate_steps_bind_producer_tree_and_required_artifacts(
     tmp_path: Path,
 ) -> None:
-    args, _ = _five_tree_gate_args(tmp_path)
+    args, _ = _four_tree_registry_gate_args(tmp_path)
     run_release_gate._resolve_paths(args, tmp_path)
 
     steps = run_release_gate._selected_steps(args)
@@ -928,7 +914,6 @@ def test_full_gate_steps_bind_producer_tree_and_required_artifacts(
         "release-static",
         "test-shared-gcc",
         "test-shared-clang",
-        "asan-ubsan-lsan",
     }
     assert {
         "parity_report",
@@ -936,27 +921,18 @@ def test_full_gate_steps_bind_producer_tree_and_required_artifacts(
         "static_install_consumer_report",
         "shared_lifecycle_report",
         "static_lifecycle_report",
-        "asan_ubsan_lsan_report",
-        "uce_report",
         "doxygen_report",
         "core_dynamic_symbols",
         "other_extras_dynamic_symbols",
     }.issubset(artifact_ids)
+    assert "asan_ubsan_lsan_report" not in artifact_ids
+    assert "uce_report" not in artifact_ids
     assert "abi_current_report" not in artifact_ids
     assert "abi_current_snapshot" not in artifact_ids
 
 
 def _write_tree_capability_cache(path: Path, tree_id: str) -> None:
-    compiler = (
-        "clang++"
-        if tree_id in {"test-shared-clang", "asan-ubsan-lsan"}
-        else "g++"
-    )
-    profile = ""
-    flags = ""
-    if tree_id == "asan-ubsan-lsan":
-        profile = "asan-ubsan-lsan"
-        flags = "-fsanitize=address,undefined,leak"
+    compiler = "clang++" if tree_id == "test-shared-clang" else "g++"
     build_testing = "OFF" if tree_id.startswith("release-") else "ON"
     shared_libs = "OFF" if tree_id == "release-static" else "ON"
     path.mkdir(parents=True)
@@ -966,8 +942,6 @@ def _write_tree_capability_cache(path: Path, tree_id: str) -> None:
                 f"BUILD_TESTING:BOOL={build_testing}",
                 f"QCURL_BUILD_SHARED_LIBS:BOOL={shared_libs}",
                 f"CMAKE_CXX_COMPILER:FILEPATH={compiler}",
-                f"QCURL_SANITIZER_PROFILE:STRING={profile}",
-                f"CMAKE_CXX_FLAGS:STRING={flags}",
                 "",
             ]
         ),
@@ -982,15 +956,14 @@ def _prepare_full_tree_caches(tmp_path: Path) -> dict[str, Path]:
         "release-static": tmp_path / "build-static",
         "test-shared-gcc": tmp_path / "build-tests",
         "test-shared-clang": tmp_path / "build-tests-clang",
-        "asan-ubsan-lsan": tmp_path / "build-asan-ubsan-lsan",
     }
     for tree_id, path in trees.items():
         _write_tree_capability_cache(path, tree_id)
     return trees
 
 
-def test_full_gate_rejects_tree_compiler_and_sanitizer_drift(tmp_path: Path) -> None:
-    args, trees = _five_tree_gate_args(tmp_path)
+def test_full_gate_rejects_tree_compiler_drift(tmp_path: Path) -> None:
+    args, trees = _four_tree_registry_gate_args(tmp_path)
     run_release_gate._resolve_paths(args, tmp_path)
     for tree_id, path in trees.items():
         _write_tree_capability_cache(path, tree_id)
@@ -1008,15 +981,6 @@ def test_full_gate_rejects_tree_compiler_and_sanitizer_drift(tmp_path: Path) -> 
         compiler_cache.read_text(encoding="utf-8").replace("g++", "clang++"),
         encoding="utf-8",
     )
-
-    sanitizer_cache = trees["asan-ubsan-lsan"] / "CMakeCache.txt"
-    sanitizer_cache.write_text(
-        sanitizer_cache.read_text(encoding="utf-8").replace("lsan", "").replace(",leak", ""),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="sanitizer"):
-        run_release_gate._validate_build_capabilities(args)
-
 
 def test_manifest_rejects_missing_required_release_report(tmp_path: Path) -> None:
     repo = _init_identity_repo(tmp_path)
@@ -1090,7 +1054,6 @@ def _producer_bound_ctest_manifest(tmp_path: Path) -> tuple[Path, dict, dict, li
             "build_testing": "ON",
             "shared_libs": "ON",
             "compiler_family": "gcc",
-            "sanitizer_profile": None,
         }
     }
     command = ["ctest", "--test-dir", str(tree), "--output-on-failure"]
@@ -1194,7 +1157,7 @@ def test_release_gate_stage_is_explicit_and_closed() -> None:
 
 
 def test_full_gate_artifact_contract_is_complete_and_unique(tmp_path: Path) -> None:
-    args, _ = _five_tree_gate_args(tmp_path)
+    args, _ = _four_tree_registry_gate_args(tmp_path)
     run_release_gate._resolve_paths(args, tmp_path)
 
     bindings = [
@@ -1287,32 +1250,6 @@ def _artifact_fixture_content(kind: str) -> str:
     return "release evidence\n"
 
 
-def _sanitizer_fixture_report(path: Path, build_dir: Path, repo: Path) -> str:
-    command = ["python3", "scripts/run_uce_gate.py", "--tier", "nightly"]
-    fingerprint = capture_candidate_fingerprint(repo, excluded_paths=(path.parent,))
-    return json.dumps({
-        "schema": "qcurl-uce/sanitizer-report@v1",
-        "profile": "asan-ubsan-lsan",
-        "result": "pass",
-        "policy_violations": [],
-        "build_dir": str(build_dir),
-        "output_dir": str(path.parent),
-        "configure_returncode": 0,
-        "build_returncode": 0,
-        "subject_returncode": 0,
-        "subject_commands": [command],
-        "command_results": [{"command": command, "returncode": 0, "timed_out": False}],
-        "candidate_unchanged": True,
-        "candidate_before": fingerprint,
-        "candidate_after": fingerprint,
-        "sanitizer_options": {
-            "ASAN_OPTIONS": "detect_leaks=1:leak_check_at_exit=1:halt_on_error=1:exitcode=1",
-            "UBSAN_OPTIONS": "halt_on_error=1:exitcode=1",
-            "LSAN_OPTIONS": "detect_leaks=1:leak_check_at_exit=1:exitcode=23",
-        },
-    })
-
-
 def _full_manifest_fixture(
     tmp_path: Path, *, repo: Path | None = None,
     historical: tuple[Path, Path] | None = None,
@@ -1361,11 +1298,7 @@ def _full_manifest_fixture(
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_file():
             continue
-        content = (
-            _sanitizer_fixture_report(path, trees["asan-ubsan-lsan"], repo)
-            if artifact_id == "asan_ubsan_lsan_report"
-            else _artifact_fixture_content(contract.kind)
-        )
+        content = _artifact_fixture_content(contract.kind)
         path.write_text(content, encoding="utf-8")
 
     commands = [step.command for step in steps]

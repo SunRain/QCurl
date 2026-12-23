@@ -149,7 +149,7 @@ def _create_report(subject_command: list[str], trace_dir: Path) -> dict[str, Any
         "socket_creation_syscalls": [],
         "ptrace_sanitizer_mode": {
             "leak_detection": "disabled",
-            "reason": "LeakSanitizer is incompatible with ptrace; the sanitizer gate covers leaks separately.",
+            "reason": "LeakSanitizer is incompatible with ptrace; run leak checks without strace.",
         },
         "policy_violations": [],
     }
