@@ -150,7 +150,7 @@ public:
     [[nodiscard]] Internal::SignalEmissionResult setState(ReplyState newState,
                                                           QObject *notificationBarrier = nullptr);
 
-    /// 提交取消；析构令牌可指定通知屏障，普通显式取消保持同步。
+    /// 同步提交取消；创建期间先保存待发通知，否则由令牌析构屏障延迟通知或直接分发。
     void cancel(QObject *notificationBarrier = nullptr);
 
     /// 创建与调度钩子全部退出后，再排队分发创建期提交的终态通知。

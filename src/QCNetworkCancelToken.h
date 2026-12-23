@@ -100,7 +100,8 @@ public:
      * cancelled()、finished()；任一槽同步销毁 reply 后不再发射后续信号。
      * reply 或其 parent 先销毁会撤销待通知；事件循环停止时不保证通知必达。
      * @note 不保证外层 owner 析构栈已经退出；析构或 destroyed 槽若主动推进嵌套循环，
-     * 应先断开或失效业务观察者。需要同步收尾时，应在 owner 析构前显式 cancel()。
+     * 应先断开或失效业务观察者。若需在析构前收尾，请在 reply 创建完成后、owner
+     * 仍存活时于所属线程显式调用 cancel()，并以对应 reply 或任务的完成信号为准。
      */
     ~QCNetworkCancelToken() override;
 
@@ -131,8 +132,9 @@ public:
 
     /**
      * @brief 取消令牌中的所有 reply。
-     * @return 首次取消返回 `Applied`，重复取消返回 `NoChange`。
-     * @note 本函数只能在 token owner thread 调用。
+     * @return 首次取消返回 `Applied`，重复取消返回 `NoChange`，非所属线程返回 `WrongThread`。
+     * @note 在令牌所属线程逐个调用 QCNetworkReply::cancel()。创建期间取消的 reply
+     * 会延迟通知；令牌的 cancelled() 不表示所有 reply 都已发出 finished()。
      */
     [[nodiscard]] CommandResult cancel();
 

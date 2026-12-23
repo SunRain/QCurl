@@ -26,7 +26,7 @@
 - 缓存 key 尊重空 raw header 覆盖，元数据同名头替换去重，空磁盘目录拒绝；减少已确认热点的重复正文 I/O、解析和临时分配。
 - Blocking 上传错误使用结构化分类，Multipart 长度和 seek 边界严格校验；WebSocket Closing 时继续处理同批次 Close，诊断 TLS 结果使用实际协商协议。
 - D-005 采用方案 B：`QCNetworkCancelToken` 在 owner thread 析构时同步停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。仅对本次提交 `Cancelled` 的存活 Reply，在事件循环继续时统一延迟发布 `stateChanged(Cancelled) → cancelled → finished`，flow 通知保持既有终态顺序；每个信号槽同步删除 Reply 即停止后续通知，Reply/parent 提前销毁则撤销通知。
-- token 仍只借用 Reply，不改 parent、不持有 Reply 强引用；显式 `cancel()` 保持同步，终态及 Scheduler 计账不重复，析构不发 token 自身的 `cancelled` / `requestCompleted`。存活 middleware 和 download/resumable Job 的收尾恢复沿用 Reply `finished`，不新增公共开关或兼容路径。
+- token 仍只借用 Reply，不改 parent、不持有 Reply 强引用；析构不发 token 自身的 `cancelled` / `requestCompleted`。创建完成后在 Reply 所属线程显式调用 `cancel()` 通常同步发出终态信号；创建期间取消则立即生效，最外层创建流程退出后排队通知。终态及 Scheduler 计账不重复。存活 middleware 和 download/resumable Job 的收尾恢复沿用 Reply `finished`，不新增公共开关或兼容路径。
 - 延迟通知不保证任意父对象析构栈已退出；owner 析构主动推进 nested event loop 前须断开或失效化业务观察。事件循环停止不保证通知必达，资源仍由原 owner 清理。升级责任见[取消与生命周期迁移](docs/user/migration-2.4.md#cancel-token-destruction)。
 
 ### 验收与保留边界

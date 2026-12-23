@@ -267,16 +267,18 @@ request.setProxyConfig(direct);
 2.4 采用 D-005 方案 B，替代原先“析构取消后永久静默”的行为。以下为当前行为合同；开发回归与正式发布资格仍分别验收。
 
 - **线程与所有权不变**：token、关联 Reply 及取消/销毁操作均在对象所属线程（owner thread）。`attach()` / `attachMultiple()` 仍只借用 Reply，不接管所有权、不改 parent，也不因延迟通知持有 Reply 强引用或延长 Reply、manager、Job 的寿命。
-- **停止同步生效**：token 析构同步停止关联的未终态 Reply，提交 `Cancelled` / `OperationCancelled`，撤销自身定时器与关联；原生传输解绑仍遵循既有安全点。token 派生析构内不发 Reply 业务信号，但这不表示整个对象图没有内部观察或其他回调。
-- **通知延迟且至多一次**：仅对本次析构从非终态提交为 `Cancelled`、尚未通知且仍存活的 Reply，在 owner-thread 事件循环继续处理事件时，经统一终态分发发布 `stateChanged(Cancelled) → cancelled → finished`。需要的 flow 退出通知保持既有终态顺序；每个信号发射后检查 Reply 是否仍存活，任一槽同步删除 Reply（包括删除其 parent）即停止后续通知。
-- **不重复完成**：显式 `cancel()` 保持原有同步通知语义；析构不重提已提交的终态，延迟分发也不再次取消、释放调度槽或重复 Scheduler 计账。token 析构不发 token 自身的 `cancelled` / `requestCompleted`，销毁后也不补发。
+- **显式取消**：在 Reply 所属线程首次取消尚未结束的请求时，Reply 立即进入 `Cancelled`，`error()` 返回 `OperationCancelled`。创建完成后调用 `reply->cancel()` 通常同步发射终态信号。这里的“同步”只指信号发射，不保证通过 Qt 排队连接的槽在调用返回前执行。
+- **创建期间取消**：在 `onReplyCreated()` 等创建钩子中取消时，状态同样立即生效，但要等最外层创建流程退出后才排队通知。只有 Reply 仍存活且所属线程继续处理事件，才能发出这些信号。即使钩子内运行嵌套事件循环，也不会提前发出终态信号。调用方可以在取得 Reply 后立即连接 `finished()`，不要在钩子内等待它。
+- **令牌取消与析构**：显式 `token->cancel()` 逐个调用关联 Reply 的 `cancel()`；收到令牌的 `cancelled()` 不代表所有 Reply 都已发出 `finished()`。token 析构则同步撤销定时器与关联、停止未终态请求，原生传输仍在安全点解绑。token 派生析构内不发 Reply 业务信号，本次取消的存活 Reply 延迟通知。析构不发 token 自身的 `cancelled` / `requestCompleted`，销毁后也不补发。
+- **通知顺序**：需要的流控退出通知先发出，随后依次发出 `stateChanged(Cancelled) → cancelled() → finished()`，不发 `errorOccurred(NetworkError)`。每个信号发出后都会检查 Reply 是否存活；任一槽同步删除 Reply 或其 parent，后续通知即停止。
+- **不重复完成**：Reply 进入终态后，再次取消或销毁关联令牌都不会改变原终态，也不会提前或重复发出通知。延迟分发不会再次释放调度槽或重复计账。
 - **销毁或停循环时的边界**：Reply 或其 parent 在通知前销毁，撤销待发通知。事件循环停止时不保证通知必达，仍由原 owner 负责销毁清理，不增加保活、公共模式开关、兼容路径或备用完成通道。
 
 ### 调用方需要调整的完成与清理逻辑
 
 存活 Reply 的 `finished` 恢复既有响应 middleware、`QCNetworkDownloadToDeviceJob`、`QCNetworkResumableDownloadJob` 及 `finished → deleteLater()` 消费链；不在 token 析构内直接调用 middleware 或 Job 建立第二条完成管线。**Reply 已为 `Cancelled` 不等于 Job 已完成**：依赖 Job 结果、设备收尾或续传输出恢复的业务，应等待 Job 自身的 `finished`。通用设备下载不因此获得回滚能力，续传仍按既有文件恢复规则处理。middleware 注销、对象销毁和事件循环停止等边界仍有效，响应回调不是任意销毁路径上必达的资源析构钩子。详见[中间件生命周期](configuration.md#middleware-lifecycle)和[下载 Job 生命周期](configuration.md#download-job-lifecycle)。
 
-原先依赖析构后“永远没有 Reply 回调”的消费者须调整观察者生命周期；需要同步通知时，应在对象仍正常存活的阶段显式 `cancel()`，而不是进入析构后再等待信号。不要继续等待已销毁 token 的 `requestCompleted`，应观察存活 Reply 或 Job 的完成。
+原先假设令牌析构后不再收到 Reply 回调的代码，需要调整观察者的生命周期。若要在销毁对象前处理取消结果，应先连接完成信号，等 Reply 创建完成后在所属线程显式取消，并在对应 Reply 或 Job 完成后再销毁对象。不要在析构中等待信号，也不要等待已销毁令牌的 `requestCompleted`。
 
 **延迟通知不承诺任意父对象的析构栈已经退出。** owner 若在析构中主动推进 nested event loop，必须先断开相关业务连接或使业务观察失效；不能把排队投递当作整个对象图已安全析构的屏障。事件循环停止或观察对象提前销毁时，不能只依赖 `finished` 完成资源释放。
 

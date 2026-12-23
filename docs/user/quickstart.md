@@ -98,13 +98,15 @@ manager 与 reply 在 `QCoreApplication` 所在线程使用，事件循环驱动
 
 `diagnosticCurlCode()` 返回可选整数：无真实完成结果时为空，真实 `CURLE_OK` 才有值 0。它不能代替 `error()` 与 HTTP 状态判断；例如 HTTP 404 也可能有 curl code 0。双 Retry-After 查询及无值日志示例见[配置正文](configuration.md#retry-after-dual-api)。完整生命周期和线程约束见[公开头注释](../../src/QCNetworkReply.h)，本教程不复制 API 参考。
 
-### 使用 CancelToken 时的完成与销毁
+### 取消请求与等待完成
 
-2.4 已批准的[析构取消合同](migration-2.4.md#cancel-token-destruction)区分“同步停止”和“完成通知”：token 在 owner thread 析构时立即停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。本次提交为 `Cancelled` 的存活 Reply 在事件循环继续时统一延迟发出 `stateChanged(Cancelled) → cancelled → finished`，flow 通知保持既有终态顺序；每个信号槽同步删除 Reply 后即停止后续通知。显式 `cancel()` 的通知仍同步，重复取消不重复终态或 Scheduler 计账。
+**取消生效和发出完成信号是两件事。** 在 Reply 所属线程中，对已创建且尚未结束的请求调用 `reply->cancel()`，取消立即生效，通常在调用返回前就会发出完成信号。需要接收信号时，先连接再取消。
 
-token 只借用 Reply，不改变其 parent，也不持有强引用或替你删除 Reply。Reply/parent 在通知前销毁则撤销通知；token 析构不发自身的 `cancelled` / `requestCompleted`。原有 `finished → deleteLater()` 清理可在 Reply 存活且事件循环继续时执行，但不能代替停循环后的 owner 清理。接入下载 Job 时应等待 Job 自身的 `finished` 再处理结果与资源，见[Job 生命周期](configuration.md#download-job-lifecycle)。
+如果在 `onReplyCreated()` 等创建钩子中取消，Reply 会立即进入 `Cancelled` 终态，但要等最外层创建流程退出后，才会排队发出 `stateChanged(Cancelled) → cancelled() → finished()`。因此，即使拿到的 Reply 已经取消，调用方仍有机会在请求函数返回后立即连接 `finished()`。重复取消不会重复发信号或让调度器重复计账。
 
-延迟不等于任意父对象析构栈已退出。owner 若在析构中主动推进 nested event loop，必须先断开相关业务连接或使观察失效；事件循环停止不保证通知必达。Reply 已取消不等于 Job 已完成，应等待对应 Job 的完成信号。
+`QCNetworkCancelToken` 在所属线程析构时也会立即取消关联的未结束请求，存活的 Reply 在事件循环继续时才发出通知。令牌只借用 Reply，不接管清理。Reply 或其父对象提前销毁会撤销待发通知，事件循环停止时也不能依赖通知清理资源。详见[取消与生命周期](migration-2.4.md#cancel-token-destruction)。
+
+使用下载 Job 时，请等待 **Job 自身的 `finished()`** 再读取结果和释放资源，见[Job 生命周期](configuration.md#download-job-lifecycle)。
 
 <a id="local-fixture"></a>
 ## 3. 用本地 fixture 核对响应

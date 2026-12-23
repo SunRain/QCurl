@@ -69,7 +69,9 @@ manager-level raw-body 流式上传（如 `QCNetworkAccessManager::post(..., QIO
 
 2.4 已批准的[析构取消合同](migration-2.4.md#cancel-token-destruction)将停止与通知分开：token 在 owner thread 析构时同步停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。仅本次提交 `Cancelled` 的存活 Reply 在事件循环继续时延迟统一发布终态通知；需要的 flow 退出通知保持既有终态顺序，与 `stateChanged(Cancelled) → cancelled → finished` 使用同一分发，不因延迟而二次转换或重复通知。
 
-每个信号槽同步删除 Reply 即停止后续通知；Reply/parent 提前销毁则撤销待发通知。显式 `cancel()` 保持同步。延迟不持有 Reply 强引用、不保证任意父对象析构栈退出；owner 析构主动推进 nested event loop 前须先断开或失效化业务观察，停循环不保证通知必达。
+在 Reply 所属线程，创建完成后显式调用 `cancel()` 通常同步发出终态信号。若在创建钩子中取消，状态立即生效，必要的流控退出通知和终态信号都在最外层创建流程退出后排队发出。
+
+任一槽同步删除 Reply 即停止后续通知；Reply/parent 提前销毁则撤销待发通知。延迟不持有 Reply 强引用、不保证任意父对象析构栈退出；owner 析构主动推进 nested event loop 前须先断开或失效化业务观察，停循环不保证通知必达。
 
 ## 3. 使用示例
 

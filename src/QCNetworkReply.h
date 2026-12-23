@@ -144,7 +144,16 @@ public:
 
     /// 启动当前 reply；由调度器管理时，提前调用不会越过排队和准入检查。
     void execute();
-    /// 取消当前请求，并尽快进入 Cancelled 终态。
+
+    /**
+     * @brief 取消尚未进入终态的请求。
+     *
+     * 在 reply 所属线程调用时，取消状态立即生效。创建完成后通常同步发射终态信号；
+     * 若在 onReplyCreated() 等创建钩子内取消，则在最外层创建流程退出后排队通知。
+     * 已进入终态的请求不会因重复取消而再次发出完成通知。
+     *
+     * @see finished()
+     */
     void cancel();
 
     /**
@@ -338,8 +347,10 @@ Q_SIGNALS:
      *
      * QCNetworkCancelToken 析构会先同步提交取消，再向存活 reply 延迟分发通知。
      * reply 提前销毁或事件循环停止时不保证通知必达；任一前置信号槽销毁 reply 后
-     * 不再发射 finished()。显式 cancel() 通常同步分发；创建钩子内先同步提交终态，
-     * 待最外层创建流程退出后排队通知，避免嵌套事件循环在消费者接线前分发。
+     * 不再发射 finished()。创建期间显式调用 cancel() 也会延迟通知，避免嵌套事件循环
+     * 在调用方连接信号前提前分发。
+     *
+     * @see cancel()
      */
     void finished();
     /// 当 reply 进入 Error 终态时发射。
@@ -350,7 +361,7 @@ Q_SIGNALS:
     void downloadProgress(qint64 bytesReceived, qint64 bytesTotal);
     /// 上传进度变化时发射。
     void uploadProgress(qint64 bytesSent, qint64 bytesTotal);
-    /// 状态切换通知；token 析构取消时延迟发射，查询状态先于通知生效。
+    /// 状态切换通知；创建期间取消或 token 析构取消时，状态立即生效，信号延迟发射。
     void stateChanged(ReplyState newState);
 
     /**
@@ -366,7 +377,7 @@ Q_SIGNALS:
      * 仅表达内部流控，不改变 ReplyState。
      */
     void uploadSendPausedChanged(bool paused);
-    /// 取消完成通知，在 stateChanged(Cancelled) 后、finished() 前；token 析构时延迟发射。
+    /// 在 stateChanged(Cancelled) 后、finished() 前发射；创建期间或 token 析构时取消均延迟通知。
     void cancelled();
 
     /**

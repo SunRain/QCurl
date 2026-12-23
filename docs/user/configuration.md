@@ -151,7 +151,9 @@ auto *uploadReply = manager.post(request, body.data());
 <a id="middleware-lifecycle"></a>
 ### 中间件的响应与生命周期
 
-响应阶段沿用 Reply 的 `finished` 完成链，manager 在接线时发现 Reply 已完成仍按既有规则补跑。注销立即使当前注册失效，已开始请求跳过尚未执行的阶段；同地址重注册只参与新请求。
+在 `onReplyCreated()` 中取消时，Reply 会立即进入 `Cancelled`。manager 不会因为接线时看到这个状态就提前调用 `onResponseReceived()`。最外层创建流程退出后，Reply 排队发出 `finished`，再由这个信号触发响应中间件。
+
+注销立即使当前注册失效，已开始请求跳过尚未执行的阶段；同地址重注册只参与新请求。
 
 2.4 的[CancelToken 析构合同](migration-2.4.md#cancel-token-destruction)采用同步停止、延迟通知：本次取消的 Reply、manager 和有效注册仍存活且事件循环继续时，由延迟的 `finished` 触发 `onResponseReceived` 收尾，不在 token 派生析构内直接调用 middleware，也不增加第二条完成管线。终态分发中若较早的信号槽同步删除 Reply，则不再发后续 `finished`；Reply/parent 提前销毁也撤销待发通知。
 

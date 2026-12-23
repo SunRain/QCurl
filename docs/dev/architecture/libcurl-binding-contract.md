@@ -107,9 +107,11 @@ cache、mock/chaos、retry 与 public accessor 使用同一领域接口；module
 
 ### CancelToken 析构：终态提交与通知分离
 
-2.4 的 D-005 B 合同要求 token 在 owner thread 析构时同步停止关联的未终态 Reply、提交 `Cancelled` / `OperationCancelled`，保留原生 detach 安全点、内部终态观察和 Scheduler 唯一计账；token 派生析构内不发 Reply 业务信号。显式 `cancel()` 保持同步通知，已提交终态不再次取消或计账。
+2.4 的 D-005 B 合同要求 token 在所属线程析构时同步停止关联的未终态 Reply，提交 `Cancelled` / `OperationCancelled`。原生句柄仍在安全点解绑，调度器通过内部终态观察计账一次。token 派生析构内不发 Reply 业务信号，析构也不发 token 自身的 `cancelled` / `requestCompleted`。延迟通知不依赖已销毁的 token，不持有 Reply 强引用或改变借用关系。
 
-仅本次提交取消、尚未通知的存活 Reply 进入延迟分发，仍由统一终态分发负责 `stateChanged(Cancelled) → cancelled → finished`，flow 退出通知保持既有终态顺序。每个信号后都检查 Reply 存活性，槽同步删除 Reply 即停止后续通知；Reply/parent 提前销毁则撤销通知。投递不依赖已销毁的 token，不发 token 自身的 `cancelled` / `requestCompleted`，不持有 Reply 强引用或改变 borrowed ownership。middleware 与 download/resumable Job 只沿既有 `finished` 路径收尾，不另建完成管线。
+在 Reply 所属线程，创建完成后的显式 `cancel()` 通常同步分发通知。创建期间取消则先提交终态并保存流控变化，待最外层创建与调度钩子退出后才排队分发，避免嵌套事件循环在调用方连接信号前抢先通知。
+
+两种延迟路径都使用同一套终态分发逻辑。对仍存活且尚未通知的 Reply，先发出必要的流控退出通知，再发出 `stateChanged(Cancelled) → cancelled → finished`。每个信号后都检查 Reply 是否存活；槽同步删除 Reply 即停止后续通知，Reply 或其 parent 提前销毁则撤销待发通知。响应中间件和下载、续传 Job 仍由 `finished` 触发收尾，不额外调用。
 
 事件循环继续且目标仍存活是延迟通知的前提；停循环不保证送达，原 owner 清理责任不变。延迟不承诺任意父对象析构栈退出，owner 析构若主动推进 nested event loop，须先断开或失效化业务观察。此处是目标合同，不是实现验证证据；调用方边界见[迁移说明](../../user/migration-2.4.md#cancel-token-destruction)。
 
