@@ -24,6 +24,7 @@ from scripts.qcurl_compatibility_common import (
 )
 from scripts.qcurl_compatibility_reference import INPUT_DIRECTORIES
 from scripts.release_identity import file_sha256
+from scripts.release_package_evidence import CONSUMERS
 from tests.compatibility.fixture import make_reference_fixture
 
 
@@ -89,6 +90,31 @@ def test_real_reference_inputs_cover_both_libraries_headers_and_four_old_binarie
     assert entries["bin/TestSupport"]["executable"] is True
     assert entries["install/lib/libQCurl.so.2.1"]["target"] == "libQCurl.so.2.1.0"
     assert verify_capture(root, build, stage)["version"] == "2.1.0"
+
+
+def test_retained_consumer_sources_compile_with_shared_parent_header(tmp_path: Path) -> None:
+    """Retained sources must rebuild without depending on the original repository."""
+    repo = tmp_path / "repo"
+    public_api = repo / "tests/public_api"
+    public_api.mkdir(parents=True)
+    (public_api / "shared_value_contract.h").write_text(
+        "constexpr int sharedContract() { return 42; }\n", encoding="utf-8"
+    )
+    for spec in CONSUMERS:
+        source = public_api / spec.source_dir
+        source.mkdir()
+        (source / "main.cpp").write_text(
+            '#include "../shared_value_contract.h"\n'
+            "int main() { return sharedContract() == 42 ? 0 : 1; }\n",
+            encoding="utf-8",
+        )
+    output = tmp_path / "reference"
+    retained = consumers.copy_consumer_sources(repo, output)
+    for component, entry in retained.items():
+        source = output / entry["source"] / "main.cpp"
+        binary = tmp_path / component
+        subprocess.run(["g++", "-std=c++17", str(source), "-o", str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
 
 
 @pytest.mark.parametrize(

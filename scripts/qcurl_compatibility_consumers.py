@@ -32,6 +32,9 @@ else:
 def copy_consumer_sources(repo: Path, output: Path) -> dict[str, dict[str, str]]:
     """Retain all four installed-consumer source trees and their executable names."""
     consumers = {}
+    sources = output / "sources"
+    sources.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo / "tests/public_api/shared_value_contract.h", sources)
     for spec in CONSUMERS:
         source = repo / "tests/public_api" / spec.source_dir
         destination = output / "sources" / spec.target
