@@ -301,13 +301,6 @@ def _toolchain(repo: Path, caches: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "abidiff": _run(repo, ["abidiff", "--version"]),
             "abidw": _run(repo, ["abidw", "--version"]),
         },
-        "sanitizers": {
-            name: _run(
-                repo,
-                [shutil.which("c++") or "c++", "-print-file-name=lib" + name + ".so"],
-            )
-            for name in ("asan", "ubsan", "lsan")
-        },
     }
 
 

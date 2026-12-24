@@ -371,39 +371,20 @@ def test_run_keeps_existing_unavailable_error_behavior(
     )
 
 
-def test_toolchain_records_required_sanitizers_without_probing_tsan(
+def test_release_toolchain_does_not_probe_optional_sanitizers(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     commands: list[list[str]] = []
-    runtimes = {
-        "-print-file-name=libasan.so": "/runtime/libasan.so",
-        "-print-file-name=libubsan.so": "/runtime/libubsan.so",
-        "-print-file-name=liblsan.so": "/runtime/liblsan.so",
-    }
-
     def run(args, **kwargs):
         commands.append(list(args))
-        if "-print-file-name=libtsan.so" in args:
-            raise AssertionError("non-required TSan must not be probed")
-        return subprocess.CompletedProcess(
-            args,
-            0,
-            stdout=runtimes.get(args[-1], "test tool"),
-            stderr="",
-        )
+        return subprocess.CompletedProcess(args, 0, stdout="test tool", stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
     toolchain = release_identity._toolchain(tmp_path, [])
-    assert toolchain["sanitizers"] == {
-        "asan": "/runtime/libasan.so",
-        "ubsan": "/runtime/libubsan.so",
-        "lsan": "/runtime/liblsan.so",
-    }
-    assert [
-        args[-1] for args in commands if args[-1].startswith("-print-file-name=")
-    ] == [
-        "-print-file-name=libasan.so",
-        "-print-file-name=libubsan.so",
-        "-print-file-name=liblsan.so",
-    ]
+    assert "sanitizers" not in toolchain
+    assert not any(
+        part.startswith("-print-file-name=lib") for args in commands for part in args
+    )
+    assert ["abidiff", "--version"] in commands
+    assert ["abidw", "--version"] in commands

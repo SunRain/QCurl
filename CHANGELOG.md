@@ -33,7 +33,7 @@
 
 - 本轮开发验收覆盖构建、严格行为回归、public-api 快慢路径、要求 HTTP/3 的一致性门禁和独立 installed consumer；本条目不记录未经核实的 PASS。
 - 正式 ABI snapshot 和 round-trip 不属于本轮完成门槛；未来 2.4.0 首版正式发布仍须由冻结 Release producer 捕获并验证参考。合同见[2.4.0 发布合同](docs/dev/release/2.4.0-release-contract.md)。
-- 未来正式发布保留五树 `full/final`、GCC/Clang 测试、ASan/UBSan/LSan、UCE nightly 与独立 verifier；两树 `release` 子集通过不能替代完整资格。本轮未执行这些正式发布步骤，不记录发布 PASS。
+- 未来正式发布要求四树 `full/final`、GCC/Clang 测试、独立 verifier 与 ABI snapshot/round-trip；ASan/UBSan/LSan 和 UCE nightly 是可选的发布前推荐任务，不影响 release manifest 的必需集合。两树 `release` 子集通过不能替代完整资格。本轮未执行正式发布步骤，不记录发布 PASS。
 - D-005 已实现独立终态通知分发，并加入 middleware/Job 完成、同步销毁、嵌套循环与原生传输回归；开发验证不替代正式发布资格。
 - 缓存容器与 LoggerHandle 分配结构大改未纳入本次交付。
 

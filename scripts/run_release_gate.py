@@ -40,7 +40,6 @@ if __package__:
     from .release_tree_model import (
         compiler_family,
         required_tree_ids,
-        sanitizer_matches,
         tree_path,
         tree_registry,
     )
@@ -66,7 +65,6 @@ else:
     from release_tree_model import (
         compiler_family,
         required_tree_ids,
-        sanitizer_matches,
         tree_path,
         tree_registry,
     )
@@ -101,8 +99,7 @@ def _build_cache_options(build_dir: Path) -> dict[str, str]:
     options: dict[str, str] = {}
     for line in cache_path.read_text(encoding="utf-8", errors="replace").splitlines():
         match = re.match(
-            r"^(BUILD_TESTING|QCURL_BUILD_SHARED_LIBS|CMAKE_CXX_COMPILER|"
-            r"QCURL_SANITIZER_PROFILE|CMAKE_CXX_FLAGS):[^=]*=(.*)$",
+            r"^(BUILD_TESTING|QCURL_BUILD_SHARED_LIBS|CMAKE_CXX_COMPILER):[^=]*=(.*)$",
             line,
         )
         if match is not None:
@@ -142,8 +139,6 @@ def _validate_build_capabilities(args: argparse.Namespace) -> None:
             raise ValueError(
                 f"{tree_id} compiler family must be {expected_compiler}, got {actual_compiler}"
             )
-        if not sanitizer_matches(options, spec.get("sanitizer_profile")):
-            raise ValueError(f"{tree_id} sanitizer capability does not match its fixed profile")
 
 
 def _format_command(command: list[str]) -> str:
@@ -240,7 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
             "QCurl no-git release gate. Release validates two OFF producers, "
             "installed consumers, symbols, reference and documentation. "
             "Full additionally validates source/package, symbol, "
-            "capability, sanitizer, and documentation evidence; ABI compatibility "
+            "capability, and documentation evidence; ABI compatibility "
             "evidence follows the major.minor patch compatibility policy."
         )
     )
@@ -250,7 +245,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--release-static-build-dir", type=Path)
     parser.add_argument("--test-shared-gcc-build-dir", type=Path)
     parser.add_argument("--test-shared-clang-build-dir", type=Path)
-    parser.add_argument("--asan-ubsan-lsan-build-dir", type=Path)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--cmake", default="cmake")

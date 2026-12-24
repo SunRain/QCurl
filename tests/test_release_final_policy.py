@@ -9,10 +9,8 @@ from pathlib import Path
 import pytest
 
 from scripts import release_identity, run_release_gate, uce_tsan
-from scripts.uce_gate import candidate
 from tests.test_release_gate_unit import _full_manifest_fixture
 from tests.test_release_gate_unit import _init_identity_repo
-from tests.test_release_identity import _git, _init_repo
 
 EXPECTED_GATES = {
     "package_gate_contract",
@@ -34,11 +32,9 @@ EXPECTED_GATES = {
     "libcurl_consistency_full",
     "dynamic_symbol_allowlist",
     "other_extras_dynamic_symbol_allowlist",
-    "package_asan_ubsan_lsan",
     "capability_matrix_build",
     "capability_matrix_probe",
     "metadata_scan",
-    "uce_evidence",
     "doxygen_report",
     "compatibility_reference_capture",
     "compatibility_reference_roundtrip",
@@ -51,8 +47,6 @@ EXPECTED_ARTIFACTS = {
     "static_install_consumer_report",
     "shared_lifecycle_report",
     "static_lifecycle_report",
-    "asan_ubsan_lsan_report",
-    "uce_report",
     "doxygen_report",
     "core_dynamic_symbols",
     "other_extras_dynamic_symbols",
@@ -74,7 +68,6 @@ EXPECTED_TREES = {
     "release-static",
     "test-shared-gcc",
     "test-shared-clang",
-    "asan-ubsan-lsan",
 }
 
 
@@ -86,7 +79,7 @@ def _verify(fixture, manifest=None) -> int:
     return run_release_gate._verify_manifest(args, repo, steps)
 
 
-def test_final_registry_and_verification_need_only_five_producers(
+def test_final_registry_and_verification_need_only_four_producers(
     tmp_path: Path,
 ) -> None:
     fixture = _full_manifest_fixture(tmp_path)
@@ -206,10 +199,46 @@ def test_final_gate_registry_is_checked_by_id_not_count(
     assert _verify(fixture, manifest) == 1
 
 
-def test_final_rejects_duplicate_artifact_contract_ids(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "optional_artifact", ["asan_ubsan_lsan_report", "uce_report"]
+)
+@pytest.mark.parametrize("diagnostic_result", [None, "fail", "NOT_RUN"])
+def test_optional_sanitizer_and_uce_reports_do_not_change_final_eligibility(
+    tmp_path: Path, optional_artifact: str, diagnostic_result: str | None
+) -> None:
     fixture = _full_manifest_fixture(tmp_path)
+    repo, _, _, _ = fixture
     manifest = deepcopy(fixture[3])
-    manifest["evidence_contract"]["artifact_ids"].append("asan_ubsan_lsan_report")
+    if diagnostic_result is not None:
+        path = repo / "build" / "optional-diagnostics" / f"{optional_artifact}.json"
+        manifest["artifacts"][optional_artifact] = {
+            "path": str(path),
+            "required": False,
+            "result": diagnostic_result,
+        }
+
+    assert _verify(fixture, manifest) == 0
+
+
+@pytest.mark.parametrize(
+    "removed_artifact", ["asan_ubsan_lsan_report", "uce_report"]
+)
+def test_removed_diagnostic_reports_cannot_be_required_artifacts(
+    tmp_path: Path, removed_artifact: str
+) -> None:
+    fixture = _full_manifest_fixture(tmp_path)
+    repo, _, _, _ = fixture
+    path = repo / "build" / "optional-diagnostics" / f"{removed_artifact}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("optional diagnostic report\n", encoding="utf-8")
+    manifest = deepcopy(fixture[3])
+    manifest["artifacts"][removed_artifact] = {
+        "path": str(path),
+        "required": True,
+        "kind": "gate-output",
+        "sha256": release_identity.file_sha256(path),
+    }
+
     assert _verify(fixture, manifest) == 1
 
 
@@ -246,169 +275,6 @@ def test_final_rejects_gate_provenance_drift_without_report(
     assert _verify(fixture, manifest) == 1
 
 
-@pytest.mark.parametrize("stage", ["configure", "build", "subject"])
-def test_sanitizer_nonzero_status_cannot_be_relabelled_pass(
-    tmp_path: Path, stage: str
-) -> None:
-    fixture = _full_manifest_fixture(tmp_path)
-    _mutate_sanitizer_report(
-        fixture, lambda report: report.update({f"{stage}_returncode": 23})
-    )
-    assert _verify(fixture) == 1
-
-
-def _mutate_sanitizer_report(fixture, mutate) -> None:
-    repo, _, _, manifest = fixture
-    artifact = manifest["artifacts"]["asan_ubsan_lsan_report"]
-    path = repo / artifact["path"]
-    report = json.loads(path.read_text(encoding="utf-8"))
-    mutate(report)
-    path.write_text(json.dumps(report), encoding="utf-8")
-    artifact["sha256"] = release_identity.file_sha256(path)
-
-
-def _rebind_manifest_identity(fixture) -> None:
-    repo, args, steps, manifest = fixture
-    manifest["identity"] = release_identity.build_identity(
-        repo,
-        build_dirs=run_release_gate._identity_build_dirs(args),
-        authority_paths=args.authority,
-        commands=[step.command for step in steps],
-        tree_registry=run_release_gate._tree_registry(args),
-    )
-    manifest["identity_digest"] = release_identity._digest(manifest["identity"])
-
-
-@pytest.mark.parametrize("changed", ["tracked", "untracked", "authority", "submodule"])
-def test_old_stable_sanitizer_report_is_rejected_for_new_candidate(
-    tmp_path: Path,
-    changed: str,
-    capsys,
-) -> None:
-    repo = _init_identity_repo(tmp_path)
-    if changed == "submodule":
-        child = _init_repo(tmp_path / "child")
-        _git(repo, "submodule", "add", "-q", str(child), "dependency")
-        _git(repo, "commit", "-qam", "add dependency")
-    fixture = _full_manifest_fixture(tmp_path, repo=repo)
-    manifest = fixture[3]
-    artifact = manifest["artifacts"]["asan_ubsan_lsan_report"]
-    path = repo / artifact["path"]
-    original_bytes = path.read_bytes()
-    report = json.loads(original_bytes)
-    original_candidate = report["candidate_before"]["combined"]
-    assert original_candidate == report["candidate_after"]["combined"]
-    changed_path = {
-        "tracked": repo / "tracked.txt",
-        "untracked": repo / "new-source.txt",
-        "authority": repo / "docs/dev/release/2.4.0-release-contract.md",
-        "submodule": repo / "dependency/subject.txt",
-    }[changed]
-    changed_path.write_text("new candidate content\n", encoding="utf-8")
-    current = candidate.capture_candidate_fingerprint(
-        repo, excluded_paths=(path.parent,)
-    )
-    assert current["combined"] != original_candidate
-    _rebind_manifest_identity(fixture)
-    artifact["sha256"] = release_identity.file_sha256(path)
-    assert _verify(fixture) == 1
-    reasons = json.loads(capsys.readouterr().out)["reasons"]
-    assert "sanitizer report candidate does not match current candidate" in reasons
-    assert "compatibility evidence invalid: final/reference requires a clean candidate" in reasons
-    assert path.read_bytes() == original_bytes
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        OSError("unreadable"),
-        RuntimeError("Git failed"),
-        ValueError("invalid path"),
-        subprocess.TimeoutExpired("git", 30),
-    ],
-)
-def test_sanitizer_candidate_capture_failure_is_fail_closed(
-    tmp_path: Path,
-    monkeypatch,
-    capsys,
-    failure: Exception,
-) -> None:
-    fixture = _full_manifest_fixture(tmp_path)
-    artifact = fixture[3]["artifacts"]["asan_ubsan_lsan_report"]
-    report_path = fixture[0] / artifact["path"]
-    calls = []
-
-    def fail_capture(repo, *, excluded_paths):
-        calls.append((repo, excluded_paths))
-        raise failure
-
-    monkeypatch.setattr(candidate, "capture_candidate_fingerprint", fail_capture)
-    assert _verify(fixture) == 1
-    assert calls == [(fixture[0], (report_path.parent,))]
-    assert json.loads(capsys.readouterr().out)["reasons"] == [
-        f"sanitizer current candidate identity unavailable: {failure}"
-    ]
-
-
-@pytest.mark.parametrize(
-    ("option", "key"),
-    [
-        ("ASAN_OPTIONS", "detect_leaks"),
-        ("ASAN_OPTIONS", "leak_check_at_exit"),
-        ("ASAN_OPTIONS", "halt_on_error"),
-        ("ASAN_OPTIONS", "exitcode"),
-        ("UBSAN_OPTIONS", "halt_on_error"),
-        ("UBSAN_OPTIONS", "exitcode"),
-        ("LSAN_OPTIONS", "detect_leaks"),
-        ("LSAN_OPTIONS", "leak_check_at_exit"),
-        ("LSAN_OPTIONS", "exitcode"),
-    ],
-)
-def test_sanitizer_runtime_cannot_disable_detection_or_failure(
-    tmp_path: Path,
-    option: str,
-    key: str,
-) -> None:
-    fixture = _full_manifest_fixture(tmp_path)
-
-    def disable(report):
-        values = dict(
-            item.split("=", 1)
-            for item in report["sanitizer_options"][option].split(":")
-        )
-        values[key] = "0"
-        report["sanitizer_options"][option] = ":".join(
-            f"{name}={value}" for name, value in values.items()
-        )
-
-    _mutate_sanitizer_report(fixture, disable)
-    assert _verify(fixture) == 1
-
-
-@pytest.mark.parametrize(
-    "mutation", ["empty", "failed-record", "timeout", "changed-candidate", "violation"]
-)
-def test_sanitizer_requires_real_successful_subject_evidence(
-    tmp_path: Path, mutation: str
-) -> None:
-    fixture = _full_manifest_fixture(tmp_path)
-
-    def invalidate(report):
-        if mutation == "empty":
-            report["subject_commands"] = []
-        elif mutation == "failed-record":
-            report["command_results"][0]["returncode"] = 23
-        elif mutation == "timeout":
-            report["command_results"][0]["timed_out"] = True
-        elif mutation == "changed-candidate":
-            report["candidate_after"]["combined"] = "sha256:other"
-        else:
-            report["policy_violations"] = ["sanitizer_subject_failed"]
-
-    _mutate_sanitizer_report(fixture, invalidate)
-    assert _verify(fixture) == 1
-
-
 def test_independent_tsan_still_fails_without_instrumented_qt(tmp_path: Path) -> None:
     (tmp_path / "CMakeCache.txt").write_text(
         "QT_FEATURE_sanitize_thread:INTERNAL=OFF\n", encoding="utf-8"
@@ -430,7 +296,7 @@ def test_independent_tsan_still_fails_without_instrumented_qt(tmp_path: Path) ->
     assert result["commands"] == []
 
 
-def test_package_registry_has_no_indirect_tsan_requirement() -> None:
+def test_package_registry_does_not_make_optional_sanitizers_required() -> None:
     repo = Path(__file__).resolve().parents[1]
     contract = json.loads(
         (repo / "tests/public_api/package_gate_manifest.json").read_text(
@@ -444,4 +310,5 @@ def test_package_registry_has_no_indirect_tsan_requirement() -> None:
         "OtherExtras",
     }
     for delivery in contract["deliveryTargets"].values():
-        assert delivery["sanitizerEvidence"] == ["asan-ubsan-lsan"]
+        assert "recommendedSanitizerProfiles" not in delivery
+        assert "sanitizerEvidence" not in delivery

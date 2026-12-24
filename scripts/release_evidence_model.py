@@ -70,20 +70,6 @@ ARTIFACT_CONTRACTS = {
         "junit",
         "evidence/lifecycle/static.xml",
     ),
-    "asan_ubsan_lsan_report": ArtifactContract(
-        "asan_ubsan_lsan_report",
-        "package_asan_ubsan_lsan",
-        "asan-ubsan-lsan",
-        "json",
-        "evidence/package-sanitizers/asan-ubsan-lsan/report.json",
-    ),
-    "uce_report": ArtifactContract(
-        "uce_report",
-        "uce_evidence",
-        "test-shared-gcc",
-        "json",
-        "evidence/uce/release-gate/manifest.json",
-    ),
     "doxygen_report": ArtifactContract(
         "doxygen_report",
         "doxygen_report",

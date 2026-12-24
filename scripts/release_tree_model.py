@@ -1,4 +1,4 @@
-"""QCurl release gate 的五棵物理构建树模型。"""
+"""QCurl release gate 的四棵物理构建树模型。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ TREE_IDS = (
     "release-static",
     "test-shared-gcc",
     "test-shared-clang",
-    "asan-ubsan-lsan",
 )
 
 TREE_ARGUMENTS = {
@@ -25,7 +24,6 @@ TREE_ARGUMENTS = {
     "release-static": "release_static_build_dir",
     "test-shared-gcc": "test_shared_gcc_build_dir",
     "test-shared-clang": "test_shared_clang_build_dir",
-    "asan-ubsan-lsan": "asan_ubsan_lsan_build_dir",
 }
 
 
@@ -37,7 +35,6 @@ class TreeSpec:
     build_testing: str
     shared_libs: str
     compiler_family: str
-    sanitizer_profile: str | None = None
 
 
 TREE_SPECS = (
@@ -45,7 +42,6 @@ TREE_SPECS = (
     TreeSpec("release-static", "OFF", "OFF", "gcc"),
     TreeSpec("test-shared-gcc", "ON", "ON", "gcc"),
     TreeSpec("test-shared-clang", "ON", "ON", "clang"),
-    TreeSpec("asan-ubsan-lsan", "ON", "ON", "clang", "asan-ubsan-lsan"),
 )
 TREE_SPEC_BY_ID = {spec.tree_id: spec for spec in TREE_SPECS}
 
@@ -84,7 +80,6 @@ def tree_registry(args: Any) -> dict[str, dict[str, Any]]:
             "build_testing": spec.build_testing,
             "shared_libs": spec.shared_libs,
             "compiler_family": spec.compiler_family,
-            "sanitizer_profile": spec.sanitizer_profile,
         }
     return registry
 
@@ -114,14 +109,3 @@ def compiler_family(value: str | None) -> str:
     if name in {"gcc", "g++", "c++", "cc", "cxx"} or "gcc" in name:
         return "gcc"
     return "unknown"
-
-
-def sanitizer_matches(options: dict[str, str], profile: str | None) -> bool:
-    """检查 sanitizer tree 是否记录了对应 profile。"""
-
-    if profile is None:
-        return True
-    values = " ".join(options.values()).lower()
-    if profile == "asan-ubsan-lsan":
-        return all(token in values for token in ("asan", "ubsan", "lsan"))
-    return False

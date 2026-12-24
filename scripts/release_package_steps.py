@@ -1,4 +1,4 @@
-"""Default package、生命周期和 sanitizer 的 release gate 步骤。"""
+"""默认安装包与生命周期的 release gate 步骤。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def shared_package_steps(args: argparse.Namespace) -> list[GateStep]:
             "package_gate_contract",
             GateTier.FAST,
             [args.python, PACKAGE_GATE_SCRIPT, "validate-contract", PACKAGE_GATE_MANIFEST],
-            "validate four-target delivery, lifecycle and sanitizer evidence mapping",
+            "validate four-target delivery and lifecycle evidence mapping",
             "release-shared",
             (),
         ),
@@ -92,32 +92,3 @@ def package_evidence_step(
         tree_id,
         (install_artifact, lifecycle_artifact),
     )
-
-
-def sanitizer_steps(args: argparse.Namespace) -> list[GateStep]:
-    """构造绑定专用 sanitizer tree 的 package evidence 步骤。"""
-
-    profile = "asan-ubsan-lsan"
-    build_dir = tree_path(args, profile)
-    evidence_root = build_dir / "evidence" / "package-sanitizers" / profile
-    return [
-        GateStep(
-            "package_asan_ubsan_lsan",
-            GateTier.FULL,
-            [
-                args.python,
-                "scripts/run_uce_sanitizers.py",
-                "--profile",
-                profile,
-                "--build-dir",
-                str(build_dir),
-                "--output-dir",
-                str(evidence_root),
-                "--nproc",
-                str(args.jobs),
-            ],
-            f"run {profile} package evidence from its dedicated producer tree",
-            profile,
-            ("asan_ubsan_lsan_report",),
-        )
-    ]

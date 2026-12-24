@@ -161,7 +161,7 @@ cmake --build build-core-static --parallel
 cmake --install build-core-static
 ```
 
-为 static consumer 使用新的构建目录（例如 consumer-static-build），将 `CMAKE_PREFIX_PATH` 指向该独立前缀，避免复用已缓存 shared QCurl_DIR 的 consumer-build。OFF producer 不运行 CTest，安装包验证见[发布操作](../dev/release/release-procedure.md#五树验收与参考)。
+为 static consumer 使用新的构建目录（例如 consumer-static-build），将 `CMAKE_PREFIX_PATH` 指向该独立前缀，避免复用已缓存 shared QCurl_DIR 的 consumer-build。OFF producer 不运行 CTest，安装包验证见[发布操作](../dev/release/release-procedure.md#四树验收与参考)。
 
 共享库和静态库消费者均应包含 `<QCGlobal.h>`，在 `main()` 中显式调用 `QCurl::initialize()`。请在首次通过 queued connection、`QVariant` 或名称查找依赖公共元类型注册信息之前完成初始化。重复调用是安全的，不会创建网络对象或启动 scheduler。
 

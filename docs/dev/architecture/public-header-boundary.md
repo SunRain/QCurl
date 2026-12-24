@@ -100,4 +100,4 @@ python3 tests/public_api/run_public_api_checks.py public-contract-inventory \
 
 在 shared/ON 测试树运行带锚点的 public-api/public-api-slow 标签，命令与环境见[构建与测试](../build-and-test.md#public-api)。surface manifest 检查保持 maturity/visibility 正交；规则扫描失败需报告文件、行号与规则名。
 
-static 必须 BUILD_TESTING=OFF，由[五树验收](../release/release-procedure.md#五树验收与参考)中的 OFF producer 验证安装/导出/consumer/lifecycle，不在 OFF 树运行 CTest。发布验收中的每项结果须来自对应 producer，2.4.0 正式发布的五树执行范围与本轮开发验收的边界由当前发布合同规定。
+static 必须 BUILD_TESTING=OFF，由[四树验收](../release/release-procedure.md#四树验收与参考)中的 OFF producer 验证安装/导出/consumer/lifecycle，不在 OFF 树运行 CTest。发布验收中的每项结果须来自对应 producer，2.4.0 正式发布的四树执行范围与本轮开发验收的边界由当前发布合同规定。

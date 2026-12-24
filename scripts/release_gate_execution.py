@@ -89,8 +89,7 @@ def prepare_artifact_parents(
 ) -> None:
     """为不独占运行目录的 producer 准备 artifact 父目录。"""
 
-    if step.name == "uce_evidence" or step.name.startswith("compatibility_"):
-        # UCE 独占创建 run 目录；预建目录会触发其拒绝覆盖已有证据的保护。
+    if step.name.startswith("compatibility_"):
         return
 
     for artifact_id in step.required_artifact_ids:

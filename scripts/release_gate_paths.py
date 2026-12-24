@@ -18,7 +18,6 @@ _TREE_ARGUMENTS = (
     "release_static_build_dir",
     "test_shared_gcc_build_dir",
     "test_shared_clang_build_dir",
-    "asan_ubsan_lsan_build_dir",
 )
 
 

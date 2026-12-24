@@ -537,7 +537,7 @@ def test_hard_break_guards_do_not_join_adjacent_cmake_commands(tmp_path, capsys)
     assert capsys.readouterr().err == ""
 
 
-def test_current_release_docs_match_five_tree_static_and_pool_contracts() -> None:
+def test_current_release_docs_match_four_tree_static_and_pool_contracts() -> None:
     repo = Path(__file__).resolve().parents[2]
     release_procedure = (repo / "docs/dev/release/release-procedure.md").read_text(
         encoding="utf-8"
@@ -555,7 +555,6 @@ def test_current_release_docs_match_five_tree_static_and_pool_contracts() -> Non
         "--release-static-build-dir",
         "--test-shared-gcc-build-dir",
         "--test-shared-clang-build-dir",
-        "--asan-ubsan-lsan-build-dir",
     ):
         assert option in release_docs
     assert "--static-build-dir" not in release_docs

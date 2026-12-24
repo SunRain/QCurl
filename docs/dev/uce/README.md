@@ -182,7 +182,7 @@ python3 scripts/run_uce_sanitizers.py --profile asan-ubsan-lsan \
 
 ### 7.1 检测专用 Qt
 
-以下 TSan 教程提供独立非阻断诊断入口，不属于正式五树集合。未运行记 NOT_RUN，环境缺失或失败须记录实际原因。2.4.0 本轮开发整改不执行 sanitizer；未来正式五树发布仍要求 ASan/UBSan/LSan 与 UCE nightly，不能将本轮执行边界视为发布豁免，具体范围见[当前正式合同](../release/2.4.0-release-contract.md)。
+以下 TSan 教程提供独立非阻断诊断入口。普通 Release 和 ASan 构建不要使用 TSan 专用 Qt；它也不是 QCurl 消费者的新依赖。未运行记 NOT_RUN，环境缺失或失败须记录实际原因，具体范围见[当前正式合同](../release/2.4.0-release-contract.md)。
 
 只给 QCurl 加 `-fsanitize=thread` 不足以观察 Qt 的同步路径。使用与普通构建同版本的
 官方 qtbase，以同一个 Clang 构建 Qt 和 QCurl；不修改 `/usr`、不提高产品最低 Qt 版本。

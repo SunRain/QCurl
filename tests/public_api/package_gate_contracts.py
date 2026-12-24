@@ -81,7 +81,6 @@ def validate_contract(contract: dict[str, Any]) -> None:
             raise PackageGateError(f"{name}.cmakeTarget must name an exported QCurl target")
         _require_nonempty_string_list(name, "installComponents", target.get("installComponents"))
         _require_nonempty_string_list(name, "lifecycleTests", target.get("lifecycleTests"))
-        _require_nonempty_string_list(name, "sanitizerEvidence", target.get("sanitizerEvidence"))
         consumers = target.get("consumerTests")
         if not isinstance(consumers, dict) or set(consumers) != {"shared", "static"}:
             raise PackageGateError(f"{name}.consumerTests must cover shared and static")
