@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
+from scripts import run_uce_sanitizers as sanitizer
 from scripts.uce_gate import orchestrator
 from scripts.uce_gate import evidence
 from scripts.uce_gate import ctest_gates
@@ -48,20 +50,117 @@ def test_uce_nightly_uploads_archive_envelope() -> None:
     assert "archive-envelope.json" in paths
 
 
-def test_uce_nightly_keeps_asan_required_without_tsan_prerequisites() -> None:
+def test_uce_nightly_runs_only_the_ordinary_build() -> None:
     workflow = _workflow(".github/workflows/uce_nightly.yml")
     job = workflow["jobs"]["uce_nightly"]
     run_blocks = _run_blocks(job)
-    sanitizer_runs = [block for block in run_blocks if "run_uce_sanitizers.py" in block]
+    nightly = [block for block in run_blocks if "run_uce_gate.py" in block]
+    assert len(nightly) == 1
+    assert "--tier nightly" in nightly[0] and "--build-dir build-nightly" in nightly[0]
+    assert all(
+        "run_uce_sanitizers.py" not in block and "-fsanitize=" not in block for block in run_blocks
+    )
+    assert all(
+        "uce-sanitizers" not in step.get("with", {}).get("path", "") for step in job["steps"]
+    )
 
-    assert len(sanitizer_runs) == 1
-    assert "--profile asan-ubsan-lsan" in sanitizer_runs[0]
-    assert all("tsan" not in block.lower() for block in run_blocks)
-    sanitizer = next(step for step in job["steps"] if step.get("name") == "Run ASan/UBSan/LSan bundle")
-    assert sanitizer.get("continue-on-error", False) is False
-    upload = next(step for step in job["steps"] if step.get("name") == "Upload sanitizer evidence [required]")
-    assert str(upload["with"]["path"]).strip() == "build/evidence/uce-sanitizers/asan/"
-    assert upload["with"]["if-no-files-found"] == "error"
+
+@pytest.mark.parametrize(
+    "configure,build,changed,violation",
+    [
+        (0, 0, False, None),
+        (1, None, False, "sanitizer_config_failed"),
+        (0, 2, False, "sanitizer_build_failed"),
+        (0, 0, True, "sanitizer_preparation_failed"),
+    ],
+)
+def test_asan_build_never_launches_tests_or_claims_a_runtime_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configure: int,
+    build: int | None,
+    changed: bool,
+    violation: str | None,
+) -> None:
+    commands = []
+    fingerprints = iter(["source", "changed" if changed else "source"])
+
+    def fingerprint(*args, **kwargs):
+        return {"available": True, "combined": next(fingerprints)}
+
+    def run(command, **kwargs):
+        commands.append(command[:2])
+        assert command[0] == "cmake", "构建不能自动启动任何测试入口"
+        return configure if command[1] == "-S" else build
+
+    monkeypatch.setattr(sanitizer, "capture_candidate_fingerprint", fingerprint)
+    monkeypatch.setattr(sanitizer, "run_command", run)
+    monkeypatch.setenv("ASAN_OPTIONS", "detect_leaks=0:log_path=./test '$HOME'")
+    monkeypatch.setenv("TSAN_OPTIONS", "history_size=7")
+    output = tmp_path / "manual tests"
+    code = sanitizer.main(
+        [
+            "--profile", "asan-ubsan-lsan",
+            "--build-dir", str(tmp_path / "build"),
+            "--output-dir", str(output),
+        ]
+    )
+    expected = [["cmake", "-S"]]
+    if configure == 0:
+        expected.append(["cmake", "--build"])
+    assert commands == expected
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    assert report["configure_returncode"] == configure and report["build_returncode"] == build
+    assert report["subject_result"] == "NOT_RUN"
+    assert report["subject_returncode"] is None and report["subject_commands"] == []
+    env_file = output / "sanitizer.env"
+    if violation:
+        assert code == 3 and report["result"] == "fail"
+        assert report["policy_violations"] == [violation]
+        assert not env_file.exists()
+        return
+
+    assert code == 0 and report["result"] == "built"
+    assert report["policy_violations"] == []
+    _check_manual_environment(env_file, report["sanitizer_options"])
+
+
+def _check_manual_environment(path: Path, options: dict[str, str]) -> None:
+    assert set(options) == {"ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS"}
+    result = subprocess.run(
+        ["sh", "-c", '. "$1" && env', "sh", str(path)],
+        env={},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    exported = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    assert "TSAN_OPTIONS" not in exported
+    assert all(exported[name] == value for name, value in options.items())
+    assert "log_path=./test '$HOME'" in exported["ASAN_OPTIONS"]
+    assert "detect_leaks=1" in exported["ASAN_OPTIONS"]
+    assert "halt_on_error=1" in exported["UBSAN_OPTIONS"]
+    assert "exitcode=23" in exported["LSAN_OPTIONS"]
+
+
+def test_tsan_still_runs_its_own_diagnostics_after_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        sanitizer, "capture_candidate_fingerprint",
+        lambda *args, **kwargs: {"available": True, "combined": "source"},
+    )
+    monkeypatch.setattr(sanitizer, "run_command", lambda *args, **kwargs: 0)
+    monkeypatch.delenv("TSAN_OPTIONS", raising=False)
+    output = tmp_path / "evidence"
+    code = sanitizer.main(
+        ["--profile", "tsan", "--build-dir", str(tmp_path / "build"), "--output-dir", str(output)]
+    )
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    assert code == 3 and report["tsan"]["stage"] == "environment"
+    assert report["subject_returncode"] != 0
+    assert report["policy_violations"] == ["sanitizer_subject_failed"]
+    assert not (output / "sanitizer.env").exists()
 
 
 def test_uce_workload_exception_is_structured_and_archived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

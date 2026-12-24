@@ -195,7 +195,7 @@ def register_netproof_contract(
         notes=[
             "subject=ctest_strict offline under strace trace=network",
             "socket creation is recorded; bind/listen/connect/send/recv/accept activity is fail-closed",
-            "LSan is disabled only for the ptraced subject because the sanitizer gate covers leaks separately",
+            "LSan is disabled for the ptraced subject; this step does not verify leaks",
         ],
     )
     for code in netproof_report.get("policy_violations", []):

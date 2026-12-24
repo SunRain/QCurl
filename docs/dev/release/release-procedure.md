@@ -111,7 +111,7 @@ python3 scripts/run_uce_gate.py --tier nightly \
   --evidence-root "$B/optional/uce"
 ```
 
-**ASan/UBSan/LSan** 使用[独立 sanitizer 入口](../uce/README.md)，在四树之外执行构建和插桩 UCE nightly。其报告和归档单独保存，普通 Nightly 通过不能替代插桩检测，不改变正式发布 manifest 的必需集合。
+**ASan/UBSan/LSan** 使用[独立插桩构建和手动测试命令](../uce/README.md#7-插桩构建与手动测试)。构建后自行选择 QtTest、CTest 或插桩 UCE nightly；不自动执行任何测试，也不将插桩构建加入四树。仅有 `result=built` 时，运行时检测仍记 `NOT_RUN`。普通 Nightly 通过不能替代插桩测试，单项插桩测试通过也不等于 Nightly 通过。
 
 每项都应保留独立完整日志、报告和候选 fingerprint，并在发布材料中写明 PASS、FAIL 或 NOT_RUN。它们用于放大运行时缺陷检测，不替代普通 GCC/Clang 测试、shared/static 安装 consumer、ABI snapshot/round-trip 或真实 loader 验证；失败若暴露真实产品缺陷，仍须先处理。未运行或失败不改变正式发布 manifest 的必需集合，也不等于普通 release gate 通过。
 

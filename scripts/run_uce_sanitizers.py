@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""构建 sanitizer 候选，执行现有门禁并归档原始命令与源码身份。"""
+"""为手动测试构建 ASan/UBSan/LSan 产物；TSan 仍执行专用诊断。"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -99,7 +100,7 @@ def sanitizer_build_command(
     websocket_available: bool,
     nproc: int,
 ) -> list[str]:
-    """Build every subject that the selected sanitizer gate will execute."""
+    """构建可供手动选择的测试，TSan 只构建专用诊断所需的目标。"""
 
     command = ["cmake", "--build", str(build_dir)]
     if profile.name == "tsan":
@@ -249,7 +250,9 @@ def run_command(
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     """保持 sanitizer 入口的既有命令行参数。"""
-    parser = argparse.ArgumentParser(description="Run QCurl sanitizer builds and archive reports.")
+    parser = argparse.ArgumentParser(
+        description="Build ASan/UBSan/LSan for manual tests (no tests run), or build and run TSan."
+    )
     parser.add_argument("--profile", choices=tuple(sanitizer_profiles()), required=True)
     parser.add_argument("--build-dir", required=True)
     parser.add_argument("--output-dir", required=True)
@@ -258,7 +261,23 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _execute_subjects(repo_root: Path, profile: SanitizerProfile, report: dict, run) -> None:
+def _write_manual_environment(repo_root: Path, report: dict) -> None:
+    """只导出手动测试所需的三个选项，不复制整个构建进程环境。"""
+    profile = sanitizer_profiles()[report["profile"]]
+    environment = sanitizer_subject_environment(repo_root, profile)
+    options = {
+        name: environment[name] for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS")
+    }
+    path = Path(report["output_dir"]) / "sanitizer.env"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(f"export {name}={shlex.quote(value)}\n" for name, value in options.items()),
+        encoding="utf-8",
+    )
+    report["sanitizer_options"] = options
+
+
+def _execute_tsan(repo_root: Path, profile: SanitizerProfile, report: dict, run) -> None:
     build_dir, output_dir = Path(report["build_dir"]), Path(report["output_dir"])
     environment = sanitizer_subject_environment(repo_root, profile)
     report["sanitizer_options"] = {
@@ -266,35 +285,17 @@ def _execute_subjects(repo_root: Path, profile: SanitizerProfile, report: dict, 
         for name in ("ASAN_OPTIONS", "TSAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS")
         if name in environment
     }
-    if profile.name == "tsan":
-        result = uce_tsan.run_tsan_subjects(
-            repo_root,
-            build_dir,
-            output_dir,
-            environment,
-            websocket_available=websocket_enabled(build_dir),
-            run=run,
-        )
-        report["tsan"] = result
-        report["subject_returncode"] = result["returncode"]
-        report["subject_commands"] = result["commands"]
-    else:
-        command = [
-            sys.executable,
-            str(repo_root / "scripts" / "run_uce_gate.py"),
-            "--tier",
-            "nightly",
-            "--build-dir",
-            str(build_dir),
-            "--run-id",
-            f"{report['run_id']}-{profile.name}",
-            "--evidence-root",
-            str(output_dir / "uce"),
-        ]
-        report["subject_commands"] = [command]
-        report["subject_returncode"] = run(
-            command, log_path=output_dir / "logs" / "subject.log", env=environment, timeout=14400
-        )
+    result = uce_tsan.run_tsan_subjects(
+        repo_root,
+        build_dir,
+        output_dir,
+        environment,
+        websocket_available=websocket_enabled(build_dir),
+        run=run,
+    )
+    report["tsan"] = result
+    report["subject_returncode"] = result["returncode"]
+    report["subject_commands"] = result["commands"]
     report["subject_command"] = next(iter(report["subject_commands"]), [])
 
 
@@ -317,8 +318,8 @@ def _execute_profile(repo_root: Path, args: argparse.Namespace, report: dict) ->
     report["build_returncode"] = run(
         report["build_command"], log_path=output_dir / "logs" / "build.log"
     )
-    if report["build_returncode"] == 0:
-        _execute_subjects(repo_root, profile, report, run)
+    if profile.name == "tsan" and report["build_returncode"] == 0:
+        _execute_tsan(repo_root, profile, report, run)
 
 
 def _candidate_after(repo_root: Path, output_dir: Path, report: dict) -> None:
@@ -336,33 +337,38 @@ def _candidate_after(repo_root: Path, output_dir: Path, report: dict) -> None:
         report["candidate_unchanged"] = False
 
 
-def _finish_report(report: dict) -> int:
+def _finish_report(repo_root: Path, report: dict) -> int:
     violations = []
     if report.get("configure_returncode") not in {None, 0}:
         violations.append("sanitizer_config_failed")
     if report.get("build_returncode") not in {None, 0}:
         violations.append("sanitizer_build_failed")
-    incomplete = (
-        report.get("configure_returncode") == 0
-        and report.get("build_returncode") == 0
-        and report.get("subject_returncode") is None
-    )
-    if (
-        report.get("subject_returncode") not in {None, 0}
-        or incomplete
-        or report.get("execution_error")
-        or not report.get("candidate_unchanged")
-    ):
+    build_only = report["profile"] == "asan-ubsan-lsan"
+    built = report["configure_returncode"] == 0 and report["build_returncode"] == 0
+    invalid_run = report.get("execution_error") or not report.get("candidate_unchanged")
+    if build_only:
+        report["subject_result"] = "NOT_RUN"
+        if invalid_run or (not built and not violations):
+            violations.append("sanitizer_preparation_failed")
+        elif built:
+            try:
+                _write_manual_environment(repo_root, report)
+            except (OSError, ValueError) as error:
+                report["execution_error"] = str(error)
+                violations.append("sanitizer_preparation_failed")
+    elif invalid_run or (built and report["subject_returncode"] != 0):
         violations.append("sanitizer_subject_failed")
     report["policy_violations"] = violations
-    report["result"] = "pass" if not violations else "fail"
+    success = "built" if build_only else "pass"
+    report["result"] = "fail" if violations else success
     write_json(Path(report["output_dir"]) / "report.json", report)
-    print(f"sanitizer {report['profile']}: {report['result']}; policy_violations={violations}")
+    detail = "; tests=NOT_RUN" if build_only else ""
+    print(f"sanitizer {report['profile']}: {report['result']}{detail}; policy_violations={violations}")
     return 0 if not violations else 3
 
 
 def main(argv: list[str] | None = None) -> int:
-    """围绕同一候选执行构建和检测，源码漂移不能借用此前的通过结果。"""
+    """记录构建前后候选身份，区分仅构建与实际执行的 TSan 诊断。"""
     args = parse_arguments(argv)
     repo_root = Path(__file__).resolve().parent.parent
     build_dir = (repo_root / args.build_dir).resolve()
@@ -391,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
         report["execution_error"] = str(error)
     _candidate_after(repo_root, output_dir, report)
-    return _finish_report(report)
+    return _finish_report(repo_root, report)
 
 
 if __name__ == "__main__":

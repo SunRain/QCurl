@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "last_updated": "2026-09-05",
+  "last_updated": "2026-12-23",
   "enums": {
     "evidence_severity": ["CRITICAL", "HIGH", "MEDIUM"],
     "quality_signal": ["IMPLEMENTATION", "INFRA", "SECURITY", "EVIDENCE", "MIXED"]
@@ -435,8 +435,8 @@
       "quality_signal": "INFRA",
       "meaning": "sanitizer 构建树 CMake 配置失败（工具链缺失或参数不受支持），未能进入构建阶段。",
       "where_to_check": [
-        "build/evidence/uce/<run-id>/sanitizers/report.json: configure",
-        "build/evidence/uce/<run-id>/logs/sanitizer_configure_*.log"
+        "<output-dir>/report.json: configure_returncode",
+        "<output-dir>/logs/configure.log"
       ]
     },
     "sanitizer_build_failed": {
@@ -445,18 +445,25 @@
       "quality_signal": "IMPLEMENTATION",
       "meaning": "sanitizer 构建树编译失败，未能产出可执行 subject。",
       "where_to_check": [
-        "build/evidence/uce/<run-id>/sanitizers/report.json: build",
-        "build/evidence/uce/<run-id>/logs/sanitizer_build_*.log"
+        "<output-dir>/report.json: build_returncode",
+        "<output-dir>/logs/build.log"
       ]
+    },
+    "sanitizer_preparation_failed": {
+      "source": "uce",
+      "evidence_severity": "HIGH",
+      "quality_signal": "EVIDENCE",
+      "meaning": "候选身份缺失或改变、构建结果不完整，或手动检测环境准备失败。",
+      "where_to_check": ["<output-dir>/report.json: candidate_unchanged, candidate_error, execution_error"]
     },
     "sanitizer_subject_failed": {
       "source": "uce",
       "evidence_severity": "HIGH",
       "quality_signal": "IMPLEMENTATION",
-      "meaning": "配置与构建均成功，但 ASan/UBSan/TSan subject 执行失败（检出内存、未定义行为或数据竞争）。",
+      "meaning": "检测任务执行失败或缺少必需执行结果。当前只有 TSan 自动执行；ASan/UBSan/LSan 仅构建不触发此项。",
       "where_to_check": [
-        "build/evidence/uce/<run-id>/sanitizers/report.json: subject_returncode",
-        "build/evidence/uce/<run-id>/logs/sanitizer_subject_*.log"
+        "<output-dir>/report.json: subject_returncode, tsan",
+        "<output-dir>/logs/subject.log"
       ]
     }
   }
