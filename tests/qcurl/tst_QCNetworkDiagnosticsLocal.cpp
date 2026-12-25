@@ -970,6 +970,8 @@ void tst_QCNetworkDiagnosticsLocal::negotiatedTlsVersionIsReported()
     configuration.setPeerVerifyMode(QSslSocket::VerifyNone);
     LocalTlsServer server(m_certPath, m_keyPath);
     server.setTlsConfiguration(configuration);
+    // TLS 1.0–1.2 的服务端先完成握手；保持连接，避免客户端处理最后一轮握手前被关闭。
+    server.setHttpResponseEnabled(true);
     QVERIFY2(server.start(), qPrintable(server.errorString()));
 
     const auto result = awaitDiagnostics(
