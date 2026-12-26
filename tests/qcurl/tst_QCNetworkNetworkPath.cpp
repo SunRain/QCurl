@@ -387,7 +387,7 @@ void TestQCNetworkNetworkPath::testMinimumRuntimeGate()
     QCOMPARE(reply.state(), ReplyState::Error);
     QCOMPARE(reply.error(), NetworkError::InvalidRequest);
     QVERIFY(reply.errorString().contains(QStringLiteral("8.14.1")));
-    QVERIFY(reply.errorString().contains(QStringLiteral("请升级运行时 libcurl")));
+    QVERIFY(reply.errorString().contains(QStringLiteral("Upgrade the runtime libcurl")));
 }
 
 QTEST_MAIN(TestQCNetworkNetworkPath)

@@ -44,7 +44,7 @@ QCCurlMultiManager::Domain QCCurlMultiManager::createDomain(QString *error)
     domain->multi    = Internal::CurlOptions::createMultiHandle();
     if (!domain->multi) {
         if (error) {
-            *error = QStringLiteral("curl_multi_init 失败");
+            *error = QStringLiteral("curl_multi_init failed");
         }
         return {};
     }
@@ -58,7 +58,7 @@ QCCurlMultiManager::Domain QCCurlMultiManager::createDomain(QString *error)
     });
     if (!configureMultiCallbacks(domain.get(), "QCCurlMultiManager")) {
         if (error) {
-            *error = QStringLiteral("配置 curl multi 回调失败");
+            *error = QStringLiteral("Failed to configure curl multi callbacks");
         }
         retireDomain(domain.get());
         return {};

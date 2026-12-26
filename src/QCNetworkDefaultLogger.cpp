@@ -64,8 +64,9 @@ QCNetworkLogResult removeRotationTarget(const QString &path)
         return {};
     }
     if (!info.isFile() || !QFile::remove(path)) {
-        return QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::RemoveFailed,
-                                              QStringLiteral("无法删除日志轮转目标：%1").arg(path));
+        return QCNetworkLogResult::fromStatus(
+            QCNetworkLogResult::Status::RemoveFailed,
+            QStringLiteral("Failed to remove the log rotation destination: %1").arg(path));
     }
     return {};
 }
@@ -77,9 +78,10 @@ QCNetworkLogResult removeCurrentLogFile(const QString &path)
         return {};
     }
     if (!info.isFile() || !QFile::remove(path)) {
-        return QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::RemoveFailed,
-                                              QStringLiteral("无法删除已达到轮转阈值的日志文件：%1")
-                                                  .arg(path));
+        return QCNetworkLogResult::fromStatus(
+            QCNetworkLogResult::Status::RemoveFailed,
+            QStringLiteral("Failed to remove the log file that reached the rotation threshold: %1")
+                .arg(path));
     }
     return {};
 }
@@ -92,7 +94,8 @@ QCNetworkLogResult renameRotationSource(const QString &source, const QString &ta
     }
     if (!sourceInfo.isFile() || !QFile::rename(source, target)) {
         return QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::RenameFailed,
-                                              QStringLiteral("无法轮转日志文件：%1 -> %2")
+                                              QStringLiteral(
+                                                  "Failed to rotate the log file: %1 -> %2")
                                                   .arg(source, target));
     }
     return {};
@@ -316,15 +319,17 @@ QCNetworkLogResult QCNetworkDefaultLogger::enableFileOutput(const QString &fileP
 {
     if (filePath.isEmpty()) {
         return QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::InvalidArgument,
-                                              QStringLiteral("日志文件路径不能为空"));
+                                              QStringLiteral("Log file path must not be empty"));
     }
     if (maxSize < 0) {
-        return QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::InvalidArgument,
-                                              QStringLiteral("日志文件轮转阈值不能为负数"));
+        return QCNetworkLogResult::fromStatus(
+            QCNetworkLogResult::Status::InvalidArgument,
+            QStringLiteral("Log file rotation threshold must not be negative"));
     }
     if (backupCount < 0) {
         return QCNetworkLogResult::fromStatus(QCNetworkLogResult::Status::InvalidArgument,
-                                              QStringLiteral("日志备份数量不能为负数"));
+                                              QStringLiteral(
+                                                  "Log backup count must not be negative"));
     }
 
     Q_D(QCNetworkDefaultLogger);

@@ -535,7 +535,7 @@ void tst_QCBlockingRequestConfig::rejectsStructuredProxyHost()
     QTRY_VERIFY(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
     const auto result = pending.get();
     QCOMPARE(result.error(), NetworkError::InvalidRequest);
-    QVERIFY2(result.errorMessage().contains(QStringLiteral("代理")),
+    QVERIFY2(result.errorMessage().contains(QStringLiteral("explicit proxy")),
              qPrintable(result.errorMessage()));
     QCOMPARE(server.connectionCount(), 0);
 }

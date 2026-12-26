@@ -11,7 +11,7 @@ namespace QCurl {
 bool QCCurlMultiManager::consumeShareResultLocked(const Internal::ShareCallResult &result)
 {
     for (const auto &warning : result.warnings) {
-        qWarning().noquote() << "share 配置应用失败：" << warning;
+        qWarning().noquote() << "Failed to apply share configuration: " << warning;
     }
     if (result.state == Internal::ShareCallState::NonCallable) {
         const auto operation = result.operation.toLatin1();
@@ -79,9 +79,11 @@ bool QCCurlMultiManager::prepareCookieCommandLocked(const QCNetworkAccessManager
         || m_isShuttingDown.load(std::memory_order_relaxed)
         || (manager && manager->thread() != thread())) {
         result.lifecycle.state   = Internal::ShareCallState::Rejected;
-        result.lifecycle.message = m_initializationError.isEmpty()
-                                       ? QStringLiteral("Cookie 操作需要可用的 owner-thread multi")
-                                       : m_initializationError;
+        result.lifecycle.message
+            = m_initializationError.isEmpty()
+                  ? QStringLiteral(
+                        "Cookie operations require an available multi engine in the owner thread")
+                  : m_initializationError;
         return false;
     }
     if (manager) {

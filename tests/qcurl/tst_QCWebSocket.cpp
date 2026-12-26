@@ -2752,9 +2752,10 @@ void TestQCWebSocket::testSslVerifyInfoFailurePreservesCurlError()
     QVERIFY(!sslErrorSpy.isEmpty());
 
     const QStringList diagnostics = sslErrorSpy.first().at(0).toStringList();
-    QVERIFY(diagnostics.contains(QStringLiteral("SSL 验证详细诊断不可用")));
+    QVERIFY(diagnostics.contains(
+        QStringLiteral("Detailed SSL verification diagnostics are unavailable")));
     for (const QString &diagnostic : diagnostics) {
-        QVERIFY(!diagnostic.contains(QStringLiteral("SSL 验证结果码:")));
+        QVERIFY(!diagnostic.contains(QStringLiteral("SSL verification result code:")));
     }
 }
 

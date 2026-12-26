@@ -32,6 +32,7 @@ class QCNetworkDiagnosticsOptionsData;
  *
  * @note 错误生命周期：完成后的 Future 结果是权威快照；成功结果的 `errorString()` 为空，
  * 失败结果的文本有效。Future 完成后 operation 不再修改该结果，调用方也不应构造矛盾状态。
+ * 库自产摘要和错误说明使用固定英文；Qt、系统、外部程序及调用方的原始文本不翻译。
  */
 class QCURL_OTHER_EXTRAS_EXPORT DiagResult
 {
@@ -77,7 +78,9 @@ public:
     void setErrorString(const QString &errorString);
 
     /**
-     * @brief 转换为易读的字符串格式
+     * @brief 转换为易读的字符串格式，库自产标题使用固定英文。
+     *
+     * 不翻译摘要、错误说明或明细中的调用方及外部文本。
      */
     [[nodiscard]] QString toString() const;
 
@@ -89,6 +92,7 @@ private:
  * @brief 网络诊断入口的配置值类型。
  *
  * 时间统一使用 std::chrono，端口、次数和跳数通过 setter 显式校验。
+ * 校验失败时，`error` 输出库自产的固定英文说明。
  */
 class QCURL_OTHER_EXTRAS_EXPORT QCNetworkDiagnosticsOptions
 {
@@ -189,7 +193,7 @@ public:
     /**
      * @brief SSL/TLS 证书检查
      *
-     * 检查 SSL 证书的有效性和详细信息。
+     * 检查 SSL 证书的有效性和详细信息；握手成功后关闭诊断连接不改变检查结果。
      *
      * @param host 主机名
      * @param options 诊断配置，包含端口与超时

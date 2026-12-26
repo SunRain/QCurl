@@ -68,9 +68,12 @@ size_t writeAsyncReplyBody(QCNetworkReplyTransferState *state,
     }
 
     if (!state->response.appendBody(QByteArrayView(ptr, static_cast<qsizetype>(totalSize)))) {
-        state->lifecycle.recordResponseLimit(
-            state->response.targetResponseConfirmed() ? state->response.status() : 0,
-            QStringLiteral("拒读响应的未读正文超过 1 MiB 上限，有界保留未完成"));
+        state->lifecycle.recordResponseLimit(state->response.targetResponseConfirmed()
+                                                 ? state->response.status()
+                                                 : 0,
+                                             QStringLiteral(
+                                                 "Unread body of the rejected response exceeds the "
+                                                 "1 MiB limit; bounded retention is incomplete"));
         return CURL_WRITEFUNC_ERROR;
     }
     const QByteArray encoding = state->response.rawHeader(QByteArrayLiteral("Content-Encoding"));
@@ -142,7 +145,10 @@ size_t headerReplyCurlCallback(char *ptr,
         return 0;
     }
     if (size != 0 && nmemb > std::numeric_limits<size_t>::max() / size) {
-        state->lifecycle.recordResponseLimit(0, QStringLiteral("响应头长度超出可表示范围"));
+        state->lifecycle
+            .recordResponseLimit(0,
+                                 QStringLiteral(
+                                     "Response header length exceeds the representable range"));
         return 0;
     }
     const size_t totalSize = size * nmemb;
@@ -151,15 +157,17 @@ size_t headerReplyCurlCallback(char *ptr,
             state->receiveIdle.receivedBytes();
         }
         if (totalSize > size_t(std::numeric_limits<qsizetype>::max())) {
-            state->lifecycle.recordResponseLimit(0, QStringLiteral("响应头长度超出可表示范围"));
+            state->lifecycle
+                .recordResponseLimit(0,
+                                     QStringLiteral(
+                                         "Response header length exceeds the representable range"));
             return 0;
         }
         const QByteArrayView bytes(ptr, static_cast<qsizetype>(totalSize));
         if (!state->response.appendHeaders(bytes, state->activeEasyHandle)) {
             // 返回短写让 libcurl 在安全点完成解绑，不在 header 回调内递归移除传输。
-            state->lifecycle.recordResponseLimit(0,
-                                                 QStringLiteral(
-                                                     "原始响应头超过每 attempt 8 MiB 上限"));
+            state->lifecycle.recordResponseLimit(
+                0, QStringLiteral("Raw response headers exceed the 8 MiB limit per attempt"));
             return 0;
         }
         if (state->response.targetResponseConfirmed() && state->activeEasyHandle) {
@@ -183,12 +191,18 @@ size_t writeReplyCurlCallback(char *ptr,
     }
 
     if (size != 0 && nmemb > std::numeric_limits<size_t>::max() / size) {
-        state->lifecycle.recordResponseLimit(0, QStringLiteral("响应正文长度超出可表示范围"));
+        state->lifecycle
+            .recordResponseLimit(0,
+                                 QStringLiteral(
+                                     "Response body length exceeds the representable range"));
         return CURL_WRITEFUNC_ERROR;
     }
     const size_t totalSize = size * nmemb;
     if (totalSize > size_t(std::numeric_limits<qsizetype>::max())) {
-        state->lifecycle.recordResponseLimit(0, QStringLiteral("响应正文长度超出可表示范围"));
+        state->lifecycle
+            .recordResponseLimit(0,
+                                 QStringLiteral(
+                                     "Response body length exceeds the representable range"));
         return CURL_WRITEFUNC_ERROR;
     }
     if (state->lifecycle.isTerminal()) {

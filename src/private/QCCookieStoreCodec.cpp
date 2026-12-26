@@ -55,7 +55,7 @@ CookieStoreResult invalidCookie(qsizetype index)
     CookieStoreResult result;
     result.status     = CookieStoreStatus::RejectedBeforeMutation;
     result.policyCode = QCurl::Internal::cookiepolicy::kInvalidInput;
-    result.message    = QStringLiteral("cookie 输入校验失败（索引 %1）").arg(index);
+    result.message    = QStringLiteral("Cookie input validation failed (index %1)").arg(index);
     return result;
 }
 

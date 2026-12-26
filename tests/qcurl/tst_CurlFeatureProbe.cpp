@@ -78,7 +78,7 @@ void tst_CurlFeatureProbe::test_minimumRuntimeAvailability()
     } else {
         QVERIFY(availability.reason.contains(QStringLiteral("8.14.1")));
         QVERIFY(availability.reason.contains(versionString));
-        QVERIFY(availability.reason.contains(QStringLiteral("请升级运行时 libcurl")));
+        QVERIFY(availability.reason.contains(QStringLiteral("Upgrade the runtime libcurl")));
     }
 }
 

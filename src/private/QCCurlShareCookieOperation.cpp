@@ -47,21 +47,21 @@ QCCurlShareCookieStore::State::prepareOperation(const QCNetworkAccessManager *ma
         result.store = failure(CookieStoreStatus::RejectedBeforeMutation,
                                manager ? cookiepolicy::kShareDisabled
                                        : cookiepolicy::kInvalidManager,
-                               manager ? QStringLiteral("cookie share 未启用")
-                                       : QStringLiteral("manager 为空"));
+                               manager ? QStringLiteral("Cookie sharing is not enabled")
+                                       : QStringLiteral("Manager is null"));
         return {};
     }
     auto context = contextFor(manager);
     if (!context) {
         result.store = failure(CookieStoreStatus::RejectedBeforeMutation,
                                cookiepolicy::kShareContextUnavailable,
-                               QStringLiteral("share context 不可用"));
+                               QStringLiteral("Share context is unavailable"));
         return {};
     }
     if (context->m_cookieStorePoisoned) {
         result.store = failure(CookieStoreStatus::StorePoisoned,
                                cookiepolicy::kStorePoisoned,
-                               QStringLiteral("cookie store 已进入不可恢复状态"));
+                               QStringLiteral("Cookie store is in an unrecoverable state"));
         return {};
     }
     if (!prepareOperationConfig(*context, desired, result)) {
@@ -85,7 +85,8 @@ bool QCCurlShareCookieStore::State::prepareOperationConfig(Context &context,
     if (hasUsers(context)) {
         result.store = failure(CookieStoreStatus::RejectedBeforeMutation,
                                cookiepolicy::kShareBusy,
-                               QStringLiteral("share handle 正在使用中，无法切换配置"));
+                               QStringLiteral(
+                                   "Share handle is in use; configuration cannot be changed"));
         return false;
     }
     result.lifecycle = apply(context, desired);
@@ -114,7 +115,7 @@ CookieStoreResult QCCurlShareCookieStore::State::setupOperation(Operation &opera
     if (!easy) {
         return failure(CookieStoreStatus::RejectedBeforeMutation,
                        cookiepolicy::kHandleInitFailed,
-                       QStringLiteral("curl easy handle 初始化失败"));
+                       QStringLiteral("curl easy handle initialization failed"));
     }
     auto option = operation.m_adapter.setEasy(easy,
                                               QCURL_CURL_OPTION(CURLOPT_SHARE),

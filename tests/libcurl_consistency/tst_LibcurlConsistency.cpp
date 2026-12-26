@@ -1763,8 +1763,7 @@ void TestLibcurlConsistency::testCase()
             QVERIFY2(result.isSuccess(), qPrintable(result.errorMessage()));
         } else {
             QCOMPARE(result.error(), NetworkError::ReplayNotSupported);
-            QVERIFY2(result.errorMessage().contains(QStringLiteral("replay"))
-                         || result.errorMessage().contains(QStringLiteral("重放")),
+            QVERIFY2(result.errorMessage().contains(QStringLiteral("replay")),
                      "expected non-seekable replay to fail with a rewind/seek diagnostic");
             if (isDigestAnySafe) {
                 QCOMPARE(result.statusCode(), 401);

@@ -48,7 +48,7 @@ bool failOption(RequestOptionStorage *storage, const char *optionName)
     CurlSlistPointer ownedCandidate(candidate);
     const CURLcode code = CurlOptions::setWithTestHook(handle, option, ownedCandidate.get());
     if (code != CURLE_OK) {
-        storage->failureMessage = QStringLiteral("设置 %1 失败（%2）")
+        storage->failureMessage = QStringLiteral("Failed to set %1 (%2)")
                                       .arg(QString::fromUtf8(option.name),
                                            QString::fromUtf8(curl_easy_strerror(code)));
         return false;
@@ -69,7 +69,7 @@ bool failOption(RequestOptionStorage *storage, const char *optionName)
     if (code == CURLE_OK) {
         return true;
     }
-    storage->failureMessage = QStringLiteral("设置 CURLOPT_IPRESOLVE 失败（%1）")
+    storage->failureMessage = QStringLiteral("Failed to set CURLOPT_IPRESOLVE (%1)")
                                   .arg(QString::fromUtf8(curl_easy_strerror(code)));
     return false;
 }
@@ -86,12 +86,12 @@ bool appendRequestHeaders(CURL *handle,
         const QByteArray line = name + QByteArrayLiteral(": ") + value;
         if (Internal::CurlOptions::shouldForceSlistAppendFailure(
                 QCURL_CURL_OPTION(CURLOPT_HTTPHEADER).name)) {
-            error = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败（测试故障注入）");
+            error = QStringLiteral("Failed to append CURLOPT_HTTPHEADER (test fault injection)");
             return false;
         }
         curl_slist *next = curl_slist_append(*headers, line.constData());
         if (!next) {
-            error = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败");
+            error = QStringLiteral("Failed to append CURLOPT_HTTPHEADER");
             return false;
         }
         *headers = next;
@@ -107,7 +107,7 @@ bool appendRequestHeaders(CURL *handle,
     if (rc == CURLE_OK) {
         return true;
     }
-    error = QStringLiteral("设置 CURLOPT_HTTPHEADER 失败（%1）")
+    error = QStringLiteral("Failed to set CURLOPT_HTTPHEADER (%1)")
                 .arg(QString::fromUtf8(curl_easy_strerror(rc)));
     return false;
 }
@@ -151,7 +151,8 @@ bool appendRequestHeaders(CURL *handle,
         return false;
     }
     if (decision.downgraded) {
-        qWarning().noquote() << QStringLiteral("运行时 libcurl 不支持 HTTP/3，已降级为 HTTP/2TLS");
+        qWarning().noquote() << QStringLiteral(
+            "The runtime libcurl does not support HTTP/3; falling back to HTTP/2TLS");
     }
     return !decision.nativeVersion
            || applyBlockingRequestOption(handle,

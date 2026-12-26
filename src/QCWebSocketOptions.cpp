@@ -83,12 +83,14 @@ std::chrono::milliseconds QCWebSocketOptions::connectTimeout() const noexcept
 bool QCWebSocketOptions::setConnectTimeout(std::chrono::milliseconds timeout, QString *error)
 {
     if (timeout.count() <= 0) {
-        return failOption(error, QStringLiteral("connectTimeout 必须大于 0ms"));
+        return failOption(error, QStringLiteral("connectTimeout must be greater than 0 ms"));
     }
 
     long timeoutMs = 0;
     if (!Internal::CurlOptions::tryCurlMilliseconds(timeout, &timeoutMs)) {
-        return failOption(error, QStringLiteral("connectTimeout 超出 libcurl 毫秒超时可表达范围"));
+        return failOption(error,
+                          QStringLiteral(
+                              "connectTimeout exceeds libcurl's millisecond timeout range"));
     }
 
     d->connectTimeout = timeout;
@@ -131,7 +133,7 @@ bool validateBufferLimit(qint64 bytes, QString *error, const QString &name)
 {
     if (bytes <= 0 || bytes > kMaxWebSocketBufferBytes) {
         return failOption(error,
-                          QStringLiteral("%1 必须在 1 到 %2 字节之间")
+                          QStringLiteral("%1 must be between 1 and %2 bytes")
                               .arg(name)
                               .arg(kMaxWebSocketBufferBytes));
     }
@@ -204,11 +206,13 @@ std::chrono::milliseconds QCWebSocketOptions::closeHandshakeTimeout() const noex
 bool QCWebSocketOptions::setCloseHandshakeTimeout(std::chrono::milliseconds timeout, QString *error)
 {
     if (timeout.count() <= 0) {
-        return failOption(error, QStringLiteral("closeHandshakeTimeout 必须大于 0ms"));
+        return failOption(error, QStringLiteral("closeHandshakeTimeout must be greater than 0 ms"));
     }
 
     if (timeout.count() > std::numeric_limits<int>::max()) {
-        return failOption(error, QStringLiteral("closeHandshakeTimeout 超出 QTimer 毫秒范围"));
+        return failOption(error,
+                          QStringLiteral(
+                              "closeHandshakeTimeout exceeds QTimer's millisecond range"));
     }
 
     d->closeHandshakeTimeout = timeout;

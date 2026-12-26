@@ -55,22 +55,26 @@ bool writeAllToDevice(QIODevice *device, QCNetworkDownloadToDeviceJob *job, cons
 
 QString invalidDeviceMessage()
 {
-    return QStringLiteral("QCNetworkDownloadToDeviceJob: 目标 QIODevice 为空或不可写");
+    return QStringLiteral(
+        "QCNetworkDownloadToDeviceJob: the target QIODevice is null or not writable");
 }
 
 QString noEventLoopMessage()
 {
-    return QStringLiteral("QCNetworkDownloadToDeviceJob: owner 线程缺少 Qt 事件循环，无法排队启动");
+    return QStringLiteral("QCNetworkDownloadToDeviceJob: the owner thread has no Qt event loop; "
+                          "startup cannot be queued");
 }
 
 QString deviceDestroyedMessage()
 {
-    return QStringLiteral("QCNetworkDownloadToDeviceJob: 目标 QIODevice 在传输中被销毁");
+    return QStringLiteral(
+        "QCNetworkDownloadToDeviceJob: the target QIODevice was destroyed during the transfer");
 }
 
 QString redirectNotFollowedMessage(int status)
 {
-    return QStringLiteral("QCNetworkDownloadToDeviceJob: HTTP %1 重定向未跟随，拒绝交付响应")
+    return QStringLiteral("QCNetworkDownloadToDeviceJob: HTTP %1 redirect was not followed; "
+                          "refusing to deliver the response")
         .arg(status);
 }
 
@@ -119,7 +123,7 @@ bool QCNetworkDownloadToDeviceJob::validateStart()
     Q_D(QCNetworkDownloadToDeviceJob);
     if (!d->manager) {
         fail(NetworkError::InvalidRequest,
-             QStringLiteral("QCNetworkDownloadToDeviceJob: manager 为空"));
+             QStringLiteral("QCNetworkDownloadToDeviceJob: manager is null"));
         return false;
     }
 
@@ -127,7 +131,8 @@ bool QCNetworkDownloadToDeviceJob::validateStart()
     auto *device  = d->device.data();
     if (thread() != manager->thread()) {
         fail(NetworkError::InvalidRequest,
-             QStringLiteral("QCNetworkDownloadToDeviceJob: job 与 manager 不在同一线程"));
+             QStringLiteral(
+                 "QCNetworkDownloadToDeviceJob: job and manager belong to different threads"));
         return false;
     }
 
@@ -138,8 +143,8 @@ bool QCNetworkDownloadToDeviceJob::validateStart()
 
     if (device->thread() != manager->thread()) {
         fail(NetworkError::InvalidRequest,
-             QStringLiteral(
-                 "QCNetworkDownloadToDeviceJob: 目标 QIODevice 与 manager 不在同一线程"));
+             QStringLiteral("QCNetworkDownloadToDeviceJob: the target QIODevice and manager belong "
+                            "to different threads"));
         return false;
     }
 
@@ -168,7 +173,8 @@ void QCNetworkDownloadToDeviceJob::doStart()
     }
     if (!safeManager || !preparedRequest) {
         fail(NetworkError::InvalidRequest,
-             QStringLiteral("QCNetworkDownloadToDeviceJob: manager 在请求准备期间失效"));
+             QStringLiteral("QCNetworkDownloadToDeviceJob: manager became unavailable while "
+                            "preparing the request"));
         return;
     }
     const QPointer<QCNetworkReply> safeReply
@@ -189,7 +195,8 @@ void QCNetworkDownloadToDeviceJob::doStart()
     }
     if (!safeManager || !safeReply) {
         fail(NetworkError::OperationCancelled,
-             QStringLiteral("QCNetworkDownloadToDeviceJob: 创建 reply 时管理器失效"));
+             QStringLiteral("QCNetworkDownloadToDeviceJob: manager became unavailable while "
+                            "creating the reply"));
         return;
     }
     if (!d->device || d->device->thread() != thread() || !d->device->isWritable()) {
@@ -273,7 +280,8 @@ void QCNetworkDownloadToDeviceJob::handleReplyFinished()
         const auto &response = safeReply->d_func()->transferState->response;
         if (!response.targetResponseConfirmed()) {
             fail(NetworkError::InvalidRequest,
-                 QStringLiteral("QCNetworkDownloadToDeviceJob: 无法确认最终目标响应"));
+                 QStringLiteral(
+                     "QCNetworkDownloadToDeviceJob: cannot confirm the final target response"));
             return;
         }
         if (!response.deliveryAllowed()) {
@@ -324,8 +332,9 @@ void QCNetworkDownloadToDeviceJob::writeAvailableData()
     }
     if (!writeAllToDevice(safeDevice.data(), safeJob.data(), *data) && safeJob && !isFinished()
         && safeReply) {
-        failWrite(QStringLiteral("QCNetworkDownloadToDeviceJob: 写入目标设备失败: %1")
-                      .arg(safeDevice ? safeDevice->errorString() : deviceDestroyedMessage()));
+        failWrite(
+            QStringLiteral("QCNetworkDownloadToDeviceJob: failed to write to the target device: %1")
+                .arg(safeDevice ? safeDevice->errorString() : deviceDestroyedMessage()));
     }
 }
 

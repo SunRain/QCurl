@@ -276,8 +276,8 @@ SignalEmissionResult emitNextChunk(const std::shared_ptr<MockChaosReplayState> &
         auto &response = state->replyPrivate->transferState->response;
         state->replyPrivate->transferState->lifecycle
             .recordResponseLimit(response.targetResponseConfirmed() ? response.status() : 0,
-                                 QStringLiteral(
-                                     "拒读响应的未读正文超过 1 MiB 上限，有界保留未完成"));
+                                 QStringLiteral("Unread body of the rejected response exceeds the "
+                                                "1 MiB limit; bounded retention is incomplete"));
         state->nextChunkIndex = state->chunks.size();
         QCNetworkReplyExecution::finishMock(state->replyPrivate, state->mockData);
         return state->reply ? SignalEmissionResult::Alive : SignalEmissionResult::Destroyed;

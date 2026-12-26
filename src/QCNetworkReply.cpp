@@ -40,8 +40,9 @@ QCNetworkReplyPrivate::~QCNetworkReplyPrivate()
             transferRemovalRequested = true;
             QCCurlMultiManager::instance()->removeTransfer(transferToken);
         } else {
-            qWarning() << "QCNetworkReplyPrivate: reply 在非所属线程销毁，无法安全从 multi engine "
-                          "移除（请使用 deleteLater 或在 reply 线程销毁）";
+            qWarning() << "QCNetworkReplyPrivate: reply was destroyed outside its owning thread; "
+                          "it cannot be safely removed from the multi engine "
+                          "(use deleteLater() or destroy it in the reply thread)";
         }
     }
     finishPoolRequest();
@@ -153,7 +154,7 @@ QCNetworkReply::~QCNetworkReply()
 {
     // 错误线程析构属于调用方违约，不能继续读 owner 状态或排队捕获正在销毁的 this。
     if (QThread::currentThread() != thread()) {
-        qWarning() << "QCNetworkReply: 必须在所属线程销毁，请使用 deleteLater";
+        qWarning() << "QCNetworkReply: must be destroyed in its owning thread; use deleteLater().";
         return;
     }
     Q_D(QCNetworkReply);

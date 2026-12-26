@@ -159,7 +159,7 @@ public:
     /// 判断当前调用是否完整成功。
     [[nodiscard]] bool isSuccess() const noexcept;
 
-    /// 返回本次失败诊断；成功、过滤或排队状态为空。
+    /// 返回本次失败诊断；成功、过滤或排队状态为空。库自产说明为固定英文，外部文本不翻译。
     [[nodiscard]] QString error() const;
 
 private:

@@ -48,7 +48,8 @@ QCWebSocketPool::QCWebSocketPool(const QCWebSocketPoolConfig &config, QObject *p
         }
     }
     if (!validation.valid) {
-        qWarning().noquote() << QStringLiteral("QCWebSocketPool: %1，已采用整组默认配置")
+        qWarning().noquote() << QStringLiteral(
+                                    "QCWebSocketPool: %1; using the complete default configuration")
                                     .arg(validation.error);
     }
 }
@@ -243,7 +244,8 @@ QFuture<QCWebSocketPreWarmResult> QCWebSocketPool::startPreWarm(const QUrl &url,
                         if (release(result.leaseId()) != LeaseResult::Success) {
                             result = QCWebSocketAcquireResult::failure(
                                 QCWebSocketAcquireResult::Status::ConnectionFailed,
-                                QStringLiteral("preWarm 归还连接失败"));
+                                QStringLiteral(
+                                    "preWarm failed to return the connection to the pool"));
                         }
                     }
                     d_ptr->completePreWarmAcquire(operation, result);

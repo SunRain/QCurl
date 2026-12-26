@@ -200,7 +200,7 @@ void tst_QCTlsConfiguration::unmappedMinimum()
         QVERIFY(result.warnings.isEmpty());
         return;
     }
-    const QString message = QStringLiteral("不支持的 TLS 版本配置（%1）")
+    const QString message = QStringLiteral("Unsupported TLS version configuration (%1)")
                                 .arg(proxy ? QStringLiteral("proxy") : QStringLiteral("ssl"));
     QCOMPARE(result.warnings, warn ? QStringList{message} : QStringList{});
     QCOMPARE(result.failure.has_value(), !warn);

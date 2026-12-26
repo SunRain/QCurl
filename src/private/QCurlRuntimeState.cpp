@@ -123,8 +123,10 @@ QCurlShutdownStartResult RuntimeRegistry::beginShutdown(const void *controller)
             return QCurlShutdownStartResult::InternalFailure;
         }
         if (!m_externalUsersStopped) {
-            setFailureLocked(FailureReason::ExternalUsersUnverified,
-                             QStringLiteral("QCurlRuntime: 外部 libcurl 使用者尚未确认停止"));
+            setFailureLocked(
+                FailureReason::ExternalUsersUnverified,
+                QStringLiteral(
+                    "QCurlRuntime: external libcurl users have not been confirmed stopped"));
             return QCurlShutdownStartResult::ExternalUsersUnverified;
         }
     }
@@ -145,7 +147,7 @@ QCurlShutdownStartResult RuntimeRegistry::beginShutdown(const void *controller)
     }
     if (m_state != QCurlRuntimeState::Running) {
         setFailureLocked(FailureReason::InternalFailure,
-                         QStringLiteral("QCurlRuntime: beginShutdown 状态无效"));
+                         QStringLiteral("QCurlRuntime: invalid state for beginShutdown"));
         return QCurlShutdownStartResult::InternalFailure;
     }
     m_state = QCurlRuntimeState::Stopping;
@@ -159,7 +161,7 @@ QCurlShutdownStartResult RuntimeRegistry::beginShutdown(const void *controller)
             Qt::QueuedConnection);
         if (!queued) {
             setFailureLocked(FailureReason::InternalFailure,
-                             QStringLiteral("QCurlRuntime: 无法投递 owner-thread teardown"));
+                             QStringLiteral("QCurlRuntime: failed to post owner-thread teardown"));
             return QCurlShutdownStartResult::InternalFailure;
         }
     }
@@ -185,7 +187,8 @@ QCurlShutdownResult RuntimeRegistry::shutdownAndWait(const void *controller, QDe
             }
             if (m_state != QCurlRuntimeState::Stopping) {
                 setFailureLocked(FailureReason::InternalFailure,
-                                 QStringLiteral("QCurlRuntime: shutdownAndWait 调用顺序无效"));
+                                 QStringLiteral(
+                                     "QCurlRuntime: invalid call order for shutdownAndWait"));
                 return QCurlShutdownResult::InternalFailure;
             }
             if (m_leaseCount == 0 && !m_cleanupInProgress) {
@@ -261,8 +264,10 @@ void RuntimeRegistry::unregisterShutdownParticipant(quint64 token) noexcept
             return;
         }
         if (it->ownerThread != QThread::currentThread()) {
-            setFailureLocked(FailureReason::InternalFailure,
-                             QStringLiteral("QCurlRuntime: participant 必须在 owner thread 注销"));
+            setFailureLocked(
+                FailureReason::InternalFailure,
+                QStringLiteral(
+                    "QCurlRuntime: participant must be unregistered in the owner thread"));
             return;
         }
         endpoint = it->endpoint;
@@ -282,8 +287,9 @@ void RuntimeRegistry::dispatchShutdownParticipant(quint64 token)
             return;
         }
         if (it->ownerThread != QThread::currentThread()) {
-            setFailureLocked(FailureReason::InternalFailure,
-                             QStringLiteral("QCurlRuntime: participant token 在错误线程解析"));
+            setFailureLocked(
+                FailureReason::InternalFailure,
+                QStringLiteral("QCurlRuntime: participant token was resolved in the wrong thread"));
             return;
         }
         endpoint = it->endpoint;
@@ -357,13 +363,13 @@ QString RuntimeRegistry::admissionDiagnosticLocked() const
         case QCurlRuntimeState::Running:
             return {};
         case QCurlRuntimeState::Stopping:
-            return QStringLiteral("QCurlRuntime 已进入 Stopping，拒绝新工作");
+            return QStringLiteral("QCurlRuntime is Stopping; new work is rejected");
         case QCurlRuntimeState::Stopped:
-            return QStringLiteral("QCurlRuntime 已进入 Stopped，拒绝重新初始化");
+            return QStringLiteral("QCurlRuntime is Stopped; reinitialization is rejected");
         case QCurlRuntimeState::Failed:
-            return QStringLiteral("QCurlRuntime 已进入 Failed，拒绝新工作");
+            return QStringLiteral("QCurlRuntime is Failed; new work is rejected");
     }
-    return QStringLiteral("QCurlRuntime 状态无效");
+    return QStringLiteral("QCurlRuntime has an invalid state");
 }
 
 QCurlShutdownResult RuntimeRegistry::failureResultLocked() const noexcept

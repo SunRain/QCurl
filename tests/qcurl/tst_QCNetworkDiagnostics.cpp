@@ -270,6 +270,9 @@ void tst_QCNetworkDiagnostics::testDiagResult_ToString()
     QString str = result.toString();
     QVERIFY(str.contains("✅"));
     QVERIFY(str.contains("测试成功"));
+    QVERIFY(str.contains("Details:\n"));
+    QVERIFY(str.contains("Duration: 123ms\n"));
+    QVERIFY(!str.contains("Error:"));
     QVERIFY(str.contains("123ms"));
     QVERIFY(str.contains("key1"));
     QVERIFY(str.contains("value1"));
@@ -280,6 +283,7 @@ void tst_QCNetworkDiagnostics::testDiagResult_ToString()
     str = result.toString();
     QVERIFY(str.contains("❌"));
     QVERIFY(str.contains("测试错误"));
+    QVERIFY(str.contains("Error: 测试错误\n"));
 }
 
 void tst_QCNetworkDiagnostics::testOptionsRejectOutOfRangeValues()
@@ -292,7 +296,7 @@ void tst_QCNetworkDiagnostics::testOptionsRejectOutOfRangeValues()
     QVERIFY(options.setTimeout(std::chrono::seconds{60}, &error));
     QCOMPARE(options.timeout(), std::chrono::seconds{60});
     QVERIFY(!options.setTimeout(std::chrono::milliseconds{0}, &error));
-    QVERIFY(error.contains(QStringLiteral("1ms")));
+    QCOMPARE(error, QStringLiteral("timeout must be in the range 1ms..60s"));
     QVERIFY(!options.setTimeout(std::chrono::milliseconds{60001}, &error));
     QVERIFY(error.contains(QStringLiteral("60s")));
     QVERIFY(!options.setTimeout(std::chrono::milliseconds{std::numeric_limits<int>::max()}, &error));
@@ -301,13 +305,13 @@ void tst_QCNetworkDiagnostics::testOptionsRejectOutOfRangeValues()
     QVERIFY(options.setPingCount(100, &error));
     QCOMPARE(options.pingCount(), 100);
     QVERIFY(!options.setPingCount(101, &error));
-    QVERIFY(error.contains(QStringLiteral("100")));
+    QCOMPARE(error, QStringLiteral("pingCount must be in the range 1..100"));
     QCOMPARE(options.pingCount(), 100);
 
     QVERIFY(options.setTracerouteMaxHops(255, &error));
     QCOMPARE(options.tracerouteMaxHops(), 255);
     QVERIFY(!options.setTracerouteMaxHops(256, &error));
-    QVERIFY(error.contains(QStringLiteral("255")));
+    QCOMPARE(error, QStringLiteral("tracerouteMaxHops must be in the range 1..255"));
     QCOMPARE(options.tracerouteMaxHops(), 255);
 }
 
@@ -328,7 +332,7 @@ void tst_QCNetworkDiagnostics::testResolveDNS_ValidDomain()
         QCNetworkDiagnostics::resolveDNS("example.com", diagnosticsOptions(5000)));
 
     QVERIFY(result.success());
-    QVERIFY(result.summary().contains("DNS 解析成功"));
+    QVERIFY(result.summary().contains("DNS resolution succeeded"));
     QCOMPARE(result.details()["hostname"].toString(), QStringLiteral("example.com"));
 
     // 应该至少有一个 IPv4 地址
@@ -349,7 +353,7 @@ void tst_QCNetworkDiagnostics::testResolveDNS_InvalidDomain()
     // 注意：某些 DNS 服务器（如运营商 DNS）可能提供搜索建议或导航页面
     // 因此不强制要求失败，只验证基本功能
     if (!result.success()) {
-        QVERIFY(result.summary().contains("DNS 解析失败"));
+        QVERIFY(result.summary().contains("DNS resolution failed"));
         QVERIFY(!result.errorString().isEmpty());
         qDebug() << "无效域名测试：DNS 正确返回失败";
     } else {
@@ -410,7 +414,7 @@ void tst_QCNetworkDiagnostics::testReverseDNS_ValidIP()
         QCNetworkDiagnostics::reverseDNS("8.8.8.8", diagnosticsOptions(5000)));
 
     QVERIFY(result.success());
-    QVERIFY(result.summary().contains("反向 DNS 解析成功"));
+    QVERIFY(result.summary().contains("Reverse DNS resolution succeeded"));
     QCOMPARE(result.details()["ip"].toString(), QStringLiteral("8.8.8.8"));
     QVERIFY(!result.details()["hostname"].toString().isEmpty());
     QVERIFY(result.details()["hostname"].toString().contains("dns.google"));
@@ -423,7 +427,7 @@ void tst_QCNetworkDiagnostics::testReverseDNS_InvalidIP()
 
     // 注意：无效的 IP 格式应该失败，但某些系统可能有不同行为
     if (!result.success()) {
-        QVERIFY(result.summary().contains("反向 DNS 解析失败"));
+        QVERIFY(result.summary().contains("Reverse DNS resolution failed"));
         qDebug() << "无效 IP 测试：DNS 正确返回失败";
     } else {
         qWarning() << "系统接受了无效的 IP 格式（可能被当作域名处理）";
@@ -448,7 +452,7 @@ void tst_QCNetworkDiagnostics::testConnection_ValidHost()
         QCNetworkDiagnostics::testConnection("8.8.8.8", diagnosticsOptions(5000, 53)));
 
     if (result.success()) {
-        QVERIFY(result.summary().contains("连接成功"));
+        QVERIFY(result.summary().contains("Connection succeeded"));
         QCOMPARE(result.details()["host"].toString(), QStringLiteral("8.8.8.8"));
         QCOMPARE(result.details()["port"].toInt(), 53);
         QVERIFY(result.details()["connected"].toBool());
@@ -466,7 +470,7 @@ void tst_QCNetworkDiagnostics::testConnection_InvalidHost()
 
     // 注意：某些网络环境可能有特殊路由配置
     if (!result.success()) {
-        QVERIFY(result.summary().contains("连接失败"));
+        QVERIFY(result.summary().contains("Connection failed"));
         QVERIFY(result.details()["connected"].toBool() == false);
         qDebug() << "无效主机测试：连接正确失败";
     } else {
@@ -536,7 +540,7 @@ void tst_QCNetworkDiagnostics::testCheckSSL_ValidCertificate()
         QSKIP(qPrintable(
             QStringLiteral("SSL 握手失败（网络/代理/证书环境相关）: %1").arg(result.errorString())));
     }
-    QVERIFY(result.summary().contains("SSL 证书有效"));
+    QVERIFY(result.summary().contains("SSL certificate is valid"));
 
     // 验证证书详情
     QVERIFY(!result.details()["issuer"].toString().isEmpty());
@@ -658,7 +662,7 @@ void tst_QCNetworkDiagnostics::testProbeHTTP_ValidURL()
         }
 
         QVERIFY2(result.success(), qPrintable(diagMessage(result)));
-        QVERIFY2(result.summary().contains("HTTP 探测成功"), qPrintable(diagMessage(result)));
+        QVERIFY2(result.summary().contains("HTTP probe succeeded"), qPrintable(diagMessage(result)));
         QCOMPARE(result.details()["url"].toString(), localUrl.toString());
         QCOMPARE(result.details()["statusCode"].toInt(), 200);
         return;
@@ -675,7 +679,7 @@ void tst_QCNetworkDiagnostics::testProbeHTTP_ValidURL()
         QCNetworkDiagnostics::probeHTTP(QUrl("http://example.com"), diagnosticsOptions(10000)));
 
     QVERIFY(result.success());
-    QVERIFY(result.summary().contains("HTTP 探测成功"));
+    QVERIFY(result.summary().contains("HTTP probe succeeded"));
     QCOMPARE(result.details()["url"].toString(), QStringLiteral("http://example.com"));
     QCOMPARE(result.details()["statusCode"].toInt(), 200);
 }
@@ -841,7 +845,8 @@ void tst_QCNetworkDiagnostics::testDiagnose_CompleteFlow()
     }
 
     QVERIFY2(result.success(), qPrintable(diagMessage(result)));
-    QVERIFY2(result.summary().contains("综合诊断完成"), qPrintable(diagMessage(result)));
+    QVERIFY2(result.summary().contains("Network diagnosis completed"),
+             qPrintable(diagMessage(result)));
 
     // 验证所有诊断步骤都执行了
     QVERIFY2(result.details().contains("dns"), qPrintable(diagMessage(result)));

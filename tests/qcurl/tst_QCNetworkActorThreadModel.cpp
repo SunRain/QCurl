@@ -397,7 +397,7 @@ void tst_QCNetworkActorThreadModel::testNoEventLoopFailFast()
     QVERIFY(result.hasReply);
     QVERIFY(result.finished);
     QCOMPARE(result.error, NetworkError::InvalidRequest);
-    QVERIFY(result.errorString.contains(QStringLiteral("事件循环")));
+    QVERIFY(result.errorString.contains(QStringLiteral("event loop")));
 }
 
 void tst_QCNetworkActorThreadModel::testCrossThreadCookiesApis()

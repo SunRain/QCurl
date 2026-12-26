@@ -71,7 +71,8 @@ enum class NetworkError {
  * @brief 获取错误描述字符串
  *
  * @param error 错误码
- * @return QString 错误描述（中文）
+ * @return QString 库自产的固定英文开发者诊断；未映射的 libcurl 错误保留原生描述。
+ * 描述不随 locale 或应用翻译器变化。程序应按错误码分类，不依赖诊断措辞。
  */
 [[nodiscard]] QCURL_EXPORT QString errorString(NetworkError error);
 

@@ -88,9 +88,9 @@ Internal::SignalEmissionResult reportSslError(CURL *curl,
     long verifyResult         = 0;
     const CURLcode infoResult = Internal::CurlInfoAdapter::getSslVerifyResult(curl, &verifyResult);
     if (infoResult != CURLE_OK) {
-        errors << QStringLiteral("SSL 验证详细诊断不可用");
+        errors << QStringLiteral("Detailed SSL verification diagnostics are unavailable");
     } else if (verifyResult != 0) {
-        errors << QStringLiteral("SSL 验证结果码: %1").arg(verifyResult);
+        errors << QStringLiteral("SSL verification result code: %1").arg(verifyResult);
     }
     return Internal::emitWebSocketSignal(q, [errors](QCWebSocket *socket) {
         Q_EMIT socket->sslErrorsDetailed(errors);
@@ -179,8 +179,10 @@ void performOpen(QCWebSocketPrivate *d, QCWebSocket *q)
     }
     if (!added) {
         const QString error = !d->errorString.isEmpty() ? d->errorString
-                              : !addError.isEmpty()     ? addError
-                                                        : q->tr("无法注册 WebSocket multi 握手");
+                              : !addError.isEmpty()
+                                  ? addError
+                                  : QStringLiteral(
+                                        "Failed to register the WebSocket multi handshake");
         if (d->handleError(error) == Internal::SignalEmissionResult::Alive
             && d->connectionGeneration == generation) {
             Q_UNUSED(d->cleanupConnection());

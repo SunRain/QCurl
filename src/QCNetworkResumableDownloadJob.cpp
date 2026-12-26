@@ -26,13 +26,14 @@ namespace {
 
 QString noEventLoopMessage()
 {
-    return QStringLiteral(
-        "QCNetworkResumableDownloadJob: owner 线程缺少 Qt 事件循环，无法排队启动");
+    return QStringLiteral("QCNetworkResumableDownloadJob: the owner thread has no Qt event loop; "
+                          "startup cannot be queued");
 }
 
 QString redirectNotFollowedMessage(int status)
 {
-    return QStringLiteral("QCNetworkResumableDownloadJob: HTTP %1 重定向未跟随，拒绝交付响应")
+    return QStringLiteral("QCNetworkResumableDownloadJob: HTTP %1 redirect was not followed; "
+                          "refusing to deliver the response")
         .arg(status);
 }
 
@@ -99,14 +100,15 @@ bool QCNetworkResumableDownloadJob::validateStart()
     Q_D(QCNetworkResumableDownloadJob);
     if (!d->manager) {
         fail(NetworkError::InvalidRequest,
-             QStringLiteral("QCNetworkResumableDownloadJob: manager 为空"));
+             QStringLiteral("QCNetworkResumableDownloadJob: manager is null"));
         return false;
     }
 
     auto *manager = d->manager.data();
     if (thread() != manager->thread()) {
         fail(NetworkError::InvalidRequest,
-             QStringLiteral("QCNetworkResumableDownloadJob: job 与 manager 不在同一线程"));
+             QStringLiteral(
+                 "QCNetworkResumableDownloadJob: job and manager belong to different threads"));
         return false;
     }
 
@@ -152,7 +154,8 @@ void QCNetworkResumableDownloadJob::doStart()
     }
     if (!safeManager || !preparedRequest) {
         fail(NetworkError::InvalidRequest,
-             QStringLiteral("QCNetworkResumableDownloadJob: manager 在请求准备期间失效"));
+             QStringLiteral("QCNetworkResumableDownloadJob: manager became unavailable while "
+                            "preparing the request"));
         return;
     }
     const QPointer<QCNetworkReply> safeReply
@@ -173,7 +176,8 @@ void QCNetworkResumableDownloadJob::doStart()
     }
     if (!safeManager || !safeReply) {
         fail(NetworkError::OperationCancelled,
-             QStringLiteral("QCNetworkResumableDownloadJob: 创建 reply 时管理器失效"));
+             QStringLiteral("QCNetworkResumableDownloadJob: manager became unavailable while "
+                            "creating the reply"));
         return;
     }
 
@@ -198,8 +202,9 @@ void QCNetworkResumableDownloadJob::attachDownloadReply(QCNetworkReply *networkR
                                                                     hadExistingFile);
     networkReply->d_func()->restoreResponseBeforeRetry = [this]() -> std::optional<QString> {
         Q_D(QCNetworkResumableDownloadJob);
-        return d->writer ? d->writer->restoreBeforeRetry()
-                         : std::optional<QString>(QStringLiteral("下载 writer 已释放"));
+        return d->writer
+                   ? d->writer->restoreBeforeRetry()
+                   : std::optional<QString>(QStringLiteral("Download writer has been released"));
     };
     QObject::connect(networkReply, &QObject::destroyed, this, [this]() {
         Q_D(QCNetworkResumableDownloadJob);
@@ -254,7 +259,8 @@ void QCNetworkResumableDownloadJob::handleReplyFinished(QCNetworkReply *networkR
         if (!response.targetResponseConfirmed()) {
             d->writer.reset();
             fail(NetworkError::InvalidRequest,
-                 QStringLiteral("QCNetworkResumableDownloadJob: 无法确认最终目标响应"));
+                 QStringLiteral(
+                     "QCNetworkResumableDownloadJob: cannot confirm the final target response"));
             return;
         }
         if (!response.deliveryAllowed()) {

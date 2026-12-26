@@ -88,7 +88,7 @@ ShareCallResult QCCurlShareCookieStore::State::admission() const
                 {},
                 CURLE_OK,
                 CURLSHE_OK,
-                QStringLiteral("share/Cookie 操作必须在 owner thread 执行"),
+                QStringLiteral("Share/Cookie operations must run in the owner thread"),
                 {}};
     }
     if (m_phase == Phase::NonCallable) {
@@ -99,7 +99,7 @@ ShareCallResult QCCurlShareCookieStore::State::admission() const
                 {},
                 CURLE_OK,
                 CURLSHE_OK,
-                QStringLiteral("share/Cookie module 正在关闭"),
+                QStringLiteral("Share/Cookie module is shutting down"),
                 {}};
     }
     return {};
@@ -128,7 +128,7 @@ bool QCCurlShareCookieStore::State::hasUsers(const Context &context)
 QString QCCurlShareCookieStore::State::summary(const Config &config)
 {
     if (!config.enabled()) {
-        return QStringLiteral("关闭");
+        return QStringLiteral("disabled");
     }
     QStringList parts;
     if (config.shareCookies()) {
@@ -296,7 +296,7 @@ ShareCallResult QCCurlShareCookieStore::State::initialize(Context &context, cons
     if (!context.m_share) {
         RequiredOptionResult failed;
         failed.policyCode = cookiepolicy::kShareInitFailed;
-        failed.message    = QStringLiteral("curl_share_init 失败");
+        failed.message    = QStringLiteral("curl_share_init failed");
         return initializationFailure(context, failed);
     }
     auto option = configureCallbacks(context);

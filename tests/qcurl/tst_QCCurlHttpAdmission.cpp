@@ -225,7 +225,7 @@ void tst_QCCurlHttpAdmission::warningsStayInAdmissionResult()
                                                      ignoreCompletion);
     QCOMPARE(secondResult.state, AdmissionState::Accepted);
     QCOMPARE(secondResult.warnings.size(), 1);
-    QVERIFY(secondResult.warnings.first().contains(QStringLiteral("延迟生效")));
+    QVERIFY(secondResult.warnings.first().contains(QStringLiteral("deferred")));
     QVERIFY(second.capabilityWarnings().isEmpty());
     engine->removeTransfer(firstResult.token);
     engine->removeTransfer(secondResult.token);

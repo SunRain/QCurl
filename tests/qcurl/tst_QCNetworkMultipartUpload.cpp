@@ -395,7 +395,7 @@ void TestQCNetworkMultipartUpload::testMultipartDeviceSequentialFailsFast()
     QVERIFY(waitForFinished(reply));
 
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY(reply->errorString().contains(QStringLiteral("已知长度且设备可 seek")));
+    QVERIFY(reply->errorString().contains(QStringLiteral("known length and a seekable device")));
 
     reply->deleteLater();
 }
@@ -435,7 +435,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyRejectsNullDevice()
                                                                    &error);
 
     QVERIFY(!body.has_value());
-    QVERIFY(error.contains(QStringLiteral("QIODevice 为空")));
+    QVERIFY(error.contains(QStringLiteral("QIODevice is null")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodyRejectsUnreadableDevice()
@@ -452,7 +452,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyRejectsUnreadableDevice()
                                                                    &error);
 
     QVERIFY(!body.has_value());
-    QVERIFY(error.contains(QStringLiteral("不可读")));
+    QVERIFY(error.contains(QStringLiteral("not readable")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodyRejectsNegativeSize()
@@ -470,7 +470,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyRejectsNegativeSize()
                                                                    &error);
 
     QVERIFY(!body.has_value());
-    QVERIFY(error.contains(QStringLiteral("不能为负数")));
+    QVERIFY(error.contains(QStringLiteral("must not be negative")));
 }
 
 /// @brief 验证显式极大源长度不会触发 multipart 总长度有符号溢出。
@@ -490,7 +490,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyRejectsEncodedSizeOverflow()
                                                        &error);
 
     QVERIFY(!body.has_value());
-    QVERIFY(error.contains(QStringLiteral("总长度超出 qint64")));
+    QVERIFY(error.contains(QStringLiteral("total multipart length exceeds the qint64 range")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodySourceEndBoundary_data()
@@ -616,7 +616,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyRejectsWrongAffinitySource()
 
     QVERIFY(stopped);
     QVERIFY(rejected);
-    QVERIFY(error.contains(QStringLiteral("当前线程")));
+    QVERIFY(error.contains(QStringLiteral("current thread")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodyFailsIfSourceDestroyedBeforeTake()
@@ -639,7 +639,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyFailsIfSourceDestroyedBefore
     error.clear();
 
     QCOMPARE(body->takeDevice(&parent, &error), nullptr);
-    QVERIFY(error.contains(QStringLiteral("已析构")));
+    QVERIFY(error.contains(QStringLiteral("was destroyed")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodyTakeDeviceRejectsWrongCurrentThread()
@@ -682,7 +682,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyTakeDeviceRejectsWrongCurren
     QVERIFY(restored);
     QVERIFY(stopped);
     QCOMPARE(takenDevice, nullptr);
-    QVERIFY(error.contains(QStringLiteral("当前线程")));
+    QVERIFY(error.contains(QStringLiteral("current thread")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodyTakeDeviceRejectsCrossThreadParent()
@@ -730,7 +730,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyTakeDeviceReportsNonStreamin
 
     QString error;
     QCOMPARE(body.takeDevice(this, &error), nullptr);
-    QVERIFY(error.contains(QStringLiteral("非流式")));
+    QVERIFY(error.contains(QStringLiteral("non-streaming")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartBodyTakeDeviceReportsDuplicateTake()
@@ -753,7 +753,7 @@ void TestQCNetworkMultipartUpload::testMultipartBodyTakeDeviceReportsDuplicateTa
     error.clear();
 
     QCOMPARE(body->takeDevice(this, &error), nullptr);
-    QVERIFY(error.contains(QStringLiteral("已转移")));
+    QVERIFY(error.contains(QStringLiteral("already been transferred")));
 }
 
 void TestQCNetworkMultipartUpload::takeDeviceRejectsReentry()
@@ -774,7 +774,7 @@ void TestQCNetworkMultipartUpload::takeDeviceRejectsReentry()
     QString error;
     auto *outer = body->takeDevice(&parent, &error);
     QVERIFY2(outer, qPrintable(error));
-    QVERIFY(innerError.contains(QStringLiteral("已转移")));
+    QVERIFY(innerError.contains(QStringLiteral("already been transferred")));
     QCOMPARE(outer->parent(), &parent);
     QVERIFY(outer->readAll().contains("payload"));
 }
@@ -812,10 +812,11 @@ void TestQCNetworkMultipartUpload::takeDeviceRejectsInvalidatedSource()
     });
     QString error;
     QCOMPARE(body->takeDevice(&parent, &error), nullptr);
-    QVERIFY(error.contains(destroy ? QStringLiteral("已析构") : QStringLiteral("已改变")));
+    QVERIFY(error.contains(destroy ? QStringLiteral("was destroyed")
+                                   : QStringLiteral("thread affinity changed")));
     QVERIFY(parent.children().isEmpty());
     QCOMPARE(body->takeDevice(&parent, &error), nullptr);
-    QVERIFY(error.contains(QStringLiteral("已转移")));
+    QVERIFY(error.contains(QStringLiteral("already been transferred")));
 }
 
 void TestQCNetworkMultipartUpload::testMultipartDeviceStartsReadingFromCurrentPosition()

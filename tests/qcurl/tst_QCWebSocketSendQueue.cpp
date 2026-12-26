@@ -225,7 +225,7 @@ void TestQCWebSocketSendQueue::pendingLimitPreservesExistingQueue()
 
     QString error;
     QVERIFY(!queue.enqueue(QByteArrayLiteral("5"), CURLWS_BINARY, false, 4, &error));
-    QVERIFY(error.contains(QStringLiteral("超过配置上限")));
+    QVERIFY(error.contains(QStringLiteral("exceeds the configured limit")));
     QCOMPARE(queue.size(), 1);
     QCOMPARE(queue.pendingBytes(), 4);
 }

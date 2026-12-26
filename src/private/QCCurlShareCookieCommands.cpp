@@ -83,7 +83,7 @@ CookieStoreResult QCCurlShareCookieStore::State::readCookies(Operation &operatio
             curl_slist_free_all(list);
             return failure(CookieStoreStatus::RejectedBeforeMutation,
                            cookiepolicy::kExportParseFailed,
-                           QStringLiteral("cookie store 包含无法解析的记录"));
+                           QStringLiteral("Cookie store contains an unparseable record"));
         }
         if (cookieMatchesUrl(*cookie, filterUrl)) {
             cookies.append(*cookie);

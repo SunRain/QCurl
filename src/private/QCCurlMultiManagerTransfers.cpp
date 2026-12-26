@@ -38,21 +38,26 @@ void setTransferError(QString *error, const QString &message)
 {
     if (QThread::currentThread() != manager->thread()) {
         setTransferError(error,
-                         QStringLiteral("%1 multi 传输必须在 manager 所在线程注册").arg(kind));
+                         QStringLiteral(
+                             "%1 multi transfer must be registered in the manager thread")
+                             .arg(kind));
         return false;
     }
     if (shuttingDown || !managerReady) {
         setTransferError(error,
-                         initializationError.isEmpty() ? QStringLiteral("curl multi manager 未就绪")
-                                                       : initializationError);
+                         initializationError.isEmpty()
+                             ? QStringLiteral("curl multi manager is not ready")
+                             : initializationError);
         return false;
     }
     if (!handle.isValid()) {
-        setTransferError(error, QStringLiteral("%1 multi 传输的 easy handle 无效").arg(kind));
+        setTransferError(error,
+                         QStringLiteral("%1 multi transfer has an invalid easy handle").arg(kind));
         return false;
     }
     if (!hasCompletion) {
-        setTransferError(error, QStringLiteral("%1 multi 传输缺少完成回调").arg(kind));
+        setTransferError(error,
+                         QStringLiteral("%1 multi transfer has no completion callback").arg(kind));
         return false;
     }
     return true;
@@ -141,12 +146,14 @@ bool registerPersistentTransfer(QCCurlPersistentTransferConfigurator configure,
     if (!handle.isValid()) {
         setTransferError(error,
                          handle.initializationError().isEmpty()
-                             ? QStringLiteral("persistent multi 传输的 easy handle 初始化失败")
+                             ? QStringLiteral(
+                                   "Persistent multi transfer easy handle initialization failed")
                              : handle.initializationError());
         return false;
     }
     if (!configure) {
-        setTransferError(error, QStringLiteral("persistent multi 传输缺少配置回调"));
+        setTransferError(error,
+                         QStringLiteral("Persistent multi transfer has no configuration callback"));
         return false;
     }
 
@@ -154,7 +161,7 @@ bool registerPersistentTransfer(QCCurlPersistentTransferConfigurator configure,
     if (!configure(handle.handle(), &configureError)) {
         setTransferError(error,
                          configureError.isEmpty()
-                             ? QStringLiteral("persistent easy handle 配置失败")
+                             ? QStringLiteral("Persistent easy handle configuration failed")
                              : configureError);
         return false;
     }
@@ -185,7 +192,9 @@ bool QCCurlMultiManager::registerTransferRecord(
     const QString kind = transfer->isPersistent() ? QStringLiteral("persistent")
                                                   : QStringLiteral("generic");
     if (m_activeTransfers.contains(easy)) {
-        setTransferError(error, QStringLiteral("%1 multi 传输的 easy handle 已注册").arg(kind));
+        setTransferError(error,
+                         QStringLiteral("%1 multi transfer easy handle is already registered")
+                             .arg(kind));
         return false;
     }
 

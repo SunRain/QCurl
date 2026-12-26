@@ -104,7 +104,8 @@ void QCNetworkTransferJob::finishFromReply(QCNetworkReply *reply)
 {
     if (!reply) {
         fail(NetworkError::OperationCancelled,
-             QStringLiteral("QCNetworkTransferJob: 底层 reply 在任务完成前不可用"));
+             QStringLiteral("QCNetworkTransferJob: the underlying reply became unavailable before "
+                            "the job completed"));
         return;
     }
 
@@ -123,7 +124,8 @@ void QCNetworkTransferJob::finishFromReply(QCNetworkReply *reply)
 void QCNetworkTransferJob::failBecauseReplyDestroyed()
 {
     fail(NetworkError::OperationCancelled,
-         QStringLiteral("QCNetworkTransferJob: 底层 reply 在任务完成前被销毁"));
+         QStringLiteral(
+             "QCNetworkTransferJob: the underlying reply was destroyed before the job completed"));
 }
 
 } // namespace QCurl

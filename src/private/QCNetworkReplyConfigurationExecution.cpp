@@ -55,14 +55,18 @@ bool validateBodySourceThreads(QCNetworkReplyPrivate *reply, QIODevice *device)
     const auto *observer = reply->qObject();
     if (QThread::currentThread() != observer->thread()
         || observer->thread() != QCCurlMultiManager::instance()->thread()) {
-        reply->setError(NetworkError::InvalidRequest,
-                        QStringLiteral("request body source: Reply 线程与 MultiManager 线程不一致，"
-                                       "无法安全流式读取"));
+        reply->setError(
+            NetworkError::InvalidRequest,
+            QStringLiteral(
+                "Request body source: Reply and MultiManager belong to different threads; "
+                "streaming reads are unsafe"));
         return false;
     }
     if (device->thread() != observer->thread()) {
-        reply->setError(NetworkError::InvalidRequest,
-                        QStringLiteral("request body source: 源 QIODevice 与 Reply 不在同一线程"));
+        reply->setError(
+            NetworkError::InvalidRequest,
+            QStringLiteral(
+                "Request body source: the source QIODevice and Reply belong to different threads"));
         return false;
     }
     return true;
@@ -111,7 +115,7 @@ bool configureReplyReadCallbacks(QCNetworkReplyPrivate *reply, CURL *easy)
     }
     if (!reply->transferState->bodySource.device()) {
         reply->setError(NetworkError::InvalidRequest,
-                        QStringLiteral("request body source 需要有效的设备来源"));
+                        QStringLiteral("Request body source requires a valid device source"));
         return false;
     }
     if (!setRequiredReplyCallbackOption(reply,

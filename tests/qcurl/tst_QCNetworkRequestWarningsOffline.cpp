@@ -90,8 +90,8 @@ void TestQCNetworkRequestWarningsOffline::testAcceptEncodingConflictWarnings()
     QCOMPARE(reply->error(), NetworkError::NoError);
 
     const QString conflict = QStringLiteral(
-        "请求配置冲突：已显式设置 Accept-Encoding header，将忽略 "
-        "autoDecompression/acceptedEncodings（不会自动解压）");
+        "Request configuration conflict: an explicit Accept-Encoding header is set; "
+        "ignoring autoDecompression/acceptedEncodings (automatic decompression is disabled)");
     // setup 与 mock dispatch 各发布一次；迁移不能去重或再增加一次发布。
     QCOMPARE(reply->capabilityWarnings(), QStringList({conflict, conflict}));
 }
@@ -142,7 +142,7 @@ void TestQCNetworkRequestWarningsOffline::mixedConfigurationWarningsPrecedeFirst
     QCOMPARE(warningsAtError, reply->capabilityWarnings());
     QCOMPARE(s_messages.size(), 3);
     QVERIFY(s_messages[0].startsWith(QStringLiteral("QCNetworkReply: Basic authentication")));
-    QVERIFY(s_messages[1].contains(QStringLiteral("安全风险")));
+    QVERIFY(s_messages[1].contains(QStringLiteral("Security risk")));
     QCOMPARE(s_messages[2], QStringLiteral("terminal-error"));
     const QString diagnostics = s_messages.join(QLatin1Char('\n')) + reply->errorString();
     for (const auto &secret : {"user-marker", "credential-marker", "query-marker"}) {

@@ -250,9 +250,11 @@ QCNetworkReply *QCNetworkAccessManagerPrivate::createNoEventLoopErrorReply(
         return nullptr;
     }
 
-    reply->abortWithError(NetworkError::InvalidRequest,
-                          QStringLiteral("%1: owner 线程缺少 Qt 事件循环，无法执行异步请求")
-                              .arg(QString::fromUtf8(apiName)));
+    reply->abortWithError(
+        NetworkError::InvalidRequest,
+        QStringLiteral(
+            "%1: the owner thread has no Qt event loop; asynchronous requests cannot run")
+            .arg(QString::fromUtf8(apiName)));
     return reply;
 }
 

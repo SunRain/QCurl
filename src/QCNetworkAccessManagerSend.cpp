@@ -42,21 +42,23 @@ QCurl::QCNetworkRequest requestWithBodyContentType(const QCurl::QCNetworkRequest
 
 QString rawBodyOwnerThreadErrorMessage(const char *apiName)
 {
-    return QStringLiteral("%1: manager-level raw-body QIODevice overload 必须在 owner 线程调用")
+    return QStringLiteral("%1: the manager-level raw-body QIODevice overload must be called in the "
+                          "owner thread")
         .arg(QString::fromUtf8(apiName));
 }
 
 QString sendOwnerThreadErrorMessage(const char *apiName)
 {
-    return QStringLiteral(
-               "%1: Core 异步发送 API 必须在 manager owner 线程调用；跨线程调用请显式排队到 "
-               "owner 线程，或使用 Blocking Extras")
+    return QStringLiteral("%1: Core asynchronous send APIs must be called in the manager owner "
+                          "thread; queue cross-thread calls to the "
+                          "owner thread, or use Blocking Extras")
         .arg(QString::fromUtf8(apiName));
 }
 
 QString invalidCustomMethodMessage(QByteArrayView method)
 {
-    return QStringLiteral("QCNetworkAccessManager::sendCustomRequest: HTTP method token 无效：%1")
+    return QStringLiteral(
+               "QCNetworkAccessManager::sendCustomRequest: invalid HTTP method token: %1")
         .arg(QString::fromUtf8(method.toByteArray()));
 }
 

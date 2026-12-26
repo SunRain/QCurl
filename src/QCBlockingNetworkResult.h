@@ -35,6 +35,7 @@ class QCBlockingCurlAdapter;
  *
  * @note 错误生命周期：结果构造后不再变化。成功时 `error()` 为 `NoError` 且
  * `errorMessage()` 为空；失败时错误枚举是权威分类，文本仅用于诊断，HTTP 状态码可为零。
+ * 库自产诊断为固定英文；原生或显式传入的错误文本保留来源，不由此结果类型翻译。
  */
 class QCURL_BLOCKING_EXTRAS_EXPORT QCBlockingNetworkResult
 {

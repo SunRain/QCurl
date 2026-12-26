@@ -164,13 +164,13 @@ void TestQCNetworkLogger::testConvenienceOverloadForwards()
     CapturingLogger logger;
     const QCNetworkLogResult result = logger.log(NetworkLogLevel::Warning,
                                                  QStringLiteral("Trace"),
-                                                 QStringLiteral("masked"));
+                                                 QStringLiteral("调用方诊断"));
 
     QVERIFY(result.isSuccess());
     QCOMPARE(logger.count, 1);
     QCOMPARE(logger.lastEntry.level(), NetworkLogLevel::Warning);
     QCOMPARE(logger.lastEntry.category(), QStringLiteral("Trace"));
-    QCOMPARE(logger.lastEntry.message(), QStringLiteral("masked"));
+    QCOMPARE(logger.lastEntry.message(), QStringLiteral("调用方诊断"));
     QVERIFY(logger.lastEntry.timestampUtc().isValid());
     QCOMPARE(logger.lastEntry.timestampUtc().timeSpec(), Qt::UTC);
 }
@@ -190,14 +190,14 @@ void TestQCNetworkLogger::testDefaultLoggerFiltersAndStoresEntries()
                                                  QDateTime::currentDateTimeUtc())));
     static_cast<void>(logger.log(NetworkLogEntry(NetworkLogLevel::Error,
                                                  QStringLiteral("Response"),
-                                                 QStringLiteral("kept"),
+                                                 QStringLiteral("调用方原始日志"),
                                                  QDateTime::currentDateTimeUtc())));
 
     const QList<NetworkLogEntry> stored = logger.entries();
     QCOMPARE(stored.size(), 1);
     QCOMPARE(stored.first().level(), NetworkLogLevel::Error);
     QCOMPARE(stored.first().category(), QStringLiteral("Response"));
-    QCOMPARE(stored.first().message(), QStringLiteral("kept"));
+    QCOMPARE(stored.first().message(), QStringLiteral("调用方原始日志"));
 }
 
 /**

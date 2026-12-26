@@ -40,7 +40,8 @@ Internal::SignalEmissionResult rejectOversizedCacheReplay(QCNetworkReplyPrivate 
     const auto &response = reply->transferState->response;
     reply->transferState->lifecycle
         .recordResponseLimit(response.targetResponseConfirmed() ? response.status() : 0,
-                             QStringLiteral("缓存回放的未读正文超过 1 MiB 上限，有界保留未完成"));
+                             QStringLiteral("Unread cached response body exceeds the 1 MiB limit; "
+                                            "bounded retention is incomplete"));
     // 本地拒绝回放不构造原生完成码，也不清除已经取得的网络诊断。
     return reply->setState(ReplyState::Error);
 }

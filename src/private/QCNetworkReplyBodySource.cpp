@@ -43,22 +43,26 @@ bool QCReplyBodySource::validateConfiguration(const RequestBody &body,
     }
     if (m_sizeBytes < 0 && !body.allowChunkedPost) {
         return fail(error,
-                    QStringLiteral(
-                        "request body source: 未指定 sizeBytes，且无法从设备推导长度"
-                        "（unknown-size raw body 仅支持 manager-level POST device 入口）"));
+                    QStringLiteral("Request body source: sizeBytes was not specified and the "
+                                   "device length cannot be inferred "
+                                   "(unknown-size raw bodies are only supported by the "
+                                   "manager-level POST device API)"));
     }
     if (m_sizeBytes < 0 && version != QCNetworkHttpVersion::Http1_1) {
         return fail(error,
-                    QStringLiteral("request body source: unknown size 的 POST chunked 仅支持 "
-                                   "HTTP/1.1（请改为 Http1_1 或指定 sizeBytes）"));
+                    QStringLiteral("Request body source: unknown-size chunked POST only supports "
+                                   "HTTP/1.1 (use Http1_1 or specify sizeBytes)"));
     }
     if (method != HttpMethod::Post && method != HttpMethod::Put) {
-        return fail(error, QStringLiteral("request body source 仅支持 PUT/POST（当前方法未支持）"));
+        return fail(error,
+                    QStringLiteral("Request body source only supports PUT/POST (the current method "
+                                   "is not supported)"));
     }
     if (retryEnabled && !m_seekable) {
         return fail(error,
-                    QStringLiteral("request body source: non-seekable body 不支持自动重试"
-                                   "（需要重发 body；请关闭 retryPolicy 或使用 seekable 来源）"));
+                    QStringLiteral(
+                        "Request body source: non-seekable bodies do not support automatic retries "
+                        "(body replay is required; disable retryPolicy or use a seekable source)"));
     }
     return true;
 }
@@ -83,7 +87,8 @@ bool QCReplyBodySource::prepare(const RequestBody &body,
     }
     m_hasDevice = true;
     if (!device->isReadable()) {
-        return fail(error, QStringLiteral("request body source: 源 QIODevice 不可读"));
+        return fail(error,
+                    QStringLiteral("Request body source: the source QIODevice is not readable"));
     }
 
     m_device    = device;
@@ -102,14 +107,16 @@ bool QCReplyBodySource::prepare(const RequestBody &body,
 ReplyBodyReadResult QCReplyBodySource::readInto(char *buffer, qint64 capacity)
 {
     if (!m_device) {
-        recordFailure(QStringLiteral("request body source: 源 QIODevice 在传输中被销毁"));
+        recordFailure(QStringLiteral(
+            "Request body source: the source QIODevice was destroyed during the transfer"));
         return {ReplyBodyReadKind::Error, 0};
     }
     if (!buffer || capacity <= 0) {
         return {ReplyBodyReadKind::End, 0};
     }
     if (!m_device->isReadable()) {
-        recordFailure(QStringLiteral("request body source: 源 QIODevice 已不可读"));
+        recordFailure(
+            QStringLiteral("Request body source: the source QIODevice is no longer readable"));
         return {ReplyBodyReadKind::Error, 0};
     }
 
@@ -121,14 +128,15 @@ ReplyBodyReadResult QCReplyBodySource::readInto(char *buffer, qint64 capacity)
     const qint64 bytes  = m_device->read(buffer, amount);
     if (bytes < 0) {
         recordFailure(
-            QStringLiteral("request body source: 读取失败: %1").arg(m_device->errorString()));
+            QStringLiteral("Request body source: read failed: %1").arg(m_device->errorString()));
         return {ReplyBodyReadKind::Error, 0};
     }
     if (bytes == 0) {
         if (m_device->atEnd()) {
             if (m_sizeBytes >= 0 && m_bytesRead < m_sizeBytes) {
                 recordFailure(
-                    QStringLiteral("request body source: 数据提前结束（期望剩余 %1 bytes）")
+                    QStringLiteral(
+                        "Request body source: data ended prematurely (%1 bytes still expected)")
                         .arg(m_sizeBytes - m_bytesRead));
                 return {ReplyBodyReadKind::Error, 0};
             }
@@ -153,8 +161,9 @@ std::optional<qint64> QCReplyBodySource::seekTarget(curl_off_t offset, int origi
             return checkedPosition(m_device->pos(), off);
         case SEEK_END: {
             if (m_sizeBytes < 0) {
-                recordFailure(QStringLiteral("request body source: unknown size 不支持 SEEK_END"
-                                             "（无法重发 body）"));
+                recordFailure(
+                    QStringLiteral("Request body source: unknown size does not support SEEK_END "
+                                   "(body replay is not possible)"));
                 return std::nullopt;
             }
             const auto end = checkedPosition(m_basePos, m_sizeBytes);
@@ -171,8 +180,9 @@ int QCReplyBodySource::seek(curl_off_t offset, int origin)
         return CURL_SEEKFUNC_CANTSEEK;
     }
     if (!m_seekable) {
-        recordFailure(QStringLiteral("request body source: 无法重发 body：源 QIODevice 不支持 "
-                                     "seek（重定向/重试/认证协商）"));
+        recordFailure(QStringLiteral(
+            "Request body source: cannot replay the body; the source QIODevice does not support "
+            "seek (redirect/retry/authentication negotiation)"));
         return CURL_SEEKFUNC_CANTSEEK;
     }
     const auto target = seekTarget(offset, origin);
@@ -180,8 +190,8 @@ int QCReplyBodySource::seek(curl_off_t offset, int origin)
         return CURL_SEEKFUNC_FAIL;
     }
     if (!m_device->seek(*target)) {
-        recordFailure(
-            QStringLiteral("request body source: 无法重发 body：seek(%1) 失败").arg(*target));
+        recordFailure(QStringLiteral("Request body source: cannot replay the body; seek(%1) failed")
+                          .arg(*target));
         return CURL_SEEKFUNC_FAIL;
     }
     m_bytesRead = *target - m_basePos;
@@ -191,17 +201,22 @@ int QCReplyBodySource::seek(curl_off_t offset, int origin)
 bool QCReplyBodySource::rewindForRetry(QString *error)
 {
     if (m_hasDevice && !m_device) {
-        return fail(error, QStringLiteral("request body source: 重试前源 QIODevice 已被销毁"));
+        return fail(error,
+                    QStringLiteral(
+                        "Request body source: the source QIODevice was destroyed before retry"));
     }
     if (!m_device || !m_seekable) {
         return !m_device
-               || fail(error,
-                       QStringLiteral("request body source: non-seekable body 不支持自动重试"
-                                      "（需要重发 body）"));
+               || fail(
+                   error,
+                   QStringLiteral(
+                       "Request body source: non-seekable bodies do not support automatic retries "
+                       "(body replay is required)"));
     }
     if (!m_device->seek(m_basePos)) {
         return fail(error,
-                    QStringLiteral("request body source: 重试需要重发 body：seek(%1) 失败")
+                    QStringLiteral(
+                        "Request body source: retry requires body replay; seek(%1) failed")
                         .arg(m_basePos));
     }
     m_bytesRead = 0;

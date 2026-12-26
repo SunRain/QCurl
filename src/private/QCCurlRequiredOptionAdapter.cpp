@@ -98,7 +98,7 @@ RequiredOptionResult CookieOptionAdapter::easyResult(CURLcode code, const QByteA
     result.policyCode = code == CURLE_OK ? QCurl::Internal::cookiepolicy::kOptionApplied
                                          : QCurl::Internal::cookiepolicy::kRequiredOptionFailed;
     if (code != CURLE_OK) {
-        result.message = QStringLiteral("required option %1 失败（%2）")
+        result.message = QStringLiteral("Required option %1 failed (%2)")
                              .arg(QString::fromLatin1(name),
                                   QString::fromUtf8(curl_easy_strerror(code)));
     }
@@ -119,7 +119,7 @@ RequiredOptionResult CookieOptionAdapter::shareResult(CURLSHcode code,
                                   ? QString::fromLatin1(name)
                                   : QStringLiteral("%1:%2").arg(QString::fromLatin1(name),
                                                                 QString::fromLatin1(detail));
-        result.message      = QStringLiteral("required option %1 失败（%2）")
+        result.message      = QStringLiteral("Required option %1 failed (%2)")
                                   .arg(label, QString::fromUtf8(curl_share_strerror(code)));
     }
     return result;

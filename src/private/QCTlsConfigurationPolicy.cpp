@@ -36,7 +36,7 @@ bool required(TlsConfigurationResult &result, CURLcode code, CurlOptions::Option
     result.failure = TlsConfigurationFailure{NetworkError::InvalidRequest,
                                              code,
                                              name,
-                                             QStringLiteral("设置 %1 失败（%2）")
+                                             QStringLiteral("Failed to set %1 (%2)")
                                                  .arg(name,
                                                       QString::fromUtf8(curl_easy_strerror(code)))};
     return false;
@@ -54,7 +54,7 @@ bool security(TlsConfigurationResult &result,
         return required(result, code, option);
     }
     const QString name    = QString::fromUtf8(option.name);
-    const QString message = QStringLiteral("libcurl 不支持 %1（%2）")
+    const QString message = QStringLiteral("libcurl does not support %1 (%2)")
                                 .arg(name, QString::fromUtf8(curl_easy_strerror(code)));
     if (policy == QCUnsupportedSecurityOptionPolicy::Fail) {
         result.failure = TlsConfigurationFailure{NetworkError::InvalidRequest, code, name, message};
@@ -80,7 +80,7 @@ bool minimumVersion(CURL *easy,
                         option,
                         policy);
     }
-    const QString message = QStringLiteral("不支持的 TLS 版本配置（%1）").arg(scope);
+    const QString message = QStringLiteral("Unsupported TLS version configuration (%1)").arg(scope);
     if (policy == QCUnsupportedSecurityOptionPolicy::Fail) {
         result.failure = TlsConfigurationFailure{NetworkError::InvalidRequest,
                                                  CURLE_OK,

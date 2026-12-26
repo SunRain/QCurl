@@ -240,18 +240,18 @@ void QCWebSocketPrivate::queueReceiveContinuation(quint64 generation)
 QCWebSocketCommandResult QCWebSocketPrivate::sendFrame(const QByteArray &data, unsigned int flags)
 {
     if (state != QCWebSocket::State::Connected) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral(
-                                                      "当前 WebSocket 状态不接受发送命令"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("The current WebSocket state does not accept send commands"));
     }
 
     const bool controlFrame = flags & (CURLWS_PING | CURLWS_PONG | CURLWS_CLOSE);
     const qint64 maxFrame   = controlFrame ? WsClose::kControlFrameMaxPayloadBytes
                                            : options.maxFrameBytes();
     if (static_cast<qint64>(data.size()) > maxFrame) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidArgument,
-                                                  QStringLiteral(
-                                                      "WebSocket send frame 超过配置上限"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidArgument,
+            QStringLiteral("WebSocket send frame exceeds the configured limit"));
     }
     return enqueueFrame(data, flags);
 }
@@ -263,9 +263,9 @@ QCWebSocketCommandResult QCWebSocketPrivate::enqueueFrame(const QByteArray &data
     if (!transportHandle()
         || (state != QCWebSocket::State::Connected
             && !(state == QCWebSocket::State::Closing && closeFrame))) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral(
-                                                      "当前 WebSocket 状态不接受发送命令"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("The current WebSocket state does not accept send commands"));
     }
     QString queueError;
     if (!sendQueue.enqueue(data, flags, closeFrame, options.maxPendingSendBytes(), &queueError)) {
@@ -339,8 +339,9 @@ QCWebSocketCommandResult QCWebSocketPrivate::queueCloseFrame(QCWebSocket::CloseC
     const auto generation = connectionGeneration;
     if (setState(QCWebSocket::State::Closing) == Internal::SignalEmissionResult::Destroyed
         || connectionGeneration != generation) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral("关闭帧入队前连接已失效"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("Connection became invalid before the close frame was queued"));
     }
     return queueClosePayload(payload);
 }
@@ -348,8 +349,9 @@ QCWebSocketCommandResult QCWebSocketPrivate::queueCloseFrame(QCWebSocket::CloseC
 QCWebSocketCommandResult QCWebSocketPrivate::queueClosePayload(const QByteArray &payload)
 {
     if (closeFrameSent || sendQueue.hasCloseFrame()) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral("关闭帧已发送或正在等待发送"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("A close frame has already been sent or is waiting to be sent"));
     }
     return enqueueFrame(payload, CURLWS_CLOSE, true);
 }
@@ -385,7 +387,8 @@ curl_socket_t QCWebSocketPrivate::getSocketDescriptor()
     curl_socket_t socket  = CURL_SOCKET_BAD;
     const CURLcode result = curl_easy_getinfo(curl, CURLINFO_ACTIVESOCKET, &socket);
     if (result != CURLE_OK || socket == CURL_SOCKET_BAD) {
-        qWarning() << "QCWebSocket: 无法获取 socket 描述符:" << curl_easy_strerror(result);
+        qWarning() << "QCWebSocket: Failed to get the socket descriptor:"
+                   << curl_easy_strerror(result);
         return CURL_SOCKET_BAD;
     }
     return socket;
@@ -435,7 +438,7 @@ void QCWebSocketPrivate::fallbackToPollingMode()
     }
     receiveTimer->start(kPollingIntervalMs);
     eventDrivenMode = false;
-    qWarning() << "QCWebSocket: 降级到轮询模式（50ms）";
+    qWarning() << "QCWebSocket: Falling back to polling mode (50 ms)";
 }
 
 } // namespace QCurl

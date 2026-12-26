@@ -101,6 +101,7 @@ public:
     /**
      * @brief 返回本次同步拒绝的诊断文本。
      * @return 已接受时为空；拒绝时仅描述本次命令，不改变连接错误状态。
+     * @note QCurl 自产诊断使用固定英文；rejected() 显式传入的文本保持原样。
      */
     [[nodiscard]] QString error() const;
 

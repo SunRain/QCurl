@@ -46,7 +46,7 @@ ShareCallResult QCCurlShareCookieStoreTestAccess::prepareDetach(QCCurlShareCooki
                 {},
                 CURLE_OK,
                 CURLSHE_OK,
-                QStringLiteral("测试传输或 share 绑定前置无效"),
+                QStringLiteral("Invalid test transfer or share binding preconditions"),
                 {}};
     }
     auto context       = QSharedPointer<QCCurlShareCookieStore::State::Context>::create();
@@ -76,7 +76,8 @@ ShareCallResult QCCurlShareCookieStoreTestAccess::prepareRollback(QCCurlShareCoo
                                         "");
     if (option.isSuccess()) {
         result.state   = ShareCallState::Rejected;
-        result.message = QStringLiteral("未观察到预期的 cookie engine setup 失败");
+        result.message = QStringLiteral(
+            "The expected cookie engine setup failure was not observed");
         return result;
     }
     return store.unbindHttp(easy, "test-share-rollback");

@@ -141,6 +141,7 @@ private:
  *
  * @note 错误生命周期：每次 lease/mutator 调用返回独立结果；成功清空可选诊断，失败状态为
  * 权威分类。pool 不保存 last-error，lease 的有效性由 pool generation 与活动记录决定。
+ * 库自产诊断使用固定英文；连接或调用方提供的原始文本遵守来源透传边界。
  */
 class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketPool : public QObject
 {

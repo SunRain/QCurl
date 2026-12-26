@@ -80,7 +80,8 @@ SignalEmissionResult applyMockPayload(const QPointer<QCNetworkReply> &reply,
             replyPrivate->transferState->lifecycle
                 .recordResponseLimit(response.targetResponseConfirmed() ? response.status() : 0,
                                      QStringLiteral(
-                                         "拒读响应的未读正文超过 1 MiB 上限，有界保留未完成"));
+                                         "Unread body of the rejected response exceeds the 1 MiB "
+                                         "limit; bounded retention is incomplete"));
             return SignalEmissionResult::Alive;
         }
         replyPrivate->transferState->lifecycle.observeReplayedBody(mockData.response.size());

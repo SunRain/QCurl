@@ -19,12 +19,13 @@ QCCurlMultiManager::HttpAdmissionResult QCCurlMultiManager::admitHttpReply(
     HttpAdmissionResult result;
     result.returnedHandle.emplace(std::move(handle));
     if (QThread::currentThread() != thread()) {
-        result.errorMessage = QStringLiteral("HTTP admission 必须在 multi owner thread 执行");
+        result.errorMessage = QStringLiteral("HTTP admission must run in the multi owner thread");
         return result;
     }
     if (m_isShuttingDown.load(std::memory_order_relaxed) || !m_isReady || !m_baseDomain) {
         result.errorMessage = m_initializationError.isEmpty()
-                                  ? QStringLiteral("curl multi manager 未就绪或正在关闭")
+                                  ? QStringLiteral(
+                                        "curl multi manager is not ready or is shutting down")
                                   : m_initializationError;
         return result;
     }
@@ -32,11 +33,12 @@ QCCurlMultiManager::HttpAdmissionResult QCCurlMultiManager::admitHttpReply(
         || (admission.manager && admission.manager->thread() != thread()) || !admission.state
         || !completion || !result.returnedHandle->isValid()) {
         result.errorMessage = QStringLiteral(
-            "HTTP admission 的 observer、线程、state 或 handle 无效");
+            "HTTP admission has an invalid observer, thread, state, or handle");
         return result;
     }
     if (admission.state->activeEasyHandle || admission.state->lifecycle.isTerminal()) {
-        result.errorMessage = QStringLiteral("HTTP transfer 已注册或 reply 已进入终态");
+        result.errorMessage = QStringLiteral(
+            "HTTP transfer is already registered or reply is already terminal");
         return result;
     }
 
@@ -59,7 +61,7 @@ QCCurlMultiManager::HttpAdmissionResult QCCurlMultiManager::admitHttpRecordLocke
     }
     if (!domain || !domain->multi || domain->driverFailed || domain->owner != this) {
         if (result.errorMessage.isEmpty()) {
-            result.errorMessage = QStringLiteral("HTTP transfer 的 transport domain 不可用");
+            result.errorMessage = QStringLiteral("HTTP transfer transport domain is unavailable");
         }
         result.returnedHandle.emplace(record->takeHandle());
         return result;
@@ -121,7 +123,7 @@ bool QCCurlMultiManager::addEasyToMultiLocked(QCCurlMultiDomain *domain, CURL *e
         return true;
     }
     if (error) {
-        *error = QStringLiteral("curl_multi_add_handle 失败：%1")
+        *error = QStringLiteral("curl_multi_add_handle failed: %1")
                      .arg(QString::fromLatin1(curl_multi_strerror(result)));
     }
     return false;

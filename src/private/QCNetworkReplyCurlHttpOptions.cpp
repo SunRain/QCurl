@@ -18,7 +18,9 @@ ReplyCurlConfigurationResult QCReplyCurlConfiguration::applyHttpVersion(CURL *ea
         return result;
     }
     if (decision.downgraded) {
-        warn(result, QStringLiteral("运行时 libcurl 不支持 HTTP/3，已降级为 HTTP/2TLS"));
+        warn(result,
+             QStringLiteral(
+                 "The runtime libcurl does not support HTTP/3; falling back to HTTP/2TLS"));
     }
     if (decision.nativeVersion) {
         Q_UNUSED(requiredOption(easy,

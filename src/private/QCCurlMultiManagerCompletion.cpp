@@ -79,7 +79,7 @@ void captureNativeReplyResult(QCCurlMultiTransferRecord *record, CURLcode result
             state->nativeRetryAfter = std::chrono::seconds(seconds);
         } else {
             state->nativeRetryAfter.reset();
-            const QString warning = QStringLiteral("读取 CURLINFO_RETRY_AFTER 失败：%1")
+            const QString warning = QStringLiteral("Failed to read CURLINFO_RETRY_AFTER: %1")
                                         .arg(QString::fromUtf8(curl_easy_strerror(query)));
             state->lifecycle.appendWarnings({warning});
             qWarning().noquote() << warning;

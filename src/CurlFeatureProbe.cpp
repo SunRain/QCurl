@@ -108,7 +108,7 @@ CurlFeatureProbe::Availability CurlFeatureProbe::minimumRuntimeAvailability() co
                                        : m_runtimeVersionString;
     return {false,
             QStringLiteral("QCurl requires runtime libcurl >= %1, but loaded %2 "
-                           "(compiled against %3). 请升级运行时 libcurl 后重试。")
+                           "(compiled against %3). Upgrade the runtime libcurl and try again.")
                 .arg(QString::fromLatin1(kMinimumRuntimeCurlVersionString),
                      runtimeVersion,
                      QString::fromLatin1(LIBCURL_VERSION))};

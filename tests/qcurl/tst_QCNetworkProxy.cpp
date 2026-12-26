@@ -739,7 +739,7 @@ void TestQCNetworkProxy::testProxyTlsUnsupportedFail()
     QVERIFY(replyPrivate.transferState->lifecycle.errorMessage().contains(
         "CURLOPT_PROXY_SSL_CIPHER_LIST"));
     QVERIFY(replyPrivate.transferState->lifecycle.errorMessage().contains(
-        QStringLiteral("libcurl 不支持")));
+        QStringLiteral("libcurl does not support")));
 }
 
 void TestQCNetworkProxy::testProxyTlsUnsupportedWarn()
@@ -770,7 +770,7 @@ void TestQCNetworkProxy::testProxyTlsUnsupportedWarn()
     QCOMPARE(replyPrivate.transferState->lifecycle.error(), NetworkError::NoError);
     const auto warnings = replyPrivate.transferState->lifecycle.warnings().join("\n");
     QVERIFY(warnings.contains("CURLOPT_PROXY_SSL_CIPHER_LIST"));
-    QVERIFY(warnings.contains(QStringLiteral("libcurl 不支持")));
+    QVERIFY(warnings.contains(QStringLiteral("libcurl does not support")));
 }
 
 void TestQCNetworkProxy::testProxyConnectionFailed()

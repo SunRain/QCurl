@@ -63,7 +63,9 @@ QCurl::QCCookieExportResult exportResult(const QCurl::Internal::CookieCommandRes
 template<typename Result>
 void publishCookieResultQt6(QFutureInterface<Result> &interface, Result result)
 {
-    static_assert(QT_VERSION_MAJOR == 6, "Qt 主版本变化时必须复核取消结果发布语义");
+    static_assert(
+        QT_VERSION_MAJOR == 6,
+        "Review cancellation result publication semantics when the Qt major version changes");
     // Qt 6.10 的公开 QPromise::addResult() 拒绝取消后的结果；此处保留取消标志，
     // 隔离依赖 Qt6 内部结果存储的发布操作，保证完成的 Future 始终有一个结构化结果。
     QMutexLocker locker(&interface.mutex());
@@ -71,7 +73,9 @@ void publishCookieResultQt6(QFutureInterface<Result> &interface, Result result)
     const int index = store.template emplaceResult<Result>(0, std::move(result));
     if (index != 0) {
         // 唯一终态不变量损坏时不能报告非法索引，或伪装成无结果的成功完成。
-        qFatal("CookieCompletionState: 结果存储拒绝唯一终态（index=%d）", index);
+        qFatal(
+            "CookieCompletionState: result storage rejected the unique terminal result (index=%d)",
+            index);
     }
     interface.reportResultsReady(index, index + 1);
 }
@@ -116,9 +120,10 @@ QFuture<Result> runCookieCommandAsync(QCurl::QCNetworkAccessManager *manager,
                                       Failure failure)
 {
     if (!manager || !hasEventDispatcher(manager->thread())) {
-        return finishedFuture(failure(QCurl::QCCookieAsyncError::DispatchFailed,
-                                      QStringLiteral("QCNetworkAccessManager: owner 线程缺少 Qt "
-                                                     "事件循环，无法执行 cookie async bridge")));
+        return finishedFuture(
+            failure(QCurl::QCCookieAsyncError::DispatchFailed,
+                    QStringLiteral("QCNetworkAccessManager: the owner thread has no Qt "
+                                   "event loop; the asynchronous cookie bridge cannot run")));
     }
 
     auto completion          = std::make_shared<CookieCompletionState<Result>>();
@@ -127,7 +132,8 @@ QFuture<Result> runCookieCommandAsync(QCurl::QCNetworkAccessManager *manager,
     const auto rejectDestroyed = [completion, failure] {
         completion->complete(
             failure(QCurl::QCCookieAsyncError::ManagerDestroyed,
-                    QStringLiteral("QCNetworkAccessManager 已销毁，cookie 操作未执行")));
+                    QStringLiteral(
+                        "QCNetworkAccessManager was destroyed; the cookie operation did not run")));
     };
     *destroyedConnection = QObject::connect(manager,
                                             &QObject::destroyed,
@@ -148,7 +154,7 @@ QFuture<Result> runCookieCommandAsync(QCurl::QCNetworkAccessManager *manager,
                 rejectDestroyed();
             } else if (completion->isCanceled()) {
                 completion->complete(failure(QCurl::QCCookieAsyncError::Cancelled,
-                                             QStringLiteral("cookie 操作已取消")));
+                                             QStringLiteral("Cookie operation cancelled")));
             } else {
                 completion->complete(command());
             }
@@ -158,8 +164,8 @@ QFuture<Result> runCookieCommandAsync(QCurl::QCNetworkAccessManager *manager,
     if (!invoked) {
         completion->complete(
             failure(QCurl::QCCookieAsyncError::DispatchFailed,
-                    QStringLiteral(
-                        "QCNetworkAccessManager: 无法提交 cookie async bridge 到 owner 线程")));
+                    QStringLiteral("QCNetworkAccessManager: failed to submit the asynchronous "
+                                   "cookie bridge to the owner thread")));
         QObject::disconnect(*destroyedConnection);
     }
     return future;
@@ -194,7 +200,7 @@ QCCookieOperationResult QCNetworkAccessManagerPrivate::importCookiesOnOwnerThrea
 {
     auto *multi = QCCurlMultiManager::instance();
     if (!multi) {
-        return cookieOperationFailure(QStringLiteral("QCCurlMultiManager 不可用"));
+        return cookieOperationFailure(QStringLiteral("QCCurlMultiManager is unavailable"));
     }
     return operationResult(multi->importCookiesForManager(q_func(), cookies, originUrl));
 }
@@ -204,7 +210,7 @@ QCCookieExportResult QCNetworkAccessManagerPrivate::exportCookiesOnOwnerThread(
 {
     auto *multi = QCCurlMultiManager::instance();
     if (!multi) {
-        return cookieExportFailure(QStringLiteral("QCCurlMultiManager 不可用"));
+        return cookieExportFailure(QStringLiteral("QCCurlMultiManager is unavailable"));
     }
     auto *manager = const_cast<QCNetworkAccessManager *>(q_func());
     return exportResult(multi->exportCookiesForManager(manager, filterUrl));
@@ -214,7 +220,7 @@ QCCookieOperationResult QCNetworkAccessManagerPrivate::clearAllCookiesOnOwnerThr
 {
     auto *multi = QCCurlMultiManager::instance();
     if (!multi) {
-        return cookieOperationFailure(QStringLiteral("QCCurlMultiManager 不可用"));
+        return cookieOperationFailure(QStringLiteral("QCCurlMultiManager is unavailable"));
     }
     return operationResult(multi->clearAllCookiesForManager(q_func()));
 }
@@ -249,8 +255,9 @@ bool QCNetworkAccessManager::importCookies(const QList<QCCookie> &cookies,
 {
     if (QThread::currentThread() != thread()) {
         if (error) {
-            *error = QStringLiteral("QCNetworkAccessManager::importCookies: 只允许在 owner "
-                                    "thread 调用；跨线程请使用 importCookiesAsync()");
+            *error = QStringLiteral(
+                "QCNetworkAccessManager::importCookies: must be called in the owner "
+                "thread; use importCookiesAsync() for cross-thread calls");
         }
         return false;
     }
@@ -268,8 +275,9 @@ std::optional<QList<QCCookie>> QCNetworkAccessManager::exportCookies(const QUrl 
 {
     if (QThread::currentThread() != thread()) {
         if (error) {
-            *error = QStringLiteral("QCNetworkAccessManager::exportCookies: 只允许在 owner "
-                                    "thread 调用；跨线程请使用 exportCookiesAsync()");
+            *error = QStringLiteral(
+                "QCNetworkAccessManager::exportCookies: must be called in the owner "
+                "thread; use exportCookiesAsync() for cross-thread calls");
         }
         return std::nullopt;
     }
@@ -289,8 +297,9 @@ bool QCNetworkAccessManager::clearAllCookies(QString *error)
 {
     if (QThread::currentThread() != thread()) {
         if (error) {
-            *error = QStringLiteral("QCNetworkAccessManager::clearAllCookies: 只允许在 owner "
-                                    "thread 调用；跨线程请使用 clearAllCookiesAsync()");
+            *error = QStringLiteral(
+                "QCNetworkAccessManager::clearAllCookies: must be called in the owner "
+                "thread; use clearAllCookiesAsync() for cross-thread calls");
         }
         return false;
     }

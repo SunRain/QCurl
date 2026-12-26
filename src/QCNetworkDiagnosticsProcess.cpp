@@ -50,7 +50,7 @@ public:
     {
         setExpiryTimeout(0);
         if (!moveToThread(nullptr)) {
-            qFatal("诊断收割线程池无法解除线程亲和性");
+            qFatal("Cannot clear the diagnostics reaper thread pool's thread affinity");
         }
     }
 
@@ -64,7 +64,7 @@ void reapStoppedProcess(QProcess *process)
 {
     // 无 affinity 的对象由收割线程接管；之后不再投递诊断回调或依赖 owner 的事件循环。
     if (!process->moveToThread(QThread::currentThread())) {
-        qFatal("诊断进程无法转入收割线程");
+        qFatal("Cannot move the diagnostics process to the reaper thread");
     }
 #ifdef QCURL_ENABLE_TEST_HOOKS
     if (const auto hook = s_processReaperHook.load()) {
@@ -76,7 +76,8 @@ void reapStoppedProcess(QProcess *process)
     while (process->state() != QProcess::NotRunning) {
         if (!process->waitForFinished(1000) && process->state() != QProcess::NotRunning) {
             if (!reportedFailure) {
-                qWarning("诊断进程收割尚未完成，继续保留所有权并等待退出");
+                qWarning("Diagnostics process reaping is not complete; retaining ownership and "
+                         "waiting for exit");
                 reportedFailure = true;
             }
             process->kill();
@@ -96,7 +97,7 @@ void stopProcess(QProcess *process)
     process->kill();
     // 线程退出后不再处理普通事件；线程池任务接管唯一所有权，避免 future 完成后泄漏。
     if (!process->moveToThread(nullptr)) {
-        qFatal("诊断进程无法移交收割任务");
+        qFatal("Cannot hand off the diagnostics process to the reaper task");
     }
     // 私有队列不会被调用方饱和或 clear() 丢弃，且不会先于尚在关闭的 owner 线程销毁。
     s_processReaperPool->start([process] { reapStoppedProcess(process); });
@@ -116,8 +117,8 @@ QFuture<DiagResult> configurationFailure(const QString &operation, const QString
 {
     DiagResult result;
     result.setSuccess(false);
-    result.setSummary(QStringLiteral("%1 配置无效: %2").arg(operation, host));
-    result.setErrorString(QStringLiteral("派生进程 deadline 超过 int 表达范围"));
+    result.setSummary(QStringLiteral("%1 configuration is invalid: %2").arg(operation, host));
+    result.setErrorString(QStringLiteral("Derived process deadline exceeds the int range"));
     return Internal::finishedDiagnosticsFuture(std::move(result));
 }
 
@@ -200,7 +201,8 @@ public:
                 return;
             }
             if (info.error() != QHostInfo::NoError || info.addresses().isEmpty()) {
-                m_state->fail(QStringLiteral("%1 失败: 无法解析主机 %2").arg(m_operation, m_host),
+                m_state->fail(QStringLiteral("%1 failed: could not resolve host %2")
+                                  .arg(m_operation, m_host),
                               info.errorString());
                 return;
             }
@@ -248,7 +250,7 @@ private:
                              if (m_state->isFinished() || error != QProcess::FailedToStart) {
                                  return;
                              }
-                             m_state->fail(QStringLiteral("%1 失败: %2").arg(m_operation, m_host),
+                             m_state->fail(QStringLiteral("%1 failed: %2").arg(m_operation, m_host),
                                            m_process->errorString());
                          });
         QObject::connect(m_process,
@@ -313,13 +315,13 @@ private:
         }
         if (exitStatus != QProcess::NormalExit) {
             result.setSuccess(false);
-            result.setSummary(QStringLiteral("%1 失败: %2").arg(m_operation, m_host));
-            result.setErrorString(QStringLiteral("诊断进程异常退出"));
+            result.setSummary(QStringLiteral("%1 failed: %2").arg(m_operation, m_host));
+            result.setErrorString(QStringLiteral("Diagnostics process exited abnormally"));
         } else if (m_traceroute && exitCode != 0) {
             result.setSuccess(false);
-            result.setSummary(QStringLiteral("%1 失败: %2").arg(m_operation, m_host));
+            result.setSummary(QStringLiteral("%1 failed: %2").arg(m_operation, m_host));
             result.setErrorString(
-                QStringLiteral("Traceroute 命令执行失败（退出码 %1）").arg(exitCode));
+                QStringLiteral("Traceroute command failed (exit code %1)").arg(exitCode));
         } else if (m_traceroute) {
             finishTraceroute(&result, output);
         }
@@ -336,12 +338,13 @@ private:
         result->setDetail(QStringLiteral("totalHops"), hops.size());
         result->setDetail(QStringLiteral("reachedDestination"), reachedDestination);
         result->setSuccess(!hops.isEmpty());
-        result->setSummary(!hops.isEmpty() ? QStringLiteral("Traceroute 完成: %1 (%2), 共 %3 跳")
-                                                 .arg(m_host, m_resolvedIp)
-                                                 .arg(hops.size())
-                                           : QStringLiteral("Traceroute 失败: %1").arg(m_host));
+        result->setSummary(!hops.isEmpty()
+                               ? QStringLiteral("Traceroute completed: %1 (%2), %3 hops")
+                                     .arg(m_host, m_resolvedIp)
+                                     .arg(hops.size())
+                               : QStringLiteral("Traceroute failed: %1").arg(m_host));
         if (hops.isEmpty()) {
-            result->setErrorString(QStringLiteral("无法解析路由信息"));
+            result->setErrorString(QStringLiteral("Unable to parse traceroute output"));
         }
     }
 

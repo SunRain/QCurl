@@ -83,13 +83,16 @@ void QCReplyCurlConfiguration::configureExpectContinueTimeout(
     if ((normalized.method != HttpMethod::Put && normalized.method != HttpMethod::Post)
         || !m_plan.hasRequestBody) {
         warn(result,
-             QStringLiteral("请求配置：Expect: 100-continue timeout 仅对 PUT/POST 且有 body "
-                            "生效，已忽略"));
+             QStringLiteral("Request configuration: Expect: 100-continue timeout only applies to "
+                            "PUT/POST with a body; "
+                            "ignored"));
         return;
     }
     const long long milliseconds = static_cast<long long>(timeout->count());
     if (milliseconds < 0) {
-        warn(result, QStringLiteral("请求配置：Expect: 100-continue timeout 必须 >= 0（已忽略）"));
+        warn(result,
+             QStringLiteral(
+                 "Request configuration: Expect: 100-continue timeout must be >= 0 (ignored)"));
         return;
     }
     const long maximum = std::numeric_limits<long>::max();
@@ -98,7 +101,8 @@ void QCReplyCurlConfiguration::configureExpectContinueTimeout(
                              : static_cast<long>(milliseconds);
     if (milliseconds > static_cast<long long>(maximum)) {
         warn(result,
-             QStringLiteral("请求配置：Expect: 100-continue timeout 过大，已截断为 LONG_MAX ms"));
+             QStringLiteral("Request configuration: Expect: 100-continue timeout is too large; "
+                            "clamped to LONG_MAX ms"));
     }
     optionalOption(easy, QCURL_CURL_OPTION(CURLOPT_EXPECT_100_TIMEOUT_MS), value, result);
 }
@@ -111,7 +115,7 @@ bool QCReplyCurlConfiguration::appendRequestHeaders(QCCurlHandleManager &handle,
     for (const auto &[name, value] : headers) {
         const QByteArray line = name + QByteArrayLiteral(": ") + value;
         if (!handle.appendHeader(line)) {
-            result.failure = QStringLiteral("追加 CURLOPT_HTTPHEADER 失败");
+            result.failure = QStringLiteral("Failed to append CURLOPT_HTTPHEADER");
             return false;
         }
     }
@@ -127,8 +131,9 @@ bool QCReplyCurlConfiguration::configureReferer(CURL *easy,
 {
     if (m_policy.diagnostics.refererConflict) {
         warn(result,
-             QStringLiteral("请求配置冲突：已显式设置 Referer header，将忽略 "
-                            "request.setReferer(...)"));
+             QStringLiteral(
+                 "Request configuration conflict: an explicit Referer header is set; ignoring "
+                 "request.setReferer(...)"));
     }
     const auto &referer = requestPolicy().headers.referer;
     return !referer
@@ -140,8 +145,10 @@ void QCReplyCurlConfiguration::appendAcceptEncodingConflictWarning(
 {
     if (m_policy.diagnostics.encodingConflict) {
         warn(result,
-             QStringLiteral("请求配置冲突：已显式设置 Accept-Encoding header，将忽略 "
-                            "autoDecompression/acceptedEncodings（不会自动解压）"));
+             QStringLiteral(
+                 "Request configuration conflict: an explicit Accept-Encoding header is set; "
+                 "ignoring "
+                 "autoDecompression/acceptedEncodings (automatic decompression is disabled)"));
     }
 }
 

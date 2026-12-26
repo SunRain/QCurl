@@ -23,13 +23,14 @@ bool QCCurlMultiManager::applyLimitsConfig(QCCurlMultiDomain *domain,
         || m_isPoisoned.load(std::memory_order_relaxed)
         || m_isShuttingDown.load(std::memory_order_relaxed)) {
         if (error) {
-            *error = QStringLiteral("multi 配置必须在可用引擎的所属线程应用");
+            *error = QStringLiteral(
+                "Multi configuration must be applied in the owning thread of an available engine");
         }
         return false;
     }
     if (!config.isValid()) {
         if (error) {
-            *error = QStringLiteral("连接池配置超出可用范围");
+            *error = QStringLiteral("Connection pool configuration is out of range");
         }
         return false;
     }
@@ -84,7 +85,7 @@ bool QCCurlMultiManager::applyMultiLongOption(QCCurlMultiDomain *domain,
         return true;
     }
     if (error) {
-        *error = QStringLiteral("multi 设置 %1 失败：%2")
+        *error = QStringLiteral("Failed to set multi option %1: %2")
                      .arg(QString::fromLatin1(optionName),
                           QString::fromLatin1(curl_multi_strerror(rc)));
     }

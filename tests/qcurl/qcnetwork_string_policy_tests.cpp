@@ -80,8 +80,8 @@ void TestQCStringContracts::effectiveHeaderValues()
     QCOMPARE(server.requests().size(), valid ? 3 : 1);
     QCOMPARE(server.connectionCount(), valid ? 3 : 1);
     if (!valid) {
-        QVERIFY(reply->errorString().contains(QStringLiteral("控制字符")));
-        QVERIFY(result.errorMessage().contains(QStringLiteral("控制字符")));
+        QVERIFY(reply->errorString().contains(QStringLiteral("control character")));
+        QVERIFY(result.errorMessage().contains(QStringLiteral("control character")));
         QVERIFY(!reply->errorString().contains(QString::fromUtf8(value)));
         QVERIFY(!result.errorMessage().contains(QString::fromUtf8(value)));
     }
@@ -96,7 +96,7 @@ void TestQCStringContracts::policyValidation_data()
     QTest::addColumn<QString>("failure");
     QTest::newRow("url-first") << 0 << QStringLiteral("HTTP/HTTPS");
     QTest::newRow("protocol-first") << 1 << QStringLiteral("HTTP/HTTPS");
-    QTest::newRow("proxy-first") << 2 << QStringLiteral("代理");
+    QTest::newRow("proxy-first") << 2 << QStringLiteral("explicit proxy");
     QTest::newRow("connect-first") << 3 << QStringLiteral("connect timeout");
     QTest::newRow("total") << 4 << QStringLiteral("total timeout");
     QTest::newRow("inactive-redirect-and-none-proxy") << 5 << QString();

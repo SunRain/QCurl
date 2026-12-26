@@ -129,12 +129,13 @@ ReplyCurlConfigurationResult QCReplyCurlConfiguration::flushCookieJar(CURL *easy
     }
     if (CurlOptions::isCapabilityRelatedError(code)) {
         warn(result,
-             QStringLiteral("libcurl 不支持 Cookie flush（CURLOPT_COOKIELIST，%1），CookieJAR "
-                            "可能不会立即落盘")
+             QStringLiteral(
+                 "libcurl does not support Cookie flush (CURLOPT_COOKIELIST, %1); CookieJAR "
+                 "may not be written to disk immediately")
                  .arg(QString::fromUtf8(curl_easy_strerror(code))));
     } else {
         warn(result,
-             QStringLiteral("Cookie flush 失败（%1）")
+             QStringLiteral("Cookie flush failed (%1)")
                  .arg(QString::fromUtf8(curl_easy_strerror(code))));
     }
     return result;

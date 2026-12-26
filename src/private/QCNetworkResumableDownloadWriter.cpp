@@ -114,7 +114,8 @@ std::optional<QString> ResumableDownloadWriter::decideWriteMode(QCNetworkReply *
     }
 
     if (reply->httpStatusCode() == 304) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: 304 没有可用的缓存实体: %1")
+        return QStringLiteral(
+                   "QCNetworkResumableDownloadJob: no cached entity is available for 304: %1")
             .arg(m_savePath);
     }
     if (reply->httpStatusCode() == 206) {
@@ -135,16 +136,17 @@ std::optional<QString> ResumableDownloadWriter::validateRange(QCNetworkReply *re
     const auto encoding = reply->rawHeader(QCurl::httpheaders::kContentEncoding.toByteArray())
                               .trimmed();
     if (!range) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: Content-Range 无效: %1")
+        return QStringLiteral("QCNetworkResumableDownloadJob: invalid Content-Range: %1")
             .arg(m_savePath);
     }
     if (range->start != m_existingSize) {
-        return QStringLiteral(
-                   "QCNetworkResumableDownloadJob: Content-Range.start 不匹配本地长度: %1")
+        return QStringLiteral("QCNetworkResumableDownloadJob: Content-Range.start does not match "
+                              "the local length: %1")
             .arg(m_savePath);
     }
     if (range->end != range->total - 1) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: Content-Range 未覆盖完整目标: %1")
+        return QStringLiteral("QCNetworkResumableDownloadJob: Content-Range does not cover the "
+                              "complete target: %1")
             .arg(m_savePath);
     }
     if (!encoding.isEmpty()
@@ -153,7 +155,7 @@ std::optional<QString> ResumableDownloadWriter::validateRange(QCNetworkReply *re
                                             Qt::CaseInsensitive)
                != 0) {
         return QStringLiteral(
-                   "QCNetworkResumableDownloadJob: 206 只支持 identity Content-Encoding: %1")
+                   "QCNetworkResumableDownloadJob: 206 only supports identity Content-Encoding: %1")
             .arg(m_savePath);
     }
     m_rangeBytes            = range->end - range->start + 1;
@@ -163,8 +165,8 @@ std::optional<QString> ResumableDownloadWriter::validateRange(QCNetworkReply *re
         bool ok                    = false;
         const qint64 contentLength = length.toLongLong(&ok);
         if (!ok || contentLength != m_rangeBytes) {
-            return QStringLiteral(
-                       "QCNetworkResumableDownloadJob: Content-Length 与范围长度矛盾: %1")
+            return QStringLiteral("QCNetworkResumableDownloadJob: Content-Length conflicts with "
+                                  "the range length: %1")
                 .arg(m_savePath);
         }
     }
@@ -182,17 +184,20 @@ std::optional<QString> ResumableDownloadWriter::ensureWriteTarget(QCNetworkReply
         return std::nullopt;
     }
     if (m_appendMode && !m_file.isOpen() && !m_file.open(QIODevice::Append)) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: 无法以追加模式打开目标文件: %1")
+        return QStringLiteral(
+                   "QCNetworkResumableDownloadJob: failed to open the target file for append: %1")
             .arg(m_file.fileName());
     }
     if (m_safeOverwriteMode && !m_overwriteFile.isOpen()
         && !m_overwriteFile.open(QIODevice::WriteOnly)) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: 无法以安全覆盖模式打开目标文件: %1")
+        return QStringLiteral("QCNetworkResumableDownloadJob: failed to open the target file for "
+                              "safe overwrite: %1")
             .arg(m_savePath);
     }
     if (!m_appendMode && !m_safeOverwriteMode && !m_file.isOpen()
         && !m_file.open(QIODevice::WriteOnly)) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: 无法创建目标文件: %1").arg(m_savePath);
+        return QStringLiteral("QCNetworkResumableDownloadJob: failed to create the target file: %1")
+            .arg(m_savePath);
     }
     return std::nullopt;
 }
@@ -233,7 +238,8 @@ std::optional<QString> ResumableDownloadWriter::writeChunk(QCNetworkReply *reply
 
     QIODevice *target = activeTarget();
     if (!target || !target->isWritable()) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: 目标文件不可写: %1").arg(m_savePath);
+        return QStringLiteral("QCNetworkResumableDownloadJob: the target file is not writable: %1")
+            .arg(m_savePath);
     }
 
     const auto data = reply->readAll();
@@ -243,7 +249,8 @@ std::optional<QString> ResumableDownloadWriter::writeChunk(QCNetworkReply *reply
 
     const QByteArray &chunk = data.value();
     if (m_rangeBytes >= 0 && chunk.size() > m_rangeBytes - m_writtenBytes) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: 响应体超过范围长度: %1")
+        return QStringLiteral(
+                   "QCNetworkResumableDownloadJob: response body exceeds the range length: %1")
             .arg(m_savePath);
     }
     auto bytesToWrite = chunk.size();
@@ -255,7 +262,9 @@ std::optional<QString> ResumableDownloadWriter::writeChunk(QCNetworkReply *reply
 #endif
     if (target->write(chunk.constData(), bytesToWrite) != chunk.size()) {
         // 保留目标直到终态处理，追加模式仍需尝试截回原长度。
-        return QStringLiteral("QCNetworkResumableDownloadJob: 写入目标文件失败: %1").arg(m_savePath);
+        return QStringLiteral(
+                   "QCNetworkResumableDownloadJob: failed to write to the target file: %1")
+            .arg(m_savePath);
     }
     m_writtenBytes += chunk.size();
     return std::nullopt;
@@ -269,7 +278,8 @@ std::optional<QString> ResumableDownloadWriter::restoreAppend()
     }
 #endif
     if (m_appendMode && m_file.isOpen() && (!m_file.flush() || !m_file.resize(m_existingSize))) {
-        return QStringLiteral("QCNetworkResumableDownloadJob: 无法恢复追加前长度: %1")
+        return QStringLiteral(
+                   "QCNetworkResumableDownloadJob: failed to restore the pre-append length: %1")
             .arg(m_savePath);
     }
     return std::nullopt;
@@ -296,7 +306,8 @@ std::optional<QString> ResumableDownloadWriter::restoreBeforeRetry()
     }
     if (!m_hadExistingFile && m_file.isOpen() && (!m_file.flush() || !m_file.resize(0))) {
         closeTargets();
-        return QStringLiteral("QCNetworkResumableDownloadJob: 无法清空失败尝试的新文件: %1")
+        return QStringLiteral("QCNetworkResumableDownloadJob: failed to clear the new file after a "
+                              "failed attempt: %1")
             .arg(m_savePath);
     }
     closeTargets();
@@ -328,12 +339,15 @@ std::optional<QString> ResumableDownloadWriter::commitIfNeeded(QCNetworkReply *r
     if (m_rangeBytes >= 0
         && (m_writtenBytes != m_rangeBytes || activeTarget()->size() != m_rangeTotal)) {
         return rollbackAppendAndClose().value_or(
-            QStringLiteral("QCNetworkResumableDownloadJob: 续传最终长度不完整: %1").arg(m_savePath));
+            QStringLiteral(
+                "QCNetworkResumableDownloadJob: the final resumed length is incomplete: %1")
+                .arg(m_savePath));
     }
     if (m_file.isOpen()) {
         if (!m_file.flush()) {
             return rollbackAppendAndClose().value_or(
-                QStringLiteral("QCNetworkResumableDownloadJob: 文件刷新失败: %1").arg(m_savePath));
+                QStringLiteral("QCNetworkResumableDownloadJob: failed to flush the file: %1")
+                    .arg(m_savePath));
         }
         m_file.close();
     }
@@ -343,7 +357,8 @@ std::optional<QString> ResumableDownloadWriter::commitIfNeeded(QCNetworkReply *r
     if (m_overwriteFile.commit()) {
         return std::nullopt;
     }
-    return QStringLiteral("QCNetworkResumableDownloadJob: 覆盖写入提交失败: %1").arg(m_savePath);
+    return QStringLiteral("QCNetworkResumableDownloadJob: failed to commit the overwrite: %1")
+        .arg(m_savePath);
 }
 
 #ifdef QCURL_ENABLE_TEST_HOOKS

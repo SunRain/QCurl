@@ -47,8 +47,8 @@ bool QCReplyCurlConfiguration::configureSensitiveRedirectPolicy(
         return true;
     }
     warn(result,
-         QStringLiteral("安全风险：已启用跨站发送敏感头（CURLOPT_"
-                        "UNRESTRICTED_AUTH=1），请确认重定向目标可信"));
+         QStringLiteral("Security risk: sensitive headers may be sent across origins (CURLOPT_"
+                        "UNRESTRICTED_AUTH=1); ensure the redirect destination is trusted"));
     return requiredOption(easy,
                           QCURL_CURL_OPTION(CURLOPT_UNRESTRICTED_AUTH),
                           CurlOptions::kEnabled,

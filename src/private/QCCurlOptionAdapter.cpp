@@ -73,7 +73,7 @@ namespace {
 {
     if (!output) {
         if (error) {
-            *error = QStringLiteral("%1: slist 输出指针为空")
+            *error = QStringLiteral("%1: slist output pointer is null")
                          .arg(QString::fromUtf8(optionName ? optionName : "unknown"));
         }
         return false;
@@ -88,7 +88,8 @@ namespace {
                 *output = nullptr;
             }
             if (error) {
-                *error = QStringLiteral("构造 %1 参数列表失败（测试故障注入）")
+                *error = QStringLiteral(
+                             "Failed to build the %1 argument list (test fault injection)")
                              .arg(QString::fromUtf8(optionName ? optionName : "unknown"));
             }
             return false;
@@ -101,7 +102,7 @@ namespace {
                 *output = nullptr;
             }
             if (error) {
-                *error = QStringLiteral("构造 %1 参数列表失败")
+                *error = QStringLiteral("Failed to build the %1 argument list")
                              .arg(QString::fromUtf8(optionName ? optionName : "unknown"));
             }
             return false;

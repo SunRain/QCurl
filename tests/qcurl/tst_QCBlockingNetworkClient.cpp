@@ -159,7 +159,7 @@ protected:
 
     qint64 writeData(const char *, qint64) override
     {
-        setErrorString(QStringLiteral("synthetic output failure"));
+        setErrorString(QStringLiteral("synthetic output failure: 输出写入失败"));
         return -1;
     }
 };
@@ -409,6 +409,10 @@ void tst_QCBlockingNetworkClient::uploadReadFailures()
     QCOMPARE(result.error(), NetworkError::InputDeviceError);
     QVERIFY(result.diagnosticCurlCode() != static_cast<int>(CURLE_OK));
     QVERIFY(!result.errorMessage().isEmpty());
+    if (static_cast<UploadFailure>(failure) == UploadFailure::Read) {
+        QCOMPARE(result.errorMessage(),
+                 QStringLiteral("Blocking Extras raw body device read failed during upload"));
+    }
 }
 
 void tst_QCBlockingNetworkClient::requestBodyReadFailures_data()
@@ -1149,6 +1153,9 @@ void tst_QCBlockingNetworkClient::downloadToDevicePreservesNegativeWriteDiagnost
     QCOMPARE(result.diagnosticCurlCode(), int(CURLE_WRITE_ERROR));
     QVERIFY2(result.errorMessage().contains(QStringLiteral("synthetic output failure")),
              qPrintable(result.errorMessage()));
+    QCOMPARE(result.errorMessage(),
+             QStringLiteral("Blocking Extras output device write failed: "
+                            "synthetic output failure: 输出写入失败"));
 }
 
 void tst_QCBlockingNetworkClient::downloadToDeviceRejectsInvalidOutput_data()

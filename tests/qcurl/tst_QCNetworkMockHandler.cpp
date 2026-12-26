@@ -661,7 +661,7 @@ void TestQCNetworkMockHandler::refusedMockBodyLimit()
                  status == 404 ? NetworkError::HttpNotFound : NetworkError::BodyTooLarge);
         QVERIFY(output.data().isEmpty());
         QVERIFY(reply->bytesAvailable() <= 1024 * 1024);
-        QVERIFY(reply->errorString().contains(QStringLiteral("有界保留未完成")));
+        QVERIFY(reply->errorString().contains(QStringLiteral("bounded retention is incomplete")));
     }
 }
 

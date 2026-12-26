@@ -775,7 +775,7 @@ void tst_QCNetworkCompletionContract::rejectsPreparedPolicy()
     QSignalSpy failed(reply, &QCNetworkReply::errorOccurred);
     QVERIFY(done.wait());
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY(reply->errorString().contains(invalidProxy ? QStringLiteral("代理")
+    QVERIFY(reply->errorString().contains(invalidProxy ? QStringLiteral("explicit proxy")
                                                        : QStringLiteral("total timeout")));
     QCOMPARE(done.size(), 1);
     QCOMPARE(failed.size(), 1);

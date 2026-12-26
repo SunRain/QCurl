@@ -11,8 +11,8 @@ ShareCallResult QCCurlShareCookieStore::State::failOwnership(const char *operati
         m_ownershipFailure.operation = QString::fromLatin1(operation);
         m_ownershipFailure.curlCode  = curlCode;
         m_ownershipFailure.shareCode = shareCode;
-        m_ownershipFailure.message   = QStringLiteral("share/Cookie ownership 无法证明（%1）")
-                                           .arg(m_ownershipFailure.operation);
+        m_ownershipFailure.message = QStringLiteral("Share/Cookie ownership cannot be proven (%1)")
+                                         .arg(m_ownershipFailure.operation);
         m_phase                      = Phase::NonCallable;
     }
     return m_ownershipFailure;
@@ -109,7 +109,8 @@ ShareCallResult QCCurlShareCookieStore::State::bindHttp(const QCNetworkAccessMan
     const auto context = contextFor(manager);
     if (!context || !easy || context->m_retired || context->m_cookieStorePoisoned) {
         result.state   = ShareCallState::Rejected;
-        result.message = QStringLiteral("必要的 manager Cookie/TLS share context 不可用");
+        result.message = QStringLiteral(
+            "The required manager Cookie/TLS share context is unavailable");
         return result;
     }
     const bool busy = hasUsers(*context) && !sameConfig(config, context->m_applied);
@@ -118,16 +119,17 @@ ShareCallResult QCCurlShareCookieStore::State::bindHttp(const QCNetworkAccessMan
         return result;
     }
     if (busy) {
-        result.warnings.append(
-            QStringLiteral("share handle 配置变更延迟生效：期望 %1，实际 %2；仍有在途用户")
-                .arg(summary(config), summary(context->m_applied)));
+        result.warnings.append(QStringLiteral("Share handle configuration change is deferred: "
+                                              "requested %1, active %2; users are still in flight")
+                                   .arg(summary(config), summary(context->m_applied)));
     } else if (!result.message.isEmpty()) {
         result.warnings.append(result.message);
     }
     if (!context->m_share || !context->m_applied.enabled() || context->m_lastInitFailed) {
         result.state   = ShareCallState::Rejected;
         result.message = context->m_lastInitResult.message.isEmpty()
-                             ? QStringLiteral("必要的 manager Cookie/TLS share context 不可用")
+                             ? QStringLiteral(
+                                   "The required manager Cookie/TLS share context is unavailable")
                              : context->m_lastInitResult.message;
         return result;
     }
@@ -253,7 +255,7 @@ void QCCurlShareCookieStore::State::makeNonCallable() noexcept
         m_ownershipFailure.state     = ShareCallState::NonCallable;
         m_ownershipFailure.operation = QStringLiteral("multi-poisoned");
         m_ownershipFailure.message   = QStringLiteral(
-            "share/Cookie ownership 无法证明（multi-poisoned）");
+            "Share/Cookie ownership cannot be proven (multi-poisoned)");
         m_phase = Phase::NonCallable;
     }
 }

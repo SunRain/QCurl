@@ -104,19 +104,19 @@ QCWebSocketPoolPrivate::ValidationResult QCWebSocketPoolPrivate::validateConfig(
     const QCWebSocketPoolConfig &config)
 {
     if (config.maxPoolSize() <= 0 || config.maxPoolSize() > kMaxPoolSize) {
-        return {false, QStringLiteral("maxPoolSize 超出允许范围")};
+        return {false, QStringLiteral("maxPoolSize is outside the allowed range")};
     }
     if (config.maxTotalConnections() <= 0 || config.maxTotalConnections() > kMaxTotalConnections) {
-        return {false, QStringLiteral("maxTotalConnections 超出允许范围")};
+        return {false, QStringLiteral("maxTotalConnections is outside the allowed range")};
     }
     if (config.minIdleConnections() < 0 || config.minIdleConnections() > config.maxPoolSize()) {
-        return {false, QStringLiteral("minIdleConnections 超过每个 URL 的连接上限")};
+        return {false, QStringLiteral("minIdleConnections exceeds the connection limit per URL")};
     }
     if (config.maxIdleTime() < 0 || config.maxIdleTime() > kMaxIdleTimeSeconds) {
-        return {false, QStringLiteral("maxIdleTime 超出允许范围")};
+        return {false, QStringLiteral("maxIdleTime is outside the allowed range")};
     }
     if (!keepAliveIntervalMilliseconds(config.keepAliveInterval()).has_value()) {
-        return {false, QStringLiteral("keepAliveInterval 超出允许范围")};
+        return {false, QStringLiteral("keepAliveInterval is outside the allowed range")};
     }
     return {true, {}};
 }
@@ -124,7 +124,7 @@ QCWebSocketPoolPrivate::ValidationResult QCWebSocketPoolPrivate::validateConfig(
 QCWebSocketPoolPrivate::ValidationResult QCWebSocketPoolPrivate::validatePreWarmCount(const int count)
 {
     if (count < 0 || count > kMaxPreWarmCount) {
-        return {false, QStringLiteral("preWarm 数量超出允许范围")};
+        return {false, QStringLiteral("preWarm count is outside the allowed range")};
     }
     return {true, {}};
 }
@@ -226,11 +226,11 @@ bool QCWebSocketPool::clearPool()
 bool QCWebSocketPool::clearPool(const QUrl &url, QString *error)
 {
     if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
-        return failMutation(error, QStringLiteral("QCWebSocketPool 正在销毁"));
+        return failMutation(error, QStringLiteral("QCWebSocketPool is being destroyed"));
     }
     if (QThread::currentThread() != thread()) {
         return failMutation(error,
-                            QStringLiteral("QCWebSocketPool::clearPool 只能在 owner thread 调用"));
+                            QStringLiteral("QCWebSocketPool::clearPool requires the owner thread"));
     }
     d_ptr->clearConnections(this, url);
     return succeedMutation(error);
@@ -239,11 +239,11 @@ bool QCWebSocketPool::clearPool(const QUrl &url, QString *error)
 bool QCWebSocketPool::setConfig(const QCWebSocketPoolConfig &config, QString *error)
 {
     if (d_ptr->lifecycleState == QCWebSocketPoolPrivate::LifecycleState::Destroying) {
-        return failMutation(error, QStringLiteral("QCWebSocketPool 正在销毁"));
+        return failMutation(error, QStringLiteral("QCWebSocketPool is being destroyed"));
     }
     if (QThread::currentThread() != thread()) {
         return failMutation(error,
-                            QStringLiteral("QCWebSocketPool::setConfig 只能在 owner thread 调用"));
+                            QStringLiteral("QCWebSocketPool::setConfig requires the owner thread"));
     }
 
     const auto validation = QCWebSocketPoolPrivate::validateConfig(config);

@@ -103,7 +103,8 @@ QCCurlMultiManager::TransferCompletionHandler Internal::QCNetworkReplyExecution:
             },
             Qt::AutoConnection);
         if (!delivered) {
-            qCritical() << "QCNetworkReply: 完成事件投递失败，detached handle 已安全释放";
+            qCritical() << "QCNetworkReply: failed to post the completion event; the detached "
+                           "handle was safely released";
         }
     };
 }
@@ -132,8 +133,9 @@ void Internal::QCNetworkReplyExecution::consumeAdmission(
     }
 
     const QPointer<QCNetworkReply> observer(reply);
-    const QString message = result.errorMessage.isEmpty() ? QStringLiteral("curl multi 注册失败")
-                                                          : result.errorMessage;
+    const QString message = result.errorMessage.isEmpty()
+                                ? QStringLiteral("curl multi registration failed")
+                                : result.errorMessage;
     // 工厂与 admission 调用栈不发终态信号，调用方可在返回后建立信号连接。
     const bool delivered = QMetaObject::invokeMethod(
         reply,
@@ -144,7 +146,7 @@ void Internal::QCNetworkReplyExecution::consumeAdmission(
         },
         Qt::QueuedConnection);
     if (!delivered) {
-        qCritical() << "QCNetworkReply: admission 失败事件投递失败";
+        qCritical() << "QCNetworkReply: failed to post the admission failure event";
     }
 }
 

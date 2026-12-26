@@ -78,7 +78,7 @@ DiagResult sslHandshakeResult(QSslSocket *socket, const QString &host, int port)
     const QSslCertificate certificate = socket->peerCertificate();
     DiagResult result;
     result.setSuccess(true);
-    result.setSummary(QStringLiteral("SSL 证书有效: %1").arg(host));
+    result.setSummary(QStringLiteral("SSL certificate is valid: %1").arg(host));
     result.setDetail(QCurl::Internal::diagnostickeys::host(), host);
     result.setDetail(QStringLiteral("port"), port);
     result.setDetail(QStringLiteral("issuer"), certificate.issuerDisplayName());
@@ -106,8 +106,8 @@ DiagResult httpProbeResult(QCNetworkReply *reply, const QString &redactedUrl, qi
         result.setDetail(QStringLiteral("statusCode"), reply->httpStatusCode());
     }
     result.setSuccess(reply->error() == NetworkError::NoError);
-    result.setSummary(result.success() ? QStringLiteral("HTTP 探测成功: %1").arg(redactedUrl)
-                                       : QStringLiteral("HTTP 探测失败: %1").arg(redactedUrl));
+    result.setSummary(result.success() ? QStringLiteral("HTTP probe succeeded: %1").arg(redactedUrl)
+                                       : QStringLiteral("HTTP probe failed: %1").arg(redactedUrl));
     if (!result.success()) {
         result.setErrorString(reply->errorString());
         result.setDetail(QCurl::Internal::diagnostickeys::errorString(), result.errorString());
@@ -136,7 +136,9 @@ public:
               [this](const DiagResult &dns) {
                   m_result.setDetail(QStringLiteral("dns"), Internal::diagResultToVariantMap(dns));
                   if (!dns.success()) {
-                      fail(QStringLiteral("dns"), QStringLiteral("诊断失败: DNS 解析失败"), dns);
+                      fail(QStringLiteral("dns"),
+                           QStringLiteral("Diagnosis failed: DNS resolution failed"),
+                           dns);
                       return;
                   }
                   startConnection();
@@ -173,7 +175,7 @@ private:
                                      Internal::diagResultToVariantMap(connection));
                   if (!connection.success()) {
                       fail(QStringLiteral("connection"),
-                           QStringLiteral("诊断失败: 连接测试失败"),
+                           QStringLiteral("Diagnosis failed: connection test failed"),
                            connection);
                       return;
                   }
@@ -201,7 +203,9 @@ private:
               [this](const DiagResult &http) {
                   m_result.setDetail(QStringLiteral("http"), Internal::diagResultToVariantMap(http));
                   if (!http.success()) {
-                      fail(QStringLiteral("http"), QStringLiteral("诊断失败: HTTP 探测失败"), http);
+                      fail(QStringLiteral("http"),
+                           QStringLiteral("Diagnosis failed: HTTP probe failed"),
+                           http);
                       return;
                   }
 
@@ -209,8 +213,9 @@ private:
                   const QString displayUrl = redactDiagnosticUrl(m_url);
                   m_result.setSummary(
                       m_hasSslWarning
-                          ? QStringLiteral("综合诊断完成（SSL 警告）: %1").arg(displayUrl)
-                          : QStringLiteral("综合诊断完成: %1").arg(displayUrl));
+                          ? QStringLiteral("Network diagnosis completed (SSL warning): %1")
+                                .arg(displayUrl)
+                          : QStringLiteral("Network diagnosis completed: %1").arg(displayUrl));
                   m_result.setDetail(QStringLiteral("overallHealth"),
                                      m_hasSslWarning ? QStringLiteral("warning")
                                                      : QStringLiteral("excellent"));
@@ -244,10 +249,10 @@ QFuture<DiagResult> QCNetworkDiagnostics::testConnection(const QString &host,
 {
     const QString target = QStringLiteral("%1:%2").arg(host).arg(options.port());
     if (!canDispatch()) {
-        return Internal::dispatchFailure(QStringLiteral("连接测试"), target);
+        return Internal::dispatchFailure(QStringLiteral("Connection test"), target);
     }
 
-    auto *state = new DiagnosticsOperation(QStringLiteral("连接测试"),
+    auto *state = new DiagnosticsOperation(QStringLiteral("Connection test"),
                                            target,
                                            Internal::diagnosticsTimeoutMs(options),
                                            cancelToken);
@@ -261,7 +266,8 @@ QFuture<DiagResult> QCNetworkDiagnostics::testConnection(const QString &host,
         }
         DiagResult result;
         result.setSuccess(true);
-        result.setSummary(QStringLiteral("连接成功: %1:%2").arg(host).arg(options.port()));
+        result.setSummary(
+            QStringLiteral("Connection succeeded: %1:%2").arg(host).arg(options.port()));
         result.setDetail(QCurl::Internal::diagnostickeys::host(), host);
         result.setDetail(QStringLiteral("port"), options.port());
         result.setDetail(QStringLiteral("connected"), true);
@@ -280,8 +286,9 @@ QFuture<DiagResult> QCNetworkDiagnostics::testConnection(const QString &host,
                          }
                          DiagResult result;
                          result.setSuccess(false);
-                         result.setSummary(
-                             QStringLiteral("连接失败: %1:%2").arg(host).arg(options.port()));
+                         result.setSummary(QStringLiteral("Connection failed: %1:%2")
+                                               .arg(host)
+                                               .arg(options.port()));
                          result.setErrorString(socket->errorString());
                          result.setDetail(QCurl::Internal::diagnostickeys::host(), host);
                          result.setDetail(QStringLiteral("port"), options.port());
@@ -298,10 +305,10 @@ QFuture<DiagResult> QCNetworkDiagnostics::checkSSL(const QString &host,
 {
     const QString target = QStringLiteral("%1:%2").arg(host).arg(options.port());
     if (!canDispatch()) {
-        return Internal::dispatchFailure(QStringLiteral("SSL 握手"), target);
+        return Internal::dispatchFailure(QStringLiteral("SSL handshake"), target);
     }
 
-    auto *state = new DiagnosticsOperation(QStringLiteral("SSL 握手"),
+    auto *state = new DiagnosticsOperation(QStringLiteral("SSL handshake"),
                                            target,
                                            Internal::diagnosticsTimeoutMs(options),
                                            cancelToken);
@@ -319,28 +326,34 @@ QFuture<DiagResult> QCNetworkDiagnostics::checkSSL(const QString &host,
                              sslErrors->append(error.errorString());
                          }
                      });
-    QObject::connect(socket, &QSslSocket::encrypted, state, [state, socket, host, options]() {
+    const auto onSocketError = [state, socket, sslErrors, host](QAbstractSocket::SocketError) {
         if (state->isFinished()) {
             return;
         }
-        auto result = sslHandshakeResult(socket, host, options.port());
-        socket->disconnectFromHost();
+        DiagResult result;
+        result.setSuccess(false);
+        result.setSummary(QStringLiteral("SSL handshake failed: %1").arg(host));
+        result.setErrorString(socket->errorString());
+        if (!sslErrors->isEmpty()) {
+            result.setDetail(QStringLiteral("sslErrors"), *sslErrors);
+        }
         state->finish(std::move(result));
-    });
+    };
+    const auto errorConnection = QObject::connect(socket,
+                                                  &QSslSocket::errorOccurred,
+                                                  state,
+                                                  onSocketError);
     QObject::connect(socket,
-                     &QSslSocket::errorOccurred,
+                     &QSslSocket::encrypted,
                      state,
-                     [state, socket, sslErrors, host](QAbstractSocket::SocketError) {
+                     [state, socket, host, options, errorConnection]() {
                          if (state->isFinished()) {
                              return;
                          }
-                         DiagResult result;
-                         result.setSuccess(false);
-                         result.setSummary(QStringLiteral("SSL 握手失败: %1").arg(host));
-                         result.setErrorString(socket->errorString());
-                         if (!sslErrors->isEmpty()) {
-                             result.setDetail(QStringLiteral("sslErrors"), *sslErrors);
-                         }
+                         auto result = sslHandshakeResult(socket, host, options.port());
+                         // 关闭连接可能同步发出错误，但握手结果已经确定。
+                         QObject::disconnect(errorConnection);
+                         socket->disconnectFromHost();
                          state->finish(std::move(result));
                      });
     socket->connectToHostEncrypted(host, static_cast<quint16>(options.port()));
@@ -353,10 +366,10 @@ QFuture<DiagResult> QCNetworkDiagnostics::probeHTTP(const QUrl &url,
 {
     const QString redactedUrl = redactDiagnosticUrl(url);
     if (!canDispatch()) {
-        return Internal::dispatchFailure(QStringLiteral("HTTP 探测"), redactedUrl);
+        return Internal::dispatchFailure(QStringLiteral("HTTP probe"), redactedUrl);
     }
 
-    auto *state = new DiagnosticsOperation(QStringLiteral("HTTP 探测"),
+    auto *state = new DiagnosticsOperation(QStringLiteral("HTTP probe"),
                                            redactedUrl,
                                            Internal::diagnosticsTimeoutMs(options),
                                            cancelToken);
@@ -372,8 +385,8 @@ QFuture<DiagResult> QCNetworkDiagnostics::probeHTTP(const QUrl &url,
         reply->setProperty(Internal::kHttpProbeFinalUrl, QString{});
     }
     if (!reply) {
-        state->fail(QStringLiteral("HTTP 探测失败: %1").arg(redactedUrl),
-                    QStringLiteral("QCurl reply 创建失败"));
+        state->fail(QStringLiteral("HTTP probe failed: %1").arg(redactedUrl),
+                    QStringLiteral("Failed to create QCurl reply"));
         return future;
     }
 
@@ -402,7 +415,7 @@ QFuture<DiagResult> QCNetworkDiagnostics::diagnose(const QUrl &url,
 {
     const QString redactedUrl = redactDiagnosticUrl(url);
     if (!canDispatch()) {
-        return Internal::dispatchFailure(QStringLiteral("综合诊断"), redactedUrl);
+        return Internal::dispatchFailure(QStringLiteral("Network diagnosis"), redactedUrl);
     }
 
     QCNetworkDiagnosticsOptions stepOptions = options;
@@ -411,7 +424,7 @@ QFuture<DiagResult> QCNetworkDiagnostics::diagnose(const QUrl &url,
     if (!stepOptions.setPort(url.port(https ? kDefaultHttpsPort : kDefaultHttpPort), &optionError)) {
         DiagResult result;
         result.setSuccess(false);
-        result.setSummary(QStringLiteral("诊断失败: URL 端口无效"));
+        result.setSummary(QStringLiteral("Diagnosis failed: invalid URL port"));
         result.setErrorString(optionError);
         result.setDetail(QStringLiteral("overallHealth"), QStringLiteral("error"));
         return Internal::finishedDiagnosticsFuture(std::move(result));
@@ -421,7 +434,7 @@ QFuture<DiagResult> QCNetworkDiagnostics::diagnose(const QUrl &url,
                                 * (https ? 4 : 3);
     const int boundedTimeout  = static_cast<int>(
         std::min<qint64>(totalTimeout, std::numeric_limits<int>::max()));
-    auto *state                      = new DiagnosticsOperation(QStringLiteral("综合诊断"),
+    auto *state                      = new DiagnosticsOperation(QStringLiteral("Network diagnosis"),
                                                                 redactedUrl,
                                                                 boundedTimeout,
                                                                 cancelToken);

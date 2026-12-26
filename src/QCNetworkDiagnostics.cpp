@@ -25,8 +25,8 @@ QFuture<DiagResult> startHostLookup(const QString &target,
                                     QCNetworkCancelToken *cancelToken,
                                     bool reverse)
 {
-    const QString operation = reverse ? QStringLiteral("反向 DNS 解析")
-                                      : QStringLiteral("DNS 解析");
+    const QString operation = reverse ? QStringLiteral("Reverse DNS resolution")
+                                      : QStringLiteral("DNS resolution");
     if (!QAbstractEventDispatcher::instance(QThread::currentThread())) {
         return Internal::dispatchFailure(operation, target);
     }
@@ -63,9 +63,9 @@ DiagResult Internal::dnsLookupResult(const QString &target, const QHostInfo &inf
     const bool missingName = reverse && (name.isEmpty() || !QHostAddress(name).isNull());
     if (info.error() != QHostInfo::NoError || missingName) {
         result.setSuccess(false);
-        result.setSummary(
-            (reverse ? QStringLiteral("反向 DNS 解析失败: %1") : QStringLiteral("DNS 解析失败: %1"))
-                .arg(target));
+        result.setSummary((reverse ? QStringLiteral("Reverse DNS resolution failed: %1")
+                                   : QStringLiteral("DNS resolution failed: %1"))
+                              .arg(target));
         if (info.error() != QHostInfo::NoError && !info.errorString().isEmpty()) {
             result.setErrorString(info.errorString());
         } else {
@@ -77,7 +77,8 @@ DiagResult Internal::dnsLookupResult(const QString &target, const QHostInfo &inf
 
     result.setSuccess(true);
     if (reverse) {
-        result.setSummary(QStringLiteral("反向 DNS 解析成功: %1 -> %2").arg(target, name));
+        result.setSummary(
+            QStringLiteral("Reverse DNS resolution succeeded: %1 -> %2").arg(target, name));
         result.setDetail(QStringLiteral("hostname"), name);
     } else {
         QStringList ipv4;
@@ -89,7 +90,7 @@ DiagResult Internal::dnsLookupResult(const QString &target, const QHostInfo &inf
                 ipv6.append(address.toString());
             }
         }
-        result.setSummary(QStringLiteral("DNS 解析成功: %1").arg(target));
+        result.setSummary(QStringLiteral("DNS resolution succeeded: %1").arg(target));
         result.setDetail(QStringLiteral("ipv4"), ipv4);
         result.setDetail(QStringLiteral("ipv6"), ipv6);
     }
@@ -111,7 +112,7 @@ QFuture<DiagResult> QCNetworkDiagnostics::reverseDNS(const QString &ip,
     if (!address.setAddress(ip)) {
         DiagResult result;
         result.setSuccess(false);
-        result.setSummary(QStringLiteral("反向 DNS 解析失败: %1").arg(ip));
+        result.setSummary(QStringLiteral("Reverse DNS resolution failed: %1").arg(ip));
         result.setErrorString(QStringLiteral("Invalid IP address"));
         result.setDetail(QStringLiteral("ip"), ip);
         return Internal::finishedDiagnosticsFuture(std::move(result));

@@ -34,9 +34,9 @@ QCWebSocketCommandResult rejectWrongThread(const QCWebSocket *socket)
     if (QThread::currentThread() == socket->thread()) {
         return QCWebSocketCommandResult::accepted();
     }
-    return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::WrongThread,
-                                              QStringLiteral(
-                                                  "WebSocket 命令只能在 socket owner thread 调用"));
+    return QCWebSocketCommandResult::rejected(
+        QCWebSocketCommandResult::Status::WrongThread,
+        QStringLiteral("WebSocket commands require the socket's owner thread"));
 }
 
 } // namespace
@@ -71,9 +71,9 @@ QCWebSocketCommandResult QCWebSocket::open()
     }
     Q_D(QCWebSocket);
     if (isConfigurationLockedState(d->state)) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral(
-                                                      "当前 WebSocket 状态不接受 open 命令"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("The current WebSocket state does not accept the open command"));
     }
 
     d->cancelReconnect();
@@ -99,17 +99,16 @@ QCWebSocketCommandResult QCWebSocket::close(CloseCode closeCode, const QString &
     }
     Q_D(QCWebSocket);
     if (d->state != State::Connected) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral(
-                                                      "当前 WebSocket 状态不接受 close 命令"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("The current WebSocket state does not accept the close command"));
     }
 
     const int wireCode = WsClose::toWire(closeCode);
     if (!WsClose::isValidWire(wireCode)) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidArgument,
-                                                  QStringLiteral(
-                                                      "不能发送非法 WebSocket close code: %1")
-                                                      .arg(wireCode));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidArgument,
+            QStringLiteral("Cannot send an invalid WebSocket close code: %1").arg(wireCode));
     }
 
     return d->queueCloseFrame(closeCode, reason.toUtf8());
@@ -158,15 +157,15 @@ QCWebSocketCommandResult QCWebSocket::ping(const QByteArray &payload)
     }
     Q_D(QCWebSocket);
     if (d->state != State::Connected) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral(
-                                                      "当前 WebSocket 状态不接受 ping 命令"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("The current WebSocket state does not accept the ping command"));
     }
 
     if (payload.size() > WsClose::kControlFrameMaxPayloadBytes) {
         return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidArgument,
                                                   QStringLiteral(
-                                                      "WebSocket ping payload 超过 125 字节"));
+                                                      "WebSocket ping payload exceeds 125 bytes"));
     }
     return d->sendFrame(payload, CURLWS_PING);
 }
@@ -184,15 +183,15 @@ QCWebSocketCommandResult QCWebSocket::pong(const QByteArray &payload)
     }
     Q_D(QCWebSocket);
     if (d->state != State::Connected) {
-        return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidState,
-                                                  QStringLiteral(
-                                                      "当前 WebSocket 状态不接受 pong 命令"));
+        return QCWebSocketCommandResult::rejected(
+            QCWebSocketCommandResult::Status::InvalidState,
+            QStringLiteral("The current WebSocket state does not accept the pong command"));
     }
 
     if (payload.size() > WsClose::kControlFrameMaxPayloadBytes) {
         return QCWebSocketCommandResult::rejected(QCWebSocketCommandResult::Status::InvalidArgument,
                                                   QStringLiteral(
-                                                      "WebSocket pong payload 超过 125 字节"));
+                                                      "WebSocket pong payload exceeds 125 bytes"));
     }
     return d->sendFrame(payload, CURLWS_PONG);
 }
@@ -211,7 +210,9 @@ bool QCWebSocket::setOptions(const QCWebSocketOptions &options, QString *error)
     }
     Q_D(QCWebSocket);
     if (isConfigurationLockedState(d->state)) {
-        return failOption(error, QStringLiteral("活动连接状态不允许修改 WebSocket 配置"));
+        return failOption(error,
+                          QStringLiteral(
+                              "Cannot change WebSocket options while a connection is active"));
     }
 
     d->options = options;

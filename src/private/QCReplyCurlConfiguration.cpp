@@ -30,7 +30,7 @@ bool QCReplyCurlConfiguration::required(CURLcode code,
     if (code == CURLE_OK) {
         return true;
     }
-    result.failure = QStringLiteral("设置 %1 失败（%2）")
+    result.failure = QStringLiteral("Failed to set %1 (%2)")
                          .arg(QString::fromUtf8(optionName))
                          .arg(QString::fromUtf8(curl_easy_strerror(code)));
     return false;
@@ -44,8 +44,8 @@ bool QCReplyCurlConfiguration::optional(CURLcode code,
         return true;
     }
     const QString message = CurlOptions::isCapabilityRelatedError(code)
-                                ? QStringLiteral("libcurl 不支持 %1（%2）")
-                                : QStringLiteral("设置 %1 失败（%2）");
+                                ? QStringLiteral("libcurl does not support %1 (%2)")
+                                : QStringLiteral("Failed to set %1 (%2)");
     warn(result,
          message.arg(QString::fromUtf8(optionName), QString::fromUtf8(curl_easy_strerror(code))));
     return false;

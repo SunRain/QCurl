@@ -52,7 +52,7 @@ public:
     /// 返回终态错误码；成功时返回 NetworkError::NoError。
     [[nodiscard]] NetworkError error() const noexcept;
 
-    /// 返回终态错误文本；成功时返回空字符串。
+    /// 返回终态错误文本；成功时为空，库自产说明为固定英文，底层原始错误保留来源。
     [[nodiscard]] QString errorString() const;
 
 Q_SIGNALS:

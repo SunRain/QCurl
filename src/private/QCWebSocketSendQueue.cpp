@@ -32,11 +32,15 @@ bool QCWebSocketSendQueue::enqueue(const QByteArray &payload,
     if (!closeFrame) {
         const qint64 payloadBytes = static_cast<qint64>(payload.size());
         if (payloadBytes > maxPendingBytes || m_pendingBytes > maxPendingBytes - payloadBytes) {
-            return failQueue(error, QStringLiteral("WebSocket pending send queue 超过配置上限"));
+            return failQueue(error,
+                             QStringLiteral(
+                                 "WebSocket pending send queue exceeds the configured limit"));
         }
         if (m_frames.size() >= kMaxQueuedFrames) {
-            return failQueue(error,
-                             QStringLiteral("WebSocket pending send queue frame 数超过内部上限"));
+            return failQueue(
+                error,
+                QStringLiteral(
+                    "WebSocket pending send queue frame count exceeds the internal limit"));
         }
     }
 
@@ -62,7 +66,7 @@ QCWebSocketSendQueue::FlushResult QCWebSocketSendQueue::flushOne(const Sender &s
     if (!sender) {
         return {FlushStatus::Error,
                 CURLE_FAILED_INIT,
-                QStringLiteral("WebSocket send queue 缺少发送函数")};
+                QStringLiteral("WebSocket send queue has no sender function")};
     }
 
     PendingFrame &frame    = m_frames.head();

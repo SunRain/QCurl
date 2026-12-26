@@ -60,7 +60,7 @@ QCCurlMultiManager::QCCurlMultiManager(QObject *parent)
         shutdown(false);
     });
     if (m_runtimeParticipant == 0) {
-        m_initializationError = QStringLiteral("QCurlRuntime 已停止 admission");
+        m_initializationError = QStringLiteral("QCurlRuntime no longer accepts new work");
         retireDomain(m_baseDomain.get());
         if (!m_isPoisoned.load(std::memory_order_relaxed)) {
             m_baseDomain.reset();
@@ -189,10 +189,10 @@ void QCCurlMultiManager::poisonLocked(const char *context, CURLMcode code)
 
     m_shareCookieStore->makeNonCallable();
     m_isReady = false;
-    m_initializationError
-        = QStringLiteral("curl multi manager 已永久 poisoned：ownership 无法证明（%1, code=%2）")
-              .arg(QString::fromUtf8(context ? context : "unknown"))
-              .arg(static_cast<int>(code));
+    m_initializationError = QStringLiteral("curl multi manager is permanently poisoned: ownership "
+                                           "cannot be proven (%1, code=%2)")
+                                .arg(QString::fromUtf8(context ? context : "unknown"))
+                                .arg(static_cast<int>(code));
     Internal::markRuntimePoisoned(m_initializationError);
 
     if (m_domainReaper) {

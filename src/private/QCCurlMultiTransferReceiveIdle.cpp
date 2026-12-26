@@ -27,7 +27,7 @@ bool QCCurlMultiTransferRecord::bindPrerequisiteCallback(QString *errorMessage)
                                                       static_cast<void *>(this));
     }
     if (code != CURLE_OK && errorMessage) {
-        *errorMessage = QStringLiteral("设置请求前置 PREREQ 回调失败（%1）")
+        *errorMessage = QStringLiteral("Failed to set the request PREREQ callback (%1)")
                             .arg(QString::fromUtf8(curl_easy_strerror(code)));
     }
     return code == CURLE_OK;

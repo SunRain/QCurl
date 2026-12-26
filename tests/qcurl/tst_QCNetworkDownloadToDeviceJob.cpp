@@ -473,8 +473,8 @@ void tst_QCNetworkDownloadToDeviceJob::
     QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 1000);
     QCOMPARE(failedSpy.count(), 1);
     QCOMPARE(job.error(), NetworkError::InvalidRequest);
-    QVERIFY(job.errorString().contains(QStringLiteral("同一线程")));
-    QVERIFY(!job.errorString().contains(QStringLiteral("不可写")));
+    QVERIFY(job.errorString().contains(QStringLiteral("different threads")));
+    QVERIFY(!job.errorString().contains(QStringLiteral("not writable")));
     QCOMPARE(job.reply(), nullptr);
     harness.verifyNoSideEffectsSeen();
 
@@ -550,7 +550,7 @@ void tst_QCNetworkDownloadToDeviceJob::noEventDispatcherFailsSynchronously()
     QCOMPARE(failedSpy.count(), 1);
     QCOMPARE(finishedSpy.count(), 1);
     QCOMPARE(job.error(), NetworkError::InvalidRequest);
-    QVERIFY(job.errorString().contains(QStringLiteral("事件循环")));
+    QVERIFY(job.errorString().contains(QStringLiteral("event loop")));
     QCOMPARE(job.reply(), nullptr);
     harness.verifyNoSideEffectsSeen();
 }
@@ -799,7 +799,8 @@ void tst_QCNetworkDownloadToDeviceJob::redirectResponseRejected()
     QCOMPARE(job.reply()->readAll().value_or(QByteArray()), body);
     QCOMPARE(job.error(), NetworkError::RedirectNotFollowed);
     QCOMPARE(job.errorString(),
-             QStringLiteral("QCNetworkDownloadToDeviceJob: HTTP %1 重定向未跟随，拒绝交付响应")
+             QStringLiteral("QCNetworkDownloadToDeviceJob: HTTP %1 redirect was not followed; "
+                            "refusing to deliver the response")
                  .arg(status));
     QCOMPARE(failedSpy.size(), 1);
     QCOMPARE(device.writes, 0);

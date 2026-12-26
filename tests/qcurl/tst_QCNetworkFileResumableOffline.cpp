@@ -791,7 +791,8 @@ void TestQCNetworkFileResumableOffline::testRedirectResponseRejected()
     QCOMPARE(job.reply()->rawHeader(QByteArrayLiteral("Location")), QByteArrayLiteral("/target"));
     QCOMPARE(job.error(), NetworkError::RedirectNotFollowed);
     QCOMPARE(job.errorString(),
-             QStringLiteral("QCNetworkResumableDownloadJob: HTTP %1 重定向未跟随，拒绝交付响应")
+             QStringLiteral("QCNetworkResumableDownloadJob: HTTP %1 redirect was not followed; "
+                            "refusing to deliver the response")
                  .arg(status));
     QCOMPARE(job.reply()->bytesAvailable(), body.size());
     QCOMPARE(job.reply()->readAll().value_or(QByteArray()), body);
@@ -993,9 +994,9 @@ void TestQCNetworkFileResumableOffline::testEarlyFinishedRangeReply()
     QCOMPARE(failed.size(), shortWrite ? 1 : 0);
     QCOMPARE(finished.size(), 1);
     if (shortWrite) {
-        QVERIFY(job.errorString().contains(restoreFailure
-                                               ? QStringLiteral("forced output restore failure")
-                                               : QStringLiteral("写入目标文件失败")));
+        QVERIFY(job.errorString().contains(
+            restoreFailure ? QStringLiteral("forced output restore failure")
+                           : QStringLiteral("failed to write to the target file")));
     }
     QFile result(path);
     QVERIFY(result.open(QIODevice::ReadOnly));
@@ -1140,7 +1141,7 @@ void TestQCNetworkFileResumableOffline::testNoEventDispatcherFailsSynchronously(
     QCOMPARE(outcome.failedCount, 1);
     QCOMPARE(outcome.finishedCount, 1);
     QCOMPARE(outcome.error, NetworkError::InvalidRequest);
-    QVERIFY(outcome.errorString.contains(QStringLiteral("事件循环")));
+    QVERIFY(outcome.errorString.contains(QStringLiteral("event loop")));
     QVERIFY(outcome.replyIsNull);
     QCOMPARE(outcome.existingSize, qint64(0));
     QVERIFY(outcome.noSideEffects);

@@ -28,6 +28,7 @@ class QCWebSocketPreWarmResultData;
  *
  * @note 错误生命周期：结果构造后不再变化。成功时 `error()` 为空；失败时 `status()`
  * 是权威分类，错误文本只用于诊断。preWarm 结果遵循相同合同。
+ * 库自产诊断使用固定英文；failure() 显式传入的文本和底层连接错误不做语言改写。
  */
 class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketAcquireResult
 {

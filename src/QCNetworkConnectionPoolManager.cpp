@@ -74,7 +74,7 @@ bool Internal::QCNetworkConnectionPoolManagerInternal::configureCurlHandle(
 {
     if (!handle) {
         if (error) {
-            *error = QStringLiteral("连接池配置缺少 easy handle");
+            *error = QStringLiteral("Connection pool configuration requires an easy handle");
         }
         return false;
     }
@@ -84,7 +84,7 @@ bool Internal::QCNetworkConnectionPoolManagerInternal::configureCurlHandle(
             return true;
         }
         if (error) {
-            *error = QStringLiteral("连接池设置 %1 失败：%2")
+            *error = QStringLiteral("Failed to set connection pool option %1: %2")
                          .arg(QString::fromLatin1(option.name),
                               QString::fromLatin1(curl_easy_strerror(code)));
         }

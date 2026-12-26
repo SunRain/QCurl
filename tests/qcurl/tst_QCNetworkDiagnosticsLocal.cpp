@@ -273,6 +273,7 @@ public:
 private Q_SLOTS:
     void initTestCase();
 
+    void resultFormattingPreservesCallerText();
     void resultSnapshotsSurviveMovesAndDetach();
     void movedOptionsKeepIndependentConnectionTargets();
     void testResolveDNSLocalhost();
@@ -332,6 +333,23 @@ void tst_QCNetworkDiagnosticsLocal::initTestCase()
              qPrintable(QStringLiteral("缺少 TLS 证书: %1").arg(m_certPath)));
     QVERIFY2(QFile::exists(m_keyPath),
              qPrintable(QStringLiteral("缺少 TLS 私钥: %1").arg(m_keyPath)));
+}
+
+void tst_QCNetworkDiagnosticsLocal::resultFormattingPreservesCallerText()
+{
+    DiagResult result;
+    result.setSuccess(false);
+    result.setSummary(QStringLiteral("调用方摘要"));
+    result.setErrorString(QStringLiteral("调用方错误"));
+    result.setDetail(QStringLiteral("业务备注"), QStringLiteral("保留中文值"));
+    result.setDurationMs(12);
+
+    QCOMPARE(result.toString(),
+             QStringLiteral("❌ 调用方摘要\n"
+                            "Details:\n"
+                            "  业务备注: 保留中文值\n"
+                            "Duration: 12ms\n"
+                            "Error: 调用方错误\n"));
 }
 
 void tst_QCNetworkDiagnosticsLocal::resultSnapshotsSurviveMovesAndDetach()
@@ -509,7 +527,7 @@ void tst_QCNetworkDiagnosticsLocal::pingOutputClassification()
         QVERIFY(!result.details().contains("rttList"));
         QVERIFY(!result.details().contains("avgRTT"));
         if (received > 0) {
-            QCOMPARE(result.errorString(), QStringLiteral("无法解析 Ping RTT"));
+            QCOMPARE(result.errorString(), QStringLiteral("Failed to parse Ping RTT"));
         }
     }
     if (received < 0) {
@@ -710,10 +728,10 @@ void tst_QCNetworkDiagnosticsLocal::tracerouteOutputFixture()
         QVERIFY(result.errorString().isEmpty());
     } else if (exitCode == 0) {
         QCOMPARE(result.details().value(QStringLiteral("totalHops")).toInt(), 0);
-        QCOMPARE(result.errorString(), QStringLiteral("无法解析路由信息"));
+        QCOMPARE(result.errorString(), QStringLiteral("Unable to parse traceroute output"));
     } else {
         QVERIFY(!result.details().contains(QStringLiteral("hops")));
-        QVERIFY(result.errorString().contains(QStringLiteral("命令执行失败")));
+        QVERIFY(result.errorString().contains(QStringLiteral("command failed")));
     }
 }
 #endif
@@ -773,7 +791,7 @@ void tst_QCNetworkDiagnosticsLocal::testProbeHTTPLocalNotFound()
                                         diagnosticsOptions(3000)));
 
     QVERIFY2(!result.success(), qPrintable(diagMessage(result)));
-    QVERIFY2(result.summary().contains(QStringLiteral("HTTP 探测失败")),
+    QVERIFY2(result.summary().contains(QStringLiteral("HTTP probe failed")),
              qPrintable(diagMessage(result)));
     QCOMPARE(result.details().value(QStringLiteral("statusCode")).toInt(), 404);
     QCOMPARE(result.details().value(QStringLiteral("finalURL")).toString(),
@@ -970,14 +988,16 @@ void tst_QCNetworkDiagnosticsLocal::negotiatedTlsVersionIsReported()
     configuration.setPeerVerifyMode(QSslSocket::VerifyNone);
     LocalTlsServer server(m_certPath, m_keyPath);
     server.setTlsConfiguration(configuration);
-    // TLS 1.0–1.2 的服务端先完成握手；保持连接，避免客户端处理最后一轮握手前被关闭。
-    server.setHttpResponseEnabled(true);
+    // 保留服务端握手后立即关闭的行为，断连不应被报告为握手失败。
     QVERIFY2(server.start(), qPrintable(server.errorString()));
 
-    const auto result = awaitDiagnostics(
-        QCNetworkDiagnostics::checkSSL(QStringLiteral("localhost"),
-                                       diagnosticsOptions(2000, server.port())));
+    const auto future = QCNetworkDiagnostics::checkSSL(QStringLiteral("localhost"),
+                                                       diagnosticsOptions(2000, server.port()));
+    const auto result = awaitDiagnostics(future);
     QVERIFY2(result.success(), qPrintable(diagMessage(result)));
+    QVERIFY(future.isFinished());
+    QCOMPARE(future.resultCount(), 1);
+    QVERIFY2(result.errorString().isEmpty(), qPrintable(diagMessage(result)));
     QVERIFY(result.details().value(QStringLiteral("verified")).toBool());
     QCOMPARE(result.details().value(QStringLiteral("tlsVersion")).toString(), version);
     QCOMPARE(server.connectionCount(), 1);

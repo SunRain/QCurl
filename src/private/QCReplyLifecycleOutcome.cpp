@@ -36,13 +36,16 @@ ReplyAttemptErrorInfo QCReplyLifecycle::classifyNetworkResult(
     } else if (m_error != NetworkError::NoError) {
         result = {m_error, m_errorMessage, m_receiveIdleTimeout};
     } else if (receiveIdleExpired && (code == CURLE_ABORTED_BY_CALLBACK || code == CURLE_OK)) {
-        result = {NetworkError::ConnectionTimeout, QStringLiteral("接收空闲时限已到期"), true};
+        result = {NetworkError::ConnectionTimeout,
+                  QStringLiteral("Receive idle timeout expired"),
+                  true};
     } else if (code != CURLE_OK) {
         result = {fromCurlCode(static_cast<int>(code)), QString::fromUtf8(curl_easy_strerror(code))};
 #if defined(CURLE_SEND_FAIL_REWIND)
         if (code == CURLE_SEND_FAIL_REWIND && sourcePresent && !sourceFailure) {
             result = {NetworkError::InvalidRequest,
-                      QStringLiteral("request body source: 无法重发 body（seek/rewind 失败：%1）")
+                      QStringLiteral(
+                          "Request body source: cannot replay the body (seek/rewind failed: %1)")
                           .arg(QString::fromUtf8(curl_easy_strerror(code)))};
         }
 #else
@@ -66,7 +69,9 @@ ReplyAttemptErrorInfo QCReplyLifecycle::classifyMockResult(
     }
     ReplyAttemptErrorInfo result;
     if (receiveIdleExpired) {
-        result = {NetworkError::ConnectionTimeout, QStringLiteral("接收空闲时限已到期"), true};
+        result = {NetworkError::ConnectionTimeout,
+                  QStringLiteral("Receive idle timeout expired"),
+                  true};
     } else if (explicitError && error != NetworkError::NoError) {
         result = {error, QCurl::errorString(error)};
     } else if (m_error != NetworkError::NoError) {

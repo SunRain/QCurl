@@ -63,7 +63,8 @@ DiagnosticsOperation::~DiagnosticsOperation()
         }
         DiagResult result;
         result.setSuccess(false);
-        result.setSummary(QStringLiteral("%1 owner 已销毁: %2").arg(m_operationName, m_target));
+        result.setSummary(
+            QStringLiteral("%1 owner was destroyed: %2").arg(m_operationName, m_target));
         result.setErrorString(QStringLiteral("OwnerDestroyed"));
         result.setDetail(QCurl::Internal::diagnostickeys::target(), m_target);
         result.setDetail(QStringLiteral("ownerDestroyed"), true);
@@ -145,7 +146,7 @@ void DiagnosticsOperation::cancel()
 
     DiagResult result;
     result.setSuccess(false);
-    result.setSummary(QStringLiteral("%1 已取消: %2").arg(m_operationName, m_target));
+    result.setSummary(QStringLiteral("%1 cancelled: %2").arg(m_operationName, m_target));
     result.setErrorString(QStringLiteral("Cancelled"));
     result.setDetail(QCurl::Internal::diagnostickeys::target(), m_target);
     result.setDetail(QStringLiteral("cancelled"), true);
@@ -170,7 +171,7 @@ void DiagnosticsOperation::timeout()
 
     DiagResult result;
     result.setSuccess(false);
-    result.setSummary(QStringLiteral("%1 超时: %2").arg(m_operationName, m_target));
+    result.setSummary(QStringLiteral("%1 timed out: %2").arg(m_operationName, m_target));
     result.setErrorString(QStringLiteral("Timeout"));
     result.setDetail(QCurl::Internal::diagnostickeys::target(), m_target);
     result.setDetail(QStringLiteral("timedOut"), true);
@@ -190,7 +191,7 @@ QFuture<DiagResult> dispatchFailure(const QString &operation, const QString &tar
 {
     DiagResult result;
     result.setSuccess(false);
-    result.setSummary(QStringLiteral("%1 无法调度: %2").arg(operation, target));
+    result.setSummary(QStringLiteral("Cannot dispatch %1: %2").arg(operation, target));
     result.setErrorString(QStringLiteral("DispatchFailed"));
     result.setDetail(diagnostickeys::target(), target);
     return finishedDiagnosticsFuture(std::move(result));

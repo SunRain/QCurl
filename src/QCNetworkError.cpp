@@ -13,68 +13,68 @@ QString errorString(NetworkError error)
     if (errorCode >= 400 && errorCode < 600) {
         switch (error) {
             case NetworkError::HttpBadRequest:
-                return QStringLiteral("HTTP 400: 请求错误");
+                return QStringLiteral("HTTP 400: Bad Request");
             case NetworkError::HttpUnauthorized:
-                return QStringLiteral("HTTP 401: 未授权");
+                return QStringLiteral("HTTP 401: Unauthorized");
             case NetworkError::HttpForbidden:
-                return QStringLiteral("HTTP 403: 禁止访问");
+                return QStringLiteral("HTTP 403: Forbidden");
             case NetworkError::HttpNotFound:
-                return QStringLiteral("HTTP 404: 资源未找到");
+                return QStringLiteral("HTTP 404: Not Found");
             case NetworkError::HttpMethodNotAllowed:
-                return QStringLiteral("HTTP 405: 方法不允许");
+                return QStringLiteral("HTTP 405: Method Not Allowed");
             case NetworkError::HttpTimeout:
-                return QStringLiteral("HTTP 408: 请求超时");
+                return QStringLiteral("HTTP 408: Request Timeout");
             case NetworkError::HttpTooManyRequests:
-                return QStringLiteral("HTTP 429: 请求过多（限流）");
+                return QStringLiteral("HTTP 429: Too Many Requests (rate limited)");
             case NetworkError::HttpInternalServerError:
-                return QStringLiteral("HTTP 500: 服务器内部错误");
+                return QStringLiteral("HTTP 500: Internal Server Error");
             case NetworkError::HttpNotImplemented:
-                return QStringLiteral("HTTP 501: 未实现");
+                return QStringLiteral("HTTP 501: Not Implemented");
             case NetworkError::HttpBadGateway:
-                return QStringLiteral("HTTP 502: 网关错误");
+                return QStringLiteral("HTTP 502: Bad Gateway");
             case NetworkError::HttpServiceUnavailable:
-                return QStringLiteral("HTTP 503: 服务不可用");
+                return QStringLiteral("HTTP 503: Service Unavailable");
             case NetworkError::HttpGatewayTimeout:
-                return QStringLiteral("HTTP 504: 网关超时");
+                return QStringLiteral("HTTP 504: Gateway Timeout");
             default:
-                return QStringLiteral("HTTP %1 错误").arg(errorCode);
+                return QStringLiteral("HTTP %1 error").arg(errorCode);
         }
     }
 
     // 其他错误
     switch (error) {
         case NetworkError::NoError:
-            return QStringLiteral("无错误");
+            return QStringLiteral("No error");
         case NetworkError::ConnectionRefused:
-            return QStringLiteral("连接被拒绝");
+            return QStringLiteral("Connection refused");
         case NetworkError::ConnectionTimeout:
-            return QStringLiteral("连接超时");
+            return QStringLiteral("Connection timed out");
         case NetworkError::HostNotFound:
-            return QStringLiteral("主机名解析失败");
+            return QStringLiteral("Host name resolution failed");
         case NetworkError::SslHandshakeFailed:
-            return QStringLiteral("SSL 握手失败");
+            return QStringLiteral("SSL handshake failed");
         case NetworkError::TooManyRedirects:
-            return QStringLiteral("重定向次数过多");
+            return QStringLiteral("Too many redirects");
         case NetworkError::OperationCancelled:
-            return QStringLiteral("操作已取消");
+            return QStringLiteral("Operation cancelled");
         case NetworkError::InvalidRequest:
-            return QStringLiteral("无效的请求");
+            return QStringLiteral("Invalid request");
         case NetworkError::BodyTooLarge:
-            return QStringLiteral("响应体超过内存上限");
+            return QStringLiteral("Response body exceeds the memory limit");
         case NetworkError::OutputDeviceError:
-            return QStringLiteral("输出设备错误");
+            return QStringLiteral("Output device error");
         case NetworkError::InputDeviceError:
-            return QStringLiteral("输入设备错误");
+            return QStringLiteral("Input device error");
         case NetworkError::ReplayNotSupported:
-            return QStringLiteral("请求体重放不受支持");
+            return QStringLiteral("Request body replay is not supported");
         case NetworkError::CallbackError:
-            return QStringLiteral("回调执行失败");
+            return QStringLiteral("Callback execution failed");
         case NetworkError::UnsupportedCapability:
-            return QStringLiteral("运行时不支持该能力");
+            return QStringLiteral("The runtime does not support this capability");
         case NetworkError::RedirectNotFollowed:
-            return QStringLiteral("下载任务未跟随 HTTP 重定向");
+            return QStringLiteral("Download job did not follow the HTTP redirect");
         case NetworkError::Unknown:
-            return QStringLiteral("未知错误");
+            return QStringLiteral("Unknown error");
         default:
             // libcurl 错误
             if (errorCode >= static_cast<int>(NetworkError::CurlErrorBase)) {
@@ -82,7 +82,7 @@ QString errorString(NetworkError error)
                     errorCode - static_cast<int>(NetworkError::CurlErrorBase));
                 return QString::fromUtf8(curl_easy_strerror(curlCode));
             }
-            return QStringLiteral("未知错误 (%1)").arg(errorCode);
+            return QStringLiteral("Unknown error (%1)").arg(errorCode);
     }
 }
 

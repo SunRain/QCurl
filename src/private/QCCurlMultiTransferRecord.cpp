@@ -26,7 +26,7 @@ template<typename T>
         return true;
     }
     if (errorMessage) {
-        *errorMessage = QStringLiteral("设置 %1 失败（%2）")
+        *errorMessage = QStringLiteral("Failed to set %1 (%2)")
                             .arg(QString::fromUtf8(option.name))
                             .arg(QString::fromUtf8(curl_easy_strerror(code)));
     }
@@ -173,7 +173,7 @@ bool QCCurlMultiTransferRecord::bindPrivate(QString *errorMessage)
     CURL *easy = handle();
     if (!easy) {
         if (errorMessage) {
-            *errorMessage = QStringLiteral("multi transfer record 的 easy handle 无效");
+            *errorMessage = QStringLiteral("Multi transfer record has an invalid easy handle");
         }
         return false;
     }
@@ -186,7 +186,7 @@ bool QCCurlMultiTransferRecord::bindPrivate(QString *errorMessage)
     }
 
     if (errorMessage) {
-        *errorMessage = QStringLiteral("设置 CURLOPT_PRIVATE 失败（%1）")
+        *errorMessage = QStringLiteral("Failed to set CURLOPT_PRIVATE (%1)")
                             .arg(QString::fromUtf8(curl_easy_strerror(code)));
     }
     return false;
@@ -198,7 +198,7 @@ bool QCCurlMultiTransferRecord::bindCallbacks(QString *errorMessage)
     if (!easy || !m_transferState) {
         if (errorMessage) {
             *errorMessage = QStringLiteral(
-                "multi transfer record 缺少 easy handle 或 transfer state");
+                "Multi transfer record has no easy handle or transfer state");
         }
         return false;
     }
@@ -252,7 +252,7 @@ bool QCCurlMultiTransferRecord::unbindCallbacks(QString *errorMessage)
         // setup 的故障注入不代表 rollback 也失败；回滚以原生返回码裁决。
         const CURLcode code = curl_easy_setopt(handle(), option.id, value);
         if (code != CURLE_OK && errorMessage) {
-            *errorMessage = QStringLiteral("解除 %1 失败（%2）")
+            *errorMessage = QStringLiteral("Failed to clear %1 (%2)")
                                 .arg(QString::fromUtf8(option.name),
                                      QString::fromUtf8(curl_easy_strerror(code)));
         }

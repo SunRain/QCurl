@@ -93,7 +93,7 @@ std::chrono::milliseconds QCNetworkDiagnosticsOptions::timeout() const noexcept
 bool QCNetworkDiagnosticsOptions::setTimeout(std::chrono::milliseconds timeout, QString *error)
 {
     if (timeout < kMinTimeout || timeout > kMaxTimeout) {
-        return failOption(error, QStringLiteral("timeout 必须在 1ms..60s 范围内"));
+        return failOption(error, QStringLiteral("timeout must be in the range 1ms..60s"));
     }
 
     d->timeout = timeout;
@@ -108,7 +108,7 @@ int QCNetworkDiagnosticsOptions::port() const noexcept
 bool QCNetworkDiagnosticsOptions::setPort(int port, QString *error)
 {
     if (port < kMinTcpPort || port > kMaxTcpPort) {
-        return failOption(error, QStringLiteral("port 必须在 1..65535 范围内"));
+        return failOption(error, QStringLiteral("port must be in the range 1..65535"));
     }
 
     d->port = port;
@@ -123,7 +123,7 @@ int QCNetworkDiagnosticsOptions::pingCount() const noexcept
 bool QCNetworkDiagnosticsOptions::setPingCount(int count, QString *error)
 {
     if (count < kMinCount || count > kMaxPingCount) {
-        return failOption(error, QStringLiteral("pingCount 必须在 1..100 范围内"));
+        return failOption(error, QStringLiteral("pingCount must be in the range 1..100"));
     }
 
     d->pingCount = count;
@@ -138,7 +138,7 @@ int QCNetworkDiagnosticsOptions::tracerouteMaxHops() const noexcept
 bool QCNetworkDiagnosticsOptions::setTracerouteMaxHops(int hops, QString *error)
 {
     if (hops < kMinCount || hops > kMaxTracerouteMaxHops) {
-        return failOption(error, QStringLiteral("tracerouteMaxHops 必须在 1..255 范围内"));
+        return failOption(error, QStringLiteral("tracerouteMaxHops must be in the range 1..255"));
     }
 
     d->tracerouteMaxHops = hops;
@@ -242,16 +242,16 @@ QString DiagResult::toString() const
 
     const QVariantMap detailMap = details();
     if (!detailMap.isEmpty()) {
-        result += QStringLiteral("详细信息:\n");
+        result += QStringLiteral("Details:\n");
         for (auto it = detailMap.constBegin(); it != detailMap.constEnd(); ++it) {
             result += QStringLiteral("  %1: %2\n").arg(it.key(), it.value().toString());
         }
     }
 
-    result += QStringLiteral("耗时: %1ms\n").arg(durationMs());
+    result += QStringLiteral("Duration: %1ms\n").arg(durationMs());
 
     if (!success() && !errorString().isEmpty()) {
-        result += QStringLiteral("错误: %1\n").arg(errorString());
+        result += QStringLiteral("Error: %1\n").arg(errorString());
     }
 
     return result;

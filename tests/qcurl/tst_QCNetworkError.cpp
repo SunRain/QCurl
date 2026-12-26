@@ -5,12 +5,31 @@
 
 #include "QCNetworkError.h"
 
+#include <QCoreApplication>
+#include <QLocale>
+#include <QScopeGuard>
+#include <QTranslator>
 #include <QtTest/QtTest>
 
 #include <curl/curl.h>
 #include <limits>
 
 using namespace QCurl;
+
+namespace {
+
+class ChineseDiagnosticsTranslator : public QTranslator
+{
+public:
+    bool isEmpty() const override { return false; }
+
+    QString translate(const char *, const char *, const char *, int) const override
+    {
+        return QStringLiteral("调用方中文翻译");
+    }
+};
+
+} // namespace
 
 class TestQCNetworkError : public QObject
 {
@@ -38,6 +57,8 @@ private Q_SLOTS:
     void testIsHttpError();
     void testIsCurlError();
     void testErrorString();
+    void testFixedEnglishDiagnostics_data();
+    void testFixedEnglishDiagnostics();
 
 private:
     Q_DISABLE_COPY_MOVE(TestQCNetworkError)
@@ -62,7 +83,7 @@ void TestQCNetworkError::testNoError()
 
     QCOMPARE(static_cast<int>(NetworkError::RedirectNotFollowed), 206);
     QCOMPARE(errorString(NetworkError::RedirectNotFollowed),
-             QStringLiteral("下载任务未跟随 HTTP 重定向"));
+             QStringLiteral("Download job did not follow the HTTP redirect"));
     QVERIFY(!isHttpError(NetworkError::RedirectNotFollowed));
     QVERIFY(!isCurlError(NetworkError::RedirectNotFollowed));
     QCOMPARE(fromHttpCode(302), NetworkError::NoError);
@@ -163,16 +184,46 @@ void TestQCNetworkError::testErrorString()
 {
     // 测试 NoError
     QString noErrorStr = errorString(NetworkError::NoError);
-    QVERIFY(!noErrorStr.isEmpty());
+    QCOMPARE(noErrorStr, QStringLiteral("No error"));
 
     // 测试 HTTP 错误
     QString error404Str = errorString(NetworkError::HttpNotFound);
-    QVERIFY(error404Str.contains("404") || error404Str.contains("Not Found"));
+    QCOMPARE(error404Str, QStringLiteral("HTTP 404: Not Found"));
 
     // 测试 curl 错误
     NetworkError connError = fromCurlCode(CURLE_COULDNT_CONNECT);
     QString connErrorStr   = errorString(connError);
-    QVERIFY(!connErrorStr.isEmpty());
+    QCOMPARE(connErrorStr, QStringLiteral("Connection refused"));
+}
+
+void TestQCNetworkError::testFixedEnglishDiagnostics_data()
+{
+    QTest::addColumn<QString>("localeName");
+    QTest::newRow("default-c") << QStringLiteral("C");
+    QTest::newRow("chinese") << QStringLiteral("zh_CN");
+}
+
+void TestQCNetworkError::testFixedEnglishDiagnostics()
+{
+    QFETCH(QString, localeName);
+    const QLocale previousLocale;
+    const auto restoreLocale = qScopeGuard([&]() { QLocale::setDefault(previousLocale); });
+    QLocale::setDefault(QLocale(localeName));
+    ChineseDiagnosticsTranslator translator;
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+    const auto removeTranslator = qScopeGuard(
+        [&]() { QCoreApplication::removeTranslator(&translator); });
+    QCOMPARE(QCoreApplication::translate("QCNetworkError", "translation probe"),
+             QStringLiteral("调用方中文翻译"));
+
+    QCOMPARE(errorString(NetworkError::NoError), QStringLiteral("No error"));
+    QCOMPARE(errorString(NetworkError::HttpNotFound), QStringLiteral("HTTP 404: Not Found"));
+    QCOMPARE(errorString(static_cast<NetworkError>(599)), QStringLiteral("HTTP 599 error"));
+    QCOMPARE(errorString(NetworkError::OperationCancelled), QStringLiteral("Operation cancelled"));
+    QCOMPARE(errorString(NetworkError::Unknown), QStringLiteral("Unknown error"));
+    QCOMPARE(errorString(static_cast<NetworkError>(-1)), QStringLiteral("Unknown error (-1)"));
+    QCOMPARE(errorString(fromCurlCode(CURLE_SEND_ERROR)),
+             QString::fromUtf8(curl_easy_strerror(CURLE_SEND_ERROR)));
 }
 
 QTEST_MAIN(TestQCNetworkError)

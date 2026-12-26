@@ -21,6 +21,28 @@ pkg-config --exists 'qcurl >= 2.4.0' 'qcurl < 2.5.0'
 
 Other Extras 对 `qcurl-other-extras` 使用相同范围，包内仍精确依赖同版 Core。Qt 6.10.3、libcurl 8.14.1、CMake 3.16 和 C++17/GCC 11 下限不变；HTTP/3 与 WebSocket 仍取决于实际依赖能力。Core 不新增 `Qt6::CorePrivate` 依赖。
 
+## 开发者诊断与公开错误文本
+
+QCurl 库自产的开发者日志、公开错误描述、校验失败说明和 Diagnostics 摘要统一为固定英文，
+不随应用 locale 或已安装的翻译器切换语言。例如 `QCurl::errorString(HttpNotFound)` 返回
+`HTTP 404: Not Found`，取消说明使用 `Operation cancelled`。Diagnostics 的格式化标题使用
+`Details`、`Duration` 和 `Error`，现有字段键、状态和值类型不改名。
+
+这是可观察的错误文本变化，不是新错误分类：`NetworkError`、HTTP 状态码、原生
+`diagnosticCurlCode()`、成功时错误文本为空等规则保持不变；显式调用
+`QCurl::errorString(NoError)` 仍返回描述 `No error`。程序应根据已有错误码和结构化状态判断，
+不要匹配旧中文或新英文句子；诊断措辞不新增可机器解析或永久稳定的承诺。
+
+libcurl、Qt、系统或外部程序的原始诊断，以及调用方显式传入的日志、摘要和错误说明不翻译，
+仍执行原有脱敏、限长及安全处理。动态路径、URL 和这些来源文本可以包含中文，库添加的
+包裹说明使用英文。HTTP 正文、头部值、WebSocket 消息和调用方／对端关闭原因保持原字节。
+与 WebSocket Close reason 共用的协议错误文字也保留现有字节，可能仍含中文，不能当作
+独立诊断模板批量替换。
+
+依赖旧中文错误措辞的断言应同步调整。直接把库错误显示为中文用户提示的应用，应在应用层
+基于结构化错误分类进行本地化；不为此添加库级语言开关、翻译依赖或旧中文兼容路径。
+仅更换诊断文本不引入公共符号或布局变化，也不代表新候选已完成 ABI 或正式发布资格验证。
+
 ## 重定向默认值与下载 Job 交付
 
 `QCNetworkRequest` 与 `QCNetworkRedirectConfig` 的重定向默认值改为关闭。依赖自动访问目标的请求、

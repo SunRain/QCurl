@@ -11,6 +11,7 @@
 
 - `PROJECT_VERSION=2.4.0`；Core 与 Other Extras 使用 `VERSION 2.4.0`、`SOVERSION 2.4`，CMake 包继续采用 `SameMinorVersion`，Arch 完整开发包为 `qcurl 2.4.0-1`。不提供旧 SONAME 兼容链接。
 - Reply 错误信号从 `error(NetworkError)` 改为 `errorOccurred(NetworkError)`，无参错误码查询不变；删除旧信号，不提供 alias。
+- 库自产开发者日志、公开错误描述、校验说明及 Diagnostics 摘要统一固定英文，不随 locale 或应用翻译器变化；原生／调用方文本保留来源及既有脱敏，与 WebSocket Close reason 共用的协议错误文本不翻译，协议与业务字节不变。错误分类、状态和成功时空错误规则不变；依赖旧中文措辞或直接显示中文提示的下游按[诊断文本迁移](docs/user/migration-2.4.md#开发者诊断与公开错误文本)调整。
 - Range 起止值统一为 `qint64`。Happy Eyeballs 与本地端口范围 setter 返回 `QCNetworkConfigUpdateResult`，非法输入保留旧值，新增显式 clear；这些高级接口的 opt-in 边界不变。
 - HTTP header 和 content-encoding 常量改为 constexpr view；非平凡公开默认实参移到 out-of-line 重载。需要 owning 值或指定函数指针的调用方须相应调整。
 - 公共非模板隐式共享值类型的 `noexcept` 移动构造、移动赋值和成员 `swap()` 在库内定义，保留 Qt 共享类型声明和必要的头内转发。可能触发写时复制的公开写操作移除 `noexcept`。四个缓存值额外支持移后默认读取与再次写入。
@@ -24,7 +25,8 @@
 - 响应头每 attempt 累计上限为 1 MiB，超限以 `BodyTooLarge` 安全终止；上传设备销毁后不再被误判为可重放空 body。
 - 修复同步槽销毁、seek 回调重入、重试 flow 解除通知和 mock 已终态后继续计时；完善原生句柄解绑、share 生命周期和诊断退出收尾。
 - 缓存 key 尊重空 raw header 覆盖，元数据同名头替换去重，空磁盘目录拒绝；减少已确认热点的重复正文 I/O、解析和临时分配。
-- Blocking 上传错误使用结构化分类，Multipart 长度和 seek 边界严格校验；WebSocket Closing 时继续处理同批次 Close，诊断 TLS 结果使用实际协商协议。
+- Blocking 上传错误使用结构化分类，Multipart 长度和 seek 边界严格校验；WebSocket Closing 时继续处理同批次 Close。
+- `QCNetworkDiagnostics::checkSSL()` 返回实际协商的 TLS 版本，握手成功后的断连不再被误报为握手失败。
 - D-005 采用方案 B：`QCNetworkCancelToken` 在 owner thread 析构时同步停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。仅对本次提交 `Cancelled` 的存活 Reply，在事件循环继续时统一延迟发布 `stateChanged(Cancelled) → cancelled → finished`，flow 通知保持既有终态顺序；每个信号槽同步删除 Reply 即停止后续通知，Reply/parent 提前销毁则撤销通知。
 - token 仍只借用 Reply，不改 parent、不持有 Reply 强引用；析构不发 token 自身的 `cancelled` / `requestCompleted`。创建完成后在 Reply 所属线程显式调用 `cancel()` 通常同步发出终态信号；创建期间取消则立即生效，最外层创建流程退出后排队通知。终态及 Scheduler 计账不重复。存活 middleware 和 download/resumable Job 的收尾恢复沿用 Reply `finished`，不新增公共开关或兼容路径。
 - 延迟通知不保证任意父对象析构栈已退出；owner 析构主动推进 nested event loop 前须断开或失效化业务观察。事件循环停止不保证通知必达，资源仍由原 owner 清理。升级责任见[取消与生命周期迁移](docs/user/migration-2.4.md#cancel-token-destruction)。

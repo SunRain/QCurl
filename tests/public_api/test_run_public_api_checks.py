@@ -395,7 +395,7 @@ def test_websocket_options_reuses_curl_timeout_range_guard() -> None:
     source = options_impl.read_text(encoding="utf-8")
 
     assert "Internal::CurlOptions::tryCurlMilliseconds(timeout, &timeoutMs)" in source
-    assert "connectTimeout 超出 libcurl 毫秒超时可表达范围" in source
+    assert "connectTimeout exceeds libcurl's millisecond timeout range" in source
 
 def test_hard_break_guards_reject_removed_api_shapes(tmp_path, capsys) -> None:
     src = tmp_path / "src"

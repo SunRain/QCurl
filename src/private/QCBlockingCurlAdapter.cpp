@@ -289,7 +289,8 @@ QCBlockingNetworkResult QCBlockingCurlAdapter::execute(const QCNetworkRequest &r
     if (compiled.policy->timeout.receiveIdleTimeout) {
         return QCBlockingNetworkResult::failure(
             NetworkError::UnsupportedCapability,
-            QStringLiteral("Blocking Extras 不支持 receiveIdleTimeout；请使用异步 reply"));
+            QStringLiteral(
+                "Blocking Extras does not support receiveIdleTimeout; use an asynchronous reply"));
     }
 
     const auto availability = blockingRuntimeAvailability();

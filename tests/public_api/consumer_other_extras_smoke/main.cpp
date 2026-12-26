@@ -185,7 +185,7 @@ int main(int argc, char **argv)
     if (defaultRequest.followLocation() || defaultRedirectConfig.followLocation()
         || static_cast<int>(QCurl::NetworkError::RedirectNotFollowed) != 206
         || QCurl::errorString(QCurl::NetworkError::RedirectNotFollowed)
-               != QStringLiteral("下载任务未跟随 HTTP 重定向")) {
+               != QStringLiteral("Download job did not follow the HTTP redirect")) {
         return 14;
     }
     if (const int result = runOtherValueSemanticsProbe(); result != 0) {

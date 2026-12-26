@@ -32,6 +32,7 @@ class QCNetworkSslConfig;
  * @brief WebSocket 连接配置值类型。
  *
  * 统一承载连接超时、TLS、重连、缓冲上限和自动 Pong 配置。
+ * 校验失败的库自产诊断使用固定英文，不随应用翻译器变化。
  */
 class QCURL_OTHER_EXTRAS_EXPORT QCWebSocketOptions
 {
@@ -309,6 +310,8 @@ public:
      * 仅表示当前连接生命周期错误：新一轮已接受的 open() 会清空旧值，后续连接或协议
      * 错误会更新并发射 errorOccurred()。同步命令拒绝只记录在返回的
      * QCWebSocketCommandResult 中，不会写入此状态。
+     * 库自产的开发者诊断使用固定英文；libcurl 等依赖的原始错误文本不做语言改写。
+     * 与协议 close reason 共用的文本保留线上字节，不作为诊断文案翻译。
      *
      * @return 当前连接生命周期的诊断文本；没有连接错误时返回空字符串。
      */
@@ -406,6 +409,7 @@ Q_SIGNALS:
      *
      * 当连接、协议或异步发送链路发生错误时发射。同步命令拒绝不发射该信号，调用方应
      * 检查 QCWebSocketCommandResult。
+     * 文本来源和语言边界与 errorString() 相同，不保证外部内容或协议关闭原因为英文。
      */
     void errorOccurred(const QString &errorString);
 

@@ -105,7 +105,8 @@ template<typename Target, typename Source>
         invalid |= value > static_cast<Source>(std::numeric_limits<Target>::max());
     }
     if (invalid) {
-        failure = QStringLiteral("请求配置无效：%1 超出原生非负取值范围")
+        failure = QStringLiteral(
+                      "Invalid request configuration: %1 exceeds the native non-negative range")
                       .arg(QString::fromLatin1(category));
         return false;
     }
@@ -148,7 +149,8 @@ template<typename Target, typename Source>
         return true;
     }
     if (!proxy->isValid()) {
-        failure = QStringLiteral("请求配置无效：显式代理需要主机名与非零端口");
+        failure = QStringLiteral("Invalid request configuration: an explicit proxy requires a host "
+                                 "name and a non-zero port");
         return false;
     }
     RequestProxyEndpoint endpoint;
@@ -268,23 +270,27 @@ bool validateHeaders(const QCNetworkRequest &request,
     std::optional<QByteArray> contentLength;
     for (const auto &[name, value] : request.rawHeaders()) {
         if (!QCNetworkProtocolPolicy::isValidHttpMethodToken(name)) {
-            failure = QStringLiteral("请求配置无效：HTTP 字段名必须是非空 token");
+            failure = QStringLiteral(
+                "Invalid request configuration: HTTP field names must be non-empty tokens");
             return false;
         }
         if (!isValidHeaderValue(value)) {
-            failure = QStringLiteral("请求配置无效：HTTP 字段值含非法控制字符");
+            failure = QStringLiteral("Invalid request configuration: HTTP field value contains an "
+                                     "invalid control character");
             return false;
         }
         if (name.compare("Host", Qt::CaseInsensitive) == 0) {
             if (hasHost) {
-                failure = QStringLiteral("请求配置无效：Host 不允许重复字段");
+                failure = QStringLiteral(
+                    "Invalid request configuration: duplicate Host fields are not allowed");
                 return false;
             }
             hasHost = true;
         } else if (name.compare("Content-Length", Qt::CaseInsensitive) == 0) {
             const auto length = value.trimmed();
             if (contentLength && *contentLength != length) {
-                failure = QStringLiteral("请求配置无效：重复 Content-Length 值不一致");
+                failure = QStringLiteral(
+                    "Invalid request configuration: duplicate Content-Length values differ");
                 return false;
             }
             contentLength = length;
@@ -292,11 +298,13 @@ bool validateHeaders(const QCNetworkRequest &request,
     }
     // 只校验优先级选择后会生效的派生字节，raw 空值覆盖也必须保留。
     if (policy.referer && !isValidHeaderValue(*policy.referer)) {
-        failure = QStringLiteral("请求配置无效：Referer 字段值含非法控制字符");
+        failure = QStringLiteral("Invalid request configuration: Referer field value contains an "
+                                 "invalid control character");
         return false;
     }
     if (policy.acceptEncoding && !isValidHeaderValue(*policy.acceptEncoding)) {
-        failure = QStringLiteral("请求配置无效：Accept-Encoding 字段值含非法控制字符");
+        failure = QStringLiteral("Invalid request configuration: Accept-Encoding field value "
+                                 "contains an invalid control character");
         return false;
     }
     return true;
@@ -371,16 +379,16 @@ HttpVersionDecision decideHttpVersionPolicy(const HttpVersionIntent &intent,
     if (effective == QCNetworkHttpVersion::Http3Only
         && (facts.runtimeVersion < 0x075800 || !facts.hasHttp3)) {
         return {std::nullopt,
-                QStringLiteral(
-                    "Http3Only 需要编译及运行时 libcurl >= 7.88.0 且支持 HTTP/3；禁止降级"),
+                QStringLiteral("Http3Only requires build-time and runtime libcurl >= 7.88.0 with "
+                               "HTTP/3 support; fallback is forbidden"),
                 false};
     }
     bool downgraded = false;
     if (effective == QCNetworkHttpVersion::Http3 && !facts.hasHttp3) {
         if (facts.requireHttp3) {
             return {std::nullopt,
-                    QStringLiteral(
-                        "QCURL_REQUIRE_HTTP3=1：运行时 libcurl 不支持 HTTP/3，请求被拒绝"),
+                    QStringLiteral("QCURL_REQUIRE_HTTP3=1: the runtime libcurl does not support "
+                                   "HTTP/3; request rejected"),
                     false};
         }
         effective  = QCNetworkHttpVersion::Http2TLS;

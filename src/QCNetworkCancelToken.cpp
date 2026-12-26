@@ -268,7 +268,9 @@ int QCNetworkCancelToken::attachedCount() const
 {
     Q_D(const QCNetworkCancelToken);
     if (!d->isOwnerThread()) {
-        Q_ASSERT_X(false, "QCNetworkCancelToken::attachedCount", "必须在 token owner thread 调用");
+        Q_ASSERT_X(false,
+                   "QCNetworkCancelToken::attachedCount",
+                   "Must be called in the token owner thread");
         return 0;
     }
     return d->registrations.size();
@@ -278,7 +280,9 @@ bool QCNetworkCancelToken::isCancelled() const
 {
     Q_D(const QCNetworkCancelToken);
     if (!d->isOwnerThread()) {
-        Q_ASSERT_X(false, "QCNetworkCancelToken::isCancelled", "必须在 token owner thread 调用");
+        Q_ASSERT_X(false,
+                   "QCNetworkCancelToken::isCancelled",
+                   "Must be called in the token owner thread");
         return false;
     }
     return d->cancelled;

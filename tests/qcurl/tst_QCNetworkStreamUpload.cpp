@@ -731,7 +731,7 @@ void TestQCNetworkStreamUpload::testUploadDeviceThreadMismatchFailsFast()
     QTRY_VERIFY_WITH_TIMEOUT(!safeDevice, 2000);
 
     QCOMPARE(error, NetworkError::InvalidRequest);
-    QVERIFY2(errorString.contains(QStringLiteral("同一线程")),
+    QVERIFY2(errorString.contains(QStringLiteral("different threads")),
              "thread mismatch should be diagnosable");
     QCOMPARE(metadataProbeCount, 0);
     QCOMPARE(crossThreadMetadataProbeCount, 0);
@@ -768,7 +768,7 @@ void TestQCNetworkStreamUpload::testDeviceOverloadFromNonOwnerThreadFailsBeforeD
     }
 
     QCOMPARE(error, NetworkError::InvalidRequest);
-    QVERIFY2(errorString.contains(QStringLiteral("owner 线程")),
+    QVERIFY2(errorString.contains(QStringLiteral("owner thread")),
              "non-owner manager call should be rejected at the public API boundary");
     QCOMPARE(metadataProbeCount, 0);
     QCOMPARE(crossThreadMetadataProbeCount, 0);
@@ -796,7 +796,7 @@ void TestQCNetworkStreamUpload::testNonSeekableFollowLocationFailsFast()
     QVERIFY(waitForFinished(reply, 20000));
 
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY2(reply->errorString().contains(QStringLiteral("重发 body")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("replay the body")),
              "error should mention body replay");
     QVERIFY2(reply->errorString().contains(QStringLiteral("seek")),
              "error should mention seek/rewind");
@@ -827,7 +827,7 @@ void TestQCNetworkStreamUpload::testNonSeekableRetryPolicyFailsFast()
     QVERIFY(reply);
 
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY2(reply->errorString().contains(QStringLiteral("重试")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("automatic retries")),
              "non-seekable body with retryPolicy must fail fast");
 
     reply->deleteLater();
@@ -857,9 +857,9 @@ void TestQCNetworkStreamUpload::testSeekableRetryPreSeekFailureIsDiagnosable()
     QVERIFY(waitForFinished(reply, 20000));
 
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY2(reply->errorString().contains(QStringLiteral("重试")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("retry")),
              "pre-seek failure should mention retry");
-    QVERIFY2(reply->errorString().contains(QStringLiteral("重发 body")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("body replay")),
              "pre-seek failure should mention body replay");
     QVERIFY2(reply->errorString().contains(QStringLiteral("seek")),
              "pre-seek failure should mention seek/rewind");
@@ -932,7 +932,7 @@ void TestQCNetworkStreamUpload::testSeekableFollowLocationSeekFailureIsDiagnosab
     QVERIFY(waitForFinished(reply, 20000));
 
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY2(reply->errorString().contains(QStringLiteral("重发 body")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("replay the body")),
              "seek failure should mention body replay");
     QVERIFY2(reply->errorString().contains(QStringLiteral("seek")),
              "seek failure should mention seek/rewind");
@@ -974,7 +974,7 @@ void TestQCNetworkStreamUpload::testUploadDeviceCloseDuringTransferFails()
 
     QVERIFY(waitForFinished(reply, 20000));
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY2(reply->errorString().contains(QStringLiteral("不可读")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("no longer readable")),
              "closing device during upload should be diagnosable");
 
     reply->deleteLater();
@@ -1013,7 +1013,7 @@ void TestQCNetworkStreamUpload::testUploadDeviceDestroyedDuringTransferFails()
 
     QVERIFY(waitForFinished(reply, 20000));
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY2(reply->errorString().contains(QStringLiteral("被销毁")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("was destroyed")),
              "destroying device during upload should be diagnosable");
     QVERIFY(!safeBuffer);
 
@@ -1040,7 +1040,7 @@ void TestQCNetworkStreamUpload::testUploadDeviceReadFailureFails()
     QVERIFY(waitForFinished(reply, 20000));
 
     QCOMPARE(reply->error(), NetworkError::InvalidRequest);
-    QVERIFY2(reply->errorString().contains(QStringLiteral("读取失败")),
+    QVERIFY2(reply->errorString().contains(QStringLiteral("read failed")),
              "read failure should be diagnosable");
     QVERIFY2(reply->errorString().contains(QStringLiteral("boom")),
              "should include device errorString");

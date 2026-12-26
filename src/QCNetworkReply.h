@@ -264,7 +264,7 @@ public:
     [[nodiscard]] ReplyState state() const noexcept;
     /// 返回当前错误码。
     [[nodiscard]] NetworkError error() const noexcept;
-    /// 返回当前错误消息。
+    /// 返回当前错误消息；库自产说明为固定英文，原生或调用方文本保留来源并执行既有脱敏。
     [[nodiscard]] QString errorString() const;
     /**
      * @brief 返回与最终结果对应的 libcurl 传输返回码。

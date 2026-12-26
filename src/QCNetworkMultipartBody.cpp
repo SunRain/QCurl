@@ -49,12 +49,14 @@ void setError(QString *error, const QString &message)
 bool checkSource(const QCNetworkMultipartBodyPrivate &body, QString *error)
 {
     if (!body.sourceDevice) {
-        setError(error, QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 已析构"));
+        setError(error,
+                 QStringLiteral("QCNetworkMultipartBody: the source QIODevice was destroyed"));
         return false;
     }
     if (body.sourceDevice->thread() != body.sourceThread) {
         setError(error,
-                 QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 的 thread affinity 已改变"));
+                 QStringLiteral(
+                     "QCNetworkMultipartBody: the source QIODevice thread affinity changed"));
         return false;
     }
     return true;
@@ -67,19 +69,21 @@ std::optional<qint64> resolveSingleFileSize(QIODevice *device,
 {
     if (device->isSequential()) {
         setError(error,
-                 QStringLiteral(
-                     "QCNetworkMultipartBody: 单文件 multipart 要求已知长度且设备可 seek"));
+                 QStringLiteral("QCNetworkMultipartBody: single-file multipart requires a known "
+                                "length and a seekable device"));
         return std::nullopt;
     }
 
     if (sizeBytes.has_value()) {
         if (sizeBytes.value() < 0) {
-            setError(error, QStringLiteral("QCNetworkMultipartBody: sizeBytes 不能为负数"));
+            setError(error,
+                     QStringLiteral("QCNetworkMultipartBody: sizeBytes must not be negative"));
             return std::nullopt;
         }
         if (sizeBytes.value() > std::numeric_limits<qint64>::max() - sourceBasePos) {
             setError(error,
-                     QStringLiteral("QCNetworkMultipartBody: 源位置与长度之和超出 qint64 范围"));
+                     QStringLiteral("QCNetworkMultipartBody: the source position plus length "
+                                    "exceeds the qint64 range"));
             return std::nullopt;
         }
         return sizeBytes;
@@ -87,7 +91,9 @@ std::optional<qint64> resolveSingleFileSize(QIODevice *device,
 
     const qint64 totalSize = device->size();
     if (totalSize < 0 || totalSize < sourceBasePos) {
-        setError(error, QStringLiteral("QCNetworkMultipartBody: 无法从源 QIODevice 推导剩余长度"));
+        setError(error,
+                 QStringLiteral("QCNetworkMultipartBody: cannot infer the remaining length from "
+                                "the source QIODevice"));
         return std::nullopt;
     }
 
@@ -146,23 +152,28 @@ std::optional<QCNetworkMultipartBody> QCNetworkMultipartBody::fromSingleFileDevi
     QString *error)
 {
     if (!device) {
-        setError(error, QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 为空"));
+        setError(error, QStringLiteral("QCNetworkMultipartBody: the source QIODevice is null"));
         return std::nullopt;
     }
     QThread *const sourceThread = device->thread();
     if (QThread::currentThread() != sourceThread) {
         setError(error,
-                 QStringLiteral("QCNetworkMultipartBody: 必须在源 QIODevice 的当前线程创建描述"));
+                 QStringLiteral("QCNetworkMultipartBody: the description must be created in the "
+                                "source QIODevice current thread"));
         return std::nullopt;
     }
     if (!device->isReadable()) {
-        setError(error, QStringLiteral("QCNetworkMultipartBody: 源 QIODevice 不可读"));
+        setError(error,
+                 QStringLiteral("QCNetworkMultipartBody: the source QIODevice is not readable"));
         return std::nullopt;
     }
 
     const qint64 sourceBasePos = device->pos();
     if (sourceBasePos < 0) {
-        setError(error, QStringLiteral("QCNetworkMultipartBody: 无法获取源 QIODevice 的当前位置"));
+        setError(
+            error,
+            QStringLiteral(
+                "QCNetworkMultipartBody: cannot obtain the source QIODevice current position"));
         return std::nullopt;
     }
 
@@ -186,7 +197,10 @@ std::optional<QCNetworkMultipartBody> QCNetworkMultipartBody::fromSingleFileDevi
     const auto encodedSize = Internal::QCSingleFileMultipartBodyDevice::encodedSize(
         data->boundary, data->fieldName, data->fileName, data->mimeType, data->sourceSizeBytes);
     if (!encodedSize.has_value()) {
-        setError(error, QStringLiteral("QCNetworkMultipartBody: multipart 总长度超出 qint64 范围"));
+        setError(
+            error,
+            QStringLiteral(
+                "QCNetworkMultipartBody: the total multipart length exceeds the qint64 range"));
         return std::nullopt;
     }
     data->sizeBytes = encodedSize.value();
@@ -228,18 +242,24 @@ QIODevice *QCNetworkMultipartBody::takeDevice(QObject *parent, QString *error)
 {
     if (!d_ptr || !d_ptr->streaming || d_ptr->deviceTaken) {
         if (!d_ptr) {
-            setError(error, QStringLiteral("QCNetworkMultipartBody: 请求体为空"));
+            setError(error, QStringLiteral("QCNetworkMultipartBody: request body is empty"));
         } else if (d_ptr->deviceTaken) {
-            setError(error, QStringLiteral("QCNetworkMultipartBody: 流式设备已转移"));
+            setError(
+                error,
+                QStringLiteral(
+                    "QCNetworkMultipartBody: the streaming device has already been transferred"));
         } else {
-            setError(error, QStringLiteral("QCNetworkMultipartBody: 非流式请求体没有可转移设备"));
+            setError(error,
+                     QStringLiteral("QCNetworkMultipartBody: a non-streaming request body has no "
+                                    "device to transfer"));
         }
         return nullptr;
     }
 
     if (QThread::currentThread() != d_ptr->sourceThread) {
         setError(error,
-                 QStringLiteral("QCNetworkMultipartBody: 必须在源 QIODevice 的当前线程转移设备"));
+                 QStringLiteral("QCNetworkMultipartBody: the device must be transferred in the "
+                                "source QIODevice current thread"));
         return nullptr;
     }
     if (!checkSource(*d_ptr, error)) {
@@ -247,7 +267,8 @@ QIODevice *QCNetworkMultipartBody::takeDevice(QObject *parent, QString *error)
     }
     if (parent && parent->thread() != d_ptr->sourceThread) {
         setError(error,
-                 QStringLiteral("QCNetworkMultipartBody: parent 与源 QIODevice 不在同一线程"));
+                 QStringLiteral("QCNetworkMultipartBody: parent and the source QIODevice belong to "
+                                "different threads"));
         return nullptr;
     }
 

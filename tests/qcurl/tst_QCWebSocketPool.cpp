@@ -1532,7 +1532,7 @@ void TestQCWebSocketPool::testPreWarmCountValidation()
     auto invalidIdleConfig = independentConfig;
     invalidIdleConfig.setMaxPoolSize(1);
     QVERIFY(!pool->setConfig(invalidIdleConfig, &configError));
-    QCOMPARE(configError, QStringLiteral("minIdleConnections 超过每个 URL 的连接上限"));
+    QCOMPARE(configError, QStringLiteral("minIdleConnections exceeds the connection limit per URL"));
 
     const auto observedConfig = pool->config();
     const auto observedStats  = pool->statistics(url);
@@ -1570,7 +1570,7 @@ void TestQCWebSocketPool::testInvalidConfigLeavesStateUnchanged()
     invalidConfig.setEnableKeepAlive(false);
     QString error = QStringLiteral("stale error");
     QVERIFY(!pool->setConfig(invalidConfig, &error));
-    QCOMPARE(error, QStringLiteral("maxPoolSize 超出允许范围"));
+    QCOMPARE(error, QStringLiteral("maxPoolSize is outside the allowed range"));
 
     const auto afterConfig = pool->config();
     QCOMPARE(afterConfig.maxPoolSize(), beforeConfig.maxPoolSize());
@@ -1588,9 +1588,11 @@ void TestQCWebSocketPool::testInvalidPoolConfig_data()
 {
     QTest::addColumn<bool>("overflow");
     QTest::addColumn<QString>("reason");
-    QTest::newRow("interval") << true << QStringLiteral("keepAliveInterval 超出允许范围");
+    QTest::newRow("interval") << true
+                              << QStringLiteral("keepAliveInterval is outside the allowed range");
     QTest::newRow("capacity") << false
-                              << QStringLiteral("minIdleConnections 超过每个 URL 的连接上限");
+                              << QStringLiteral(
+                                     "minIdleConnections exceeds the connection limit per URL");
 }
 
 void TestQCWebSocketPool::testInvalidPoolConfig()
@@ -1610,7 +1612,9 @@ void TestQCWebSocketPool::testInvalidPoolConfig()
     QTest::failOnWarning(QRegularExpression(QStringLiteral("^QCWebSocketPool:")));
     QTest::ignoreMessage(QtWarningMsg,
                          qPrintable(
-                             QStringLiteral("QCWebSocketPool: %1，已采用整组默认配置").arg(reason)));
+                             QStringLiteral(
+                                 "QCWebSocketPool: %1; using the complete default configuration")
+                                 .arg(reason)));
     QCWebSocketPool fallback(invalid);
     QCOMPARE(fallback.config().maxPoolSize(), defaults.maxPoolSize());
     QCOMPARE(fallback.config().minIdleConnections(), defaults.minIdleConnections());
