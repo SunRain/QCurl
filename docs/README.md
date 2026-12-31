@@ -1,6 +1,6 @@
 # QCurl 文档
 
-本文档对应 **QCurl 2.4.0 开发候选**，不表示已发布。同 `major.minor` 后续 patch 保护全部已发布 Public 组件，含 Preview。跨 minor 升级须检查迁移说明并重建下游。本轮开发整改与未来正式发布的验收边界见[2.4.0 发布合同](dev/release/2.4.0-release-contract.md)。
+本文档对应 **QCurl 2.4.0**。从 2.3 或更早版本升级，请先阅读[迁移说明](user/migration-2.4.md)并重建下游。同一 `major.minor` 兼容线的后续补丁版本保护全部已发布 Public 组件，包括 Preview。
 
 ## 用户
 
@@ -41,8 +41,8 @@
 ### 发布与证据
 
 - [版本与兼容政策](dev/release/versioning-and-compatibility.md)：版本线、Public/Preview、ABI 环境和消费规则。
-- [2.4.0 发布合同](dev/release/2.4.0-release-contract.md)区分开发整改验收与未来正式发布；正式 snapshot / round-trip 不属于本轮开发门槛。
-- [发布操作](dev/release/release-procedure.md)包含未来正式发布时的四树 full/final 验收、首版参考、打包与远端发布命令；ASan/UBSan/LSan 与 UCE nightly 另列为可选发布前推荐任务，不代表这些步骤已执行。
+- [2.4.0 发布合同](dev/release/2.4.0-release-contract.md)定义交付组件、兼容范围和验收条件。
+- [发布操作](dev/release/release-procedure.md)说明四树验收、首版 ABI 参考、资产打包与远端发布步骤。实际结果以对应提交的验证记录为准。
 - [UCE 使用与证据](dev/uce/README.md)：启动、tier、schema 入口与归档判据。
 - [供应链安全](dev/release/supply-chain.md)。
 - [ABI 参考操作](dev/release/stable-abi-contract-and-baseline.md)：首版 capture、自测和后续 patch 的 first/latest 比较。

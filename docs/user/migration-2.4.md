@@ -1,6 +1,6 @@
 # 迁移到 QCurl 2.4
 
-2.4.0 开启新的兼容版本线。本文说明从 2.3 升级所需的源码、行为和打包调整；它是 2.4.0 候选的目标合同，不代表 tag、正式发布或全部验收已经完成。当前交付边界见[2.4.0 发布合同](../dev/release/2.4.0-release-contract.md)。更早版本先核对对应[历史迁移说明](../README.md)。
+2.4.0 开启新的兼容版本线。本文说明从 2.3 升级所需的源码、行为和打包调整。更早版本先核对对应的[历史迁移说明](../README.md)。
 
 升级时使用同一候选的 Core、Other Extras 和 TestSupport，重新编译、链接所有应用和依赖 QCurl 的库，包括静态 TestSupport consumer。Linux 两个运行库的 SONAME 改为 `.so.2.4`；不能通过把旧 SONAME 软链接到新库来替代重建，也没有旧信号别名或 API 转发兼容层。
 
@@ -306,6 +306,6 @@ request.setProxyConfig(direct);
 
 ## 11. 验收与发布边界
 
-本轮开发整改要求构建、相关严格行为回归、public-api 快慢路径、一致性门禁及独立 installed consumer；实际结果由主验收提供。本迁移文档不把目标变化写成测试通过或已发布。
+升级后，用实际部署的依赖重新构建并运行应用，确认 Core 与 Other Extras 均从预期的 2.4 安装目录加载。重点回归应用依赖的重定向、代理、重试和取消路径。
 
-正式 snapshot 与 round-trip **不属于本轮开发交付门槛**，但仍是未来 2.4.0 首版发布要求：必须从冻结的 Release producer 建立真实参考。成功时只表示 `REFERENCE_VALIDATED`、`patchCompatibility=false`，不是对 2.3 的 ABI 兼容证明。发布步骤见[发布操作](../dev/release/release-procedure.md)。
+2.4.0 的 ABI 参考用于后续 2.4 补丁比较。首版回验成功时标记为 `REFERENCE_VALIDATED`、`patchCompatibility=false`，不代表与 2.3 二进制兼容。验收范围见[发布合同](../dev/release/2.4.0-release-contract.md)，实际环境和结果见对应版本的验证记录。

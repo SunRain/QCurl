@@ -2,7 +2,7 @@
 
 从 2.1 起，本页说明已启用的版本线 ABI 工具操作，规范正文在[版本与兼容政策](versioning-and-compatibility.md)，当前资格输入在唯一 [2.4.0 发布合同](2.4.0-release-contract.md)。历史 2.0 的 Deferred 决策保留在[当时合同](2.0.0-hard-break-release-contract.md)，不再作为当前发布入口。
 
-完整发布由[发布操作](release-procedure.md)调用同一组工具。2.4.0 正式发布采用四树 `full/final`，ABI 参考仍绑定其中的 `release-shared` producer；本页独立命令用于定位参考或兼容检查失败。正式 snapshot 捕获与 round-trip 不属于本轮开发整改的完成门槛；以下要求在首版 Release producer 冻结、进入正式发布时执行，不能以开发安装 consumer 或两树 `release` 子集替代。ASan/UBSan/LSan 与 UCE nightly 是可选的发布前推荐任务，不改变 ABI 参考要求。
+完整发布由[发布操作](release-procedure.md)调用同一组工具。2.4.0 正式发布采用四树 `full/final`，ABI 参考绑定其中的 `release-shared` producer；本页独立命令用于定位参考或兼容检查失败。首版从冻结的发布构建捕获 snapshot 并执行 round-trip，不能以开发安装 consumer 或两树 `release` 子集替代。ASan/UBSan/LSan 与 UCE nightly 是可选的发布前推荐任务，不改变 ABI 参考要求。
 
 ## 1. 准备真实参考
 

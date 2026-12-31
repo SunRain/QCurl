@@ -4,7 +4,7 @@
 
 Arch Linux 用户也可从当前工作区生成由 pacman 管理的完整开发包，见 [Arch Linux 本地开发包](archlinux-packaging.md)。安装包后直接从第 2 节开始消费，无需再次源码安装。
 
-当前开发候选为 2.4.0，不表示已发布。2.4 是新的兼容线，从 2.3 升级须按[迁移说明](migration-2.4.md)调整并重建。支持环境与同线 patch 承诺见[版本政策](../dev/release/versioning-and-compatibility.md)。
+QCurl 2.4.0 开启新的兼容线。从 2.3 升级须按[迁移说明](migration-2.4.md)调整并重建。支持环境与同线 patch 承诺见[版本政策](../dev/release/versioning-and-compatibility.md)。
 
 ## 1. 准备与安装
 

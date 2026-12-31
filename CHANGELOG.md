@@ -3,14 +3,16 @@
 记录 QCurl 当前版本和历史版本。历史说明保留当时的交付与兼容范围，维护资料见[历史索引](docs/dev/archive/README.md)。
 
 <a id="current-release"></a>
-## [2.4.0] - 开发中
+## [2.4.0]
 
-2.4.0 开启新的兼容线，统一交付 `src/` 审查的生命周期、正确性和公开 API/ABI 修订。**本条目描述已批准的候选目标，不是全部实现已验收、tag 已创建或正式发布证明。** 从 2.3 升级须调整受影响调用并重建下游，见[迁移到 2.4](docs/user/migration-2.4.md)。
+2.4.0 开启新的兼容线。**从 2.3 或更早版本升级须调整受影响的调用，并重新编译、链接所有下游。** 重点检查重定向、代理、请求头和取消通知，详见[迁移到 2.4](docs/user/migration-2.4.md)。
 
 ### 版本与公开接口
 
 - `PROJECT_VERSION=2.4.0`；Core 与 Other Extras 使用 `VERSION 2.4.0`、`SOVERSION 2.4`，CMake 包继续采用 `SameMinorVersion`，Arch 完整开发包为 `qcurl 2.4.0-1`。不提供旧 SONAME 兼容链接。
-- Reply 错误信号从 `error(NetworkError)` 改为 `errorOccurred(NetworkError)`，无参错误码查询不变；删除旧信号，不提供 alias。
+- Reply 错误信号由 `error(NetworkError)` 改为 `errorOccurred(NetworkError)`，保留无参 `error() const` 查询。
+- 请求头保留顺序和重复项。改用 `rawHeaders()` 遍历字段对，使用 `appendRawHeader()` 追加；`setRawHeader()` 替换全部同名项。
+- 用 `finalResponseRetryAfter()` 查询最终响应建议（毫秒），用 `libcurlRetryAfterSeconds()` 查询原生传输结果（秒）。Core 和 Blocking 的 `diagnosticCurlCode()` 返回 `std::optional<int>`，缺值与成功码零不同。
 - 库自产开发者日志、公开错误描述、校验说明及 Diagnostics 摘要统一固定英文，不随 locale 或应用翻译器变化；原生／调用方文本保留来源及既有脱敏，与 WebSocket Close reason 共用的协议错误文本不翻译，协议与业务字节不变。错误分类、状态和成功时空错误规则不变；依赖旧中文措辞或直接显示中文提示的下游按[诊断文本迁移](docs/user/migration-2.4.md#开发者诊断与公开错误文本)调整。
 - Range 起止值统一为 `qint64`。Happy Eyeballs 与本地端口范围 setter 返回 `QCNetworkConfigUpdateResult`，非法输入保留旧值，新增显式 clear；这些高级接口的 opt-in 边界不变。
 - HTTP header 和 content-encoding 常量改为 constexpr view；非平凡公开默认实参移到 out-of-line 重载。需要 owning 值或指定函数指针的调用方须相应调整。
@@ -20,23 +22,23 @@
 
 ### 行为与边界
 
-- 503 与 429 的自动重试共同处理 `Retry-After`；合法秒数/HTTP-date 的毫秒转换越界饱和至 `milliseconds::max()`，重试资格、策略上限与预算仍生效。
+- 请求默认不跟随重定向，需要时显式调用 `setFollowLocation(true)`。两个下载 Job 对未跟随的 301/302/303/307/308 返回 `RedirectNotFollowed`，不向目标写入重定向正文；普通 Reply 保留真实 HTTP 响应。
+- 未配置代理时沿用 libcurl 的环境代理和绕过规则。显式 `None` 强制直连，显式指定有效代理则强制使用该端点。
+- 503 与 429 自动重试采用最终普通响应段的末条 `Retry-After` 建议。建议在字段到达时固定，上限为 21,600 秒；不继承中间段或 Trailer，不替代重试资格、延迟上限与总预算。
 - 按 URL 导出 cookie 时，非空且不是 https/wss 的协议不匹配 Secure cookie；未指定协议仍只按域/路径筛选。
-- 响应头每 attempt 累计上限为 1 MiB，超限以 `BodyTooLarge` 安全终止；上传设备销毁后不再被误判为可重放空 body。
+- Core 每次原生传输的原始响应头累计上限为 8 MiB，包含中间段及 Trailer；超限时整块拒绝，无更高优先级错误时返回 `BodyTooLarge`。上传设备销毁后不再被误判为可重放空正文。
 - 修复同步槽销毁、seek 回调重入、重试 flow 解除通知和 mock 已终态后继续计时；完善原生句柄解绑、share 生命周期和诊断退出收尾。
 - 缓存 key 尊重空 raw header 覆盖，元数据同名头替换去重，空磁盘目录拒绝；减少已确认热点的重复正文 I/O、解析和临时分配。
-- Blocking 上传错误使用结构化分类，Multipart 长度和 seek 边界严格校验；WebSocket Closing 时继续处理同批次 Close。
+- Blocking 支持未知长度顺序设备的单次流式 POST；失败时保留允许保留的正文和普通响应头。Core 与 Blocking 的接收量统一按网络正文传输字节统计。Multipart 长度和 seek 边界严格校验；WebSocket Closing 时继续处理同批次 Close。
 - `QCNetworkDiagnostics::checkSSL()` 返回实际协商的 TLS 版本，握手成功后的断连不再被误报为握手失败。
-- D-005 采用方案 B：`QCNetworkCancelToken` 在 owner thread 析构时同步停止关联的未终态 Reply，但不在 token 派生析构内发 Reply 业务信号。仅对本次提交 `Cancelled` 的存活 Reply，在事件循环继续时统一延迟发布 `stateChanged(Cancelled) → cancelled → finished`，flow 通知保持既有终态顺序；每个信号槽同步删除 Reply 即停止后续通知，Reply/parent 提前销毁则撤销通知。
+- `QCNetworkCancelToken` 在所属线程析构时同步停止关联的未终态 Reply，但不在析构内发送 Reply 业务信号。仅对本次取消且存活的 Reply，在事件循环继续时延迟发布 `stateChanged(Cancelled) → cancelled → finished`。Reply 提前销毁或被同步槽删除时，停止余下通知。
 - token 仍只借用 Reply，不改 parent、不持有 Reply 强引用；析构不发 token 自身的 `cancelled` / `requestCompleted`。创建完成后在 Reply 所属线程显式调用 `cancel()` 通常同步发出终态信号；创建期间取消则立即生效，最外层创建流程退出后排队通知。终态及 Scheduler 计账不重复。存活 middleware 和 download/resumable Job 的收尾恢复沿用 Reply `finished`，不新增公共开关或兼容路径。
 - 延迟通知不保证任意父对象析构栈已退出；owner 析构主动推进 nested event loop 前须断开或失效化业务观察。事件循环停止不保证通知必达，资源仍由原 owner 清理。升级责任见[取消与生命周期迁移](docs/user/migration-2.4.md#cancel-token-destruction)。
 
-### 验收与保留边界
+### 交付与兼容范围
 
-- 本轮开发验收覆盖构建、严格行为回归、public-api 快慢路径、要求 HTTP/3 的一致性门禁和独立 installed consumer；本条目不记录未经核实的 PASS。
-- 正式 ABI snapshot 和 round-trip 不属于本轮完成门槛；未来 2.4.0 首版正式发布仍须由冻结 Release producer 捕获并验证参考。合同见[2.4.0 发布合同](docs/dev/release/2.4.0-release-contract.md)。
-- 未来正式发布要求四树 `full/final`、GCC/Clang 测试、独立 verifier 与 ABI snapshot/round-trip；ASan/UBSan/LSan 和 UCE nightly 是可选的发布前推荐任务，不影响 release manifest 的必需集合。两树 `release` 子集通过不能替代完整资格。本轮未执行正式发布步骤，不记录发布 PASS。
-- D-005 已实现独立终态通知分发，并加入 middleware/Job 完成、同步销毁、嵌套循环与原生传输回归；开发验证不替代正式发布资格。
+- 正式验收使用四棵独立构建树，覆盖 GCC/Clang 测试、HTTP/3 一致性、shared/static 安装消费、首版 ABI 参考捕获与独立回验。具体环境、实际结果及未运行项见随包验证记录。
+- 2.4 首版参考用于后续同线补丁比较，不证明与 2.3 的二进制兼容性。详见[2.4.0 发布合同](docs/dev/release/2.4.0-release-contract.md)。
 - 缓存容器与 LoggerHandle 分配结构大改未纳入本次交付。
 
 <a id="2.3.0-release"></a>

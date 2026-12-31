@@ -1,10 +1,10 @@
 # 发布操作
 
-当前发布依据为 [2.4.0 发布合同](2.4.0-release-contract.md)。未来正式发布使用四棵物理独立 producer 树和 `--tier full --stage final`，不能用两树 `--tier release` 的包与参考检查替代完整发布资格。命令从仓库根目录执行。
+当前发布依据为 [2.4.0 发布合同](2.4.0-release-contract.md)。正式验收使用四棵物理独立 producer 树和 `--tier full --stage final`，不能用两树 `--tier release` 的包与参考检查替代完整发布资格。命令从仓库根目录执行。
 
-**本页是未来正式发布的操作要求，不是本轮开发整改的执行清单。** 本轮不捕获正式 ABI snapshot、不执行 round-trip，也不发布 tag、Release 或资产；正式发布另行授权，并在候选冻结后执行下述步骤。snapshot / round-trip 仍是首版正式发布要求，不得用本轮开发验收替代。两条流程均不因文档存在而自动获得“已通过”状态。
+**本地发布准备到最终归档回验为止。** 首版必须从冻结候选捕获 ABI snapshot 并完成 round-trip。开发验收不替代正式验收，本地通过也不代表已发布。仅在另获授权后执行[发布](#发布)步骤。
 
-本轮开发整改不执行 sanitizer 或 UCE nightly。ASan/UBSan/LSan 和 UCE nightly 是可选的发布前推荐任务，不属于正式 `full/final` gate；若执行，必须绑定当前候选并如实保留结果。TSan 同样是独立非阻断诊断，未运行须如实记为 NOT_RUN。
+ASan/UBSan/LSan 和 UCE nightly 是可选的发布前推荐任务，不属于正式 `full/final` gate；若执行，必须绑定当前候选并如实保留结果。TSan 同样是独立非阻断诊断，未运行须如实记为 NOT_RUN。
 
 ## 准备候选
 
@@ -67,7 +67,7 @@ done
 
 ## 四树验收与参考
 
-在同一 shell 中继承已准备的本地服务环境，并确认 HTTP/3 客户端与服务端能力。以下命令会执行完整正式验收，包括 ABI snapshot 与 round-trip；**本轮开发整改不得执行此块**。UCE nightly 与 ASan/UBSan/LSan 如执行，使用后文的可选命令，不属于这条 release gate。
+在同一 shell 中继承已准备的本地服务环境，并确认 HTTP/3 客户端与服务端能力。以下命令对冻结候选执行完整正式验收，包括 ABI snapshot 与 round-trip。UCE nightly 与 ASan/UBSan/LSan 如执行，使用后文的可选命令，不属于这条 release gate。
 
 ```bash
 gate=(python3 scripts/run_release_gate.py

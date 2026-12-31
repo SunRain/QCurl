@@ -2,7 +2,7 @@
 
 `QCNetworkAccessManager` 提供 lane 配置、调度通知、单请求控制、整 lane 取消和统计。
 消费者不需要 scheduler 指针；scheduler 和 admission core 不安装，也不属于公共 ABI。
-本页对应当前开发候选，不代表已发布版本或旧二进制兼容承诺。
+本文说明 QCurl 2.4 的调度接口。
 
 ## 配置与请求
 
@@ -160,7 +160,7 @@ completed 表示已观察到的非取消终态，不等于 HTTP 成功；尚无�
 
 ## 旧接口退出
 
-此开发候选允许 lane scheduler 范围内的 API/ABI hard-break，需要修改下游并重新构建：
+如果下游还使用旧的 scheduler 接口，请按以下方式调整并重新构建：
 
 - 不再安装或导出旧 scheduler 类及其 Config/Statistics/LaneConfig；改用 manager 入口与
   `QCNetworkSchedulerPolicy` / `QCNetworkSchedulerStatistics`。

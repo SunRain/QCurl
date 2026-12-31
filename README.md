@@ -4,9 +4,9 @@
 
 ## 当前版本与消费边界
 
-**当前开发候选为 2.4.0，开启 2.4 兼容线。** 本版收拢生命周期、协议和边界修复，并调整错误信号、Range、配置结果与共享值 API；升级需按迁移说明调整并重建下游。同 `major.minor` 后续 patch 保护全部已发布 Public 组件，含 Preview。
+**QCurl 2.4.0 是 2.4 兼容线首版。** 从 2.3 或更早版本升级时，请按[迁移说明](docs/user/migration-2.4.md)调整调用并完整重建下游。特别注意：请求默认不再跟随重定向，未指定代理时遵循 libcurl 的环境代理规则，Reply 错误信号改为 `errorOccurred`。
 
-Linux 两个运行库使用 `SOVERSION 2.4`，包版本匹配采用 `SameMinorVersion`。本轮开发整改验收不要求正式 ABI snapshot 或 round-trip；未来正式发布仍须从冻结的 Release producer 捕获并验证首版参考。版本号与文档更新不表示已通过验收或已发布，边界见[发布合同](docs/dev/release/2.4.0-release-contract.md)。
+Linux 两个运行库使用 `SOVERSION 2.4`，CMake 包版本匹配采用 `SameMinorVersion`。同一兼容线的后续补丁版本保护全部已发布的 Public 组件，包括 Preview。二进制适用环境和验证结果见对应版本的 [Release](https://github.com/SunRain/QCurl/releases) 及其验证记录。
 
 | 逻辑组件 | 消费方式与边界 |
 | --- | --- |
